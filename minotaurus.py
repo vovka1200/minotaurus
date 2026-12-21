@@ -7,6 +7,7 @@
     dist/minotaurus/data/minotaurus/function/maze.mcfunction
     dist/minotaurus/data/minotaurus/function/bedroom.mcfunction
     dist/minotaurus/data/minotaurus/function/corridor_type1.mcfunction
+    dist/minotaurus/data/minotaurus/function/corridor_type2.mcfunction
 
 Папку dist/minotaurus/ можно скопировать в saves/<мир>/datapacks.
 В игре: /reload, затем /function minotaurus:maze, /function minotaurus:bedroom
@@ -16,6 +17,7 @@
 Функция minotaurus:bedroom строит спальню в заданной стороне от игрока
 (по умолчанию восточнее, --face east|south|west|north).
 Функция minotaurus:corridor_type1 строит коридор типа 1 в той же стороне.
+Функция minotaurus:corridor_type2 строит коридор типа 2 (3x3x4, пол и потолок).
 
 Использование:
     python3 minotaurus.py                  # собрать датапак в папку dist/minotaurus/
@@ -25,6 +27,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import random
 from pathlib import Path
@@ -38,6 +41,7 @@ PACK_FORMAT = 129                # формат датапаков Minecraft Jav
 DEFAULT_DATAPACK_DIR = Path(__file__).resolve().parent / "dist" / "minotaurus"
 BEDROOM_FUNCTION_NAME = "bedroom"   # команда в игре: /function minotaurus:bedroom
 CORRIDOR_FUNCTION_NAME = "corridor_type1"  # /function minotaurus:corridor_type1
+CORRIDOR2_FUNCTION_NAME = "corridor_type2"  # /function minotaurus:corridor_type2
 CORRIDOR_MIN_LENGTH = 3
 CORRIDOR_MAX_LENGTH = 15
 
@@ -565,6 +569,119 @@ def generate_corridor_commands(
     return commands
 
 
+def corridor_type2_structure_commands(face: str = "east") -> list[str]:
+    """Строит коридор типа 2: 3x3x4, только пол и потолок без стен.
+
+    Внутренний объём forward=2..4, right=-1..1, высота y=0..3 (4 блока).
+    Подпол (y=-2) — каменный кирпич, пол (y=-1) — дубовые доски,
+    потолок (y=4) — каменный кирпич.
+    """
+    p = lambda f, u, r: rel(face, f, u, r)  # noqa: E731
+    return [
+        f"# Коридор типа 2 в направлении {face}: 3x3x4, только пол и потолок",
+        f"fill {p(2, -2, -1)} {p(4, -2, 1)} minecraft:stone_bricks",
+        f"fill {p(2, -1, -1)} {p(4, -1, 1)} minecraft:oak_planks",
+        f"fill {p(2, 4, -1)} {p(4, 4, 1)} minecraft:stone_bricks",
+    ]
+
+
+def corridor_type2_cobweb_commands(
+    rng: random.Random | None = None, face: str = "east"
+) -> list[str]:
+    """Паутина на потолке: случайно 0–2 штуки, не по середине потолка.
+
+    Кандидаты — 8 клеток потолка (все, кроме центральной forward=3, right=0),
+    расположенные на уровне y=3 под потолочными блоками.
+    """
+    storage = f"{NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}"
+    cells = [
+        (fwd, right)
+        for fwd in (2, 3, 4)
+        for right in (-1, 0, 1)
+        if (fwd, right) != (3, 0)
+    ]
+    combinations: dict[int, list[tuple[tuple[int, int], ...]]] = {
+        1: [tuple(c) for c in itertools.combinations(cells, 1)],
+        2: [tuple(c) for c in itertools.combinations(cells, 2)],
+    }
+
+    def place(picks: tuple[tuple[int, int], ...]) -> list[str]:
+        return [
+            f"setblock {rel(face, fwd, 3, right)} minecraft:cobweb"
+            for fwd, right in picks
+        ]
+
+    if rng is not None:
+        count = rng.randint(0, 2)
+        picks = tuple(rng.sample(cells, count))
+        return ["# Паутина на потолке (0–2, не по середине)"] + place(picks)
+
+    commands = [
+        "# Паутина на потолке: случайно 0–2, не по середине",
+        f"execute store result storage {storage} cobweb_count int 1 "
+        f"run random value 0..2 {NAMESPACE}:corridor_type2_cobweb_count",
+    ]
+    for count in (1, 2):
+        options = combinations[count]
+        commands.append(
+            f"execute if data storage {storage} {{cobweb_count:{count}}} "
+            f"run execute store result storage {storage} cobweb_pick int 1 "
+            f"run random value 1..{len(options)} "
+            f"{NAMESPACE}:corridor_type2_cobweb_pick"
+        )
+        for pick_index, picks in enumerate(options, start=1):
+            for cmd in place(picks):
+                commands.append(
+                    f"execute if data storage {storage} "
+                    f"{{cobweb_count:{count},cobweb_pick:{pick_index}}} run {cmd}"
+                )
+    return commands
+
+
+def corridor_type2_lantern_commands(
+    rng: random.Random | None = None, face: str = "east"
+) -> list[str]:
+    """Вешает фонарь по середине потолка с вероятностью 0.5."""
+    storage = f"{NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}"
+    pos = rel(face, 3, 3, 0)
+    lantern = (
+        f"setblock {pos} "
+        "minecraft:lantern[hanging=true,waterlogged=false]"
+    )
+    commands = ["# Фонарь по середине потолка (вероятность 0.5)"]
+    if rng is not None:
+        if rng.random() < 0.5:
+            commands.append(lantern)
+        else:
+            commands.append("# (seed: фонарь не ставится)")
+        return commands
+    commands += [
+        f"execute store result storage {storage} lantern int 1 "
+        f"run random value 1..2 {NAMESPACE}:corridor_type2_lantern",
+        "# Вероятность 0.5: фонарь ставится при lantern = 1",
+        f"execute if data storage {storage} {{lantern:1}} run {lantern}",
+    ]
+    return commands
+
+
+def generate_corridor_type2_commands(
+    seed: int | None = None, face: str = "east"
+) -> list[str]:
+    """Возвращает строки функции minotaurus:corridor_type2."""
+    rng = random.Random(seed) if seed is not None else None
+    commands = [
+        f"# Коридор типа 2 {NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}, "
+        f"версия генератора {VERSION}",
+        f"# Face: {face}",
+    ]
+    if seed is not None:
+        commands.append(f"# Seed: {seed}")
+    commands += corridor_type2_structure_commands(face)
+    commands += corridor_type2_cobweb_commands(rng, face)
+    commands += corridor_type2_lantern_commands(rng, face)
+    return commands
+
+
 def generate_bedroom_commands(
     seed: int | None = None, face: str = "east"
 ) -> list[str]:
@@ -600,6 +717,7 @@ def write_datapack(
     maze_path = function_dir / f"{FUNCTION_NAME}.mcfunction"
     bedroom_path = function_dir / f"{BEDROOM_FUNCTION_NAME}.mcfunction"
     corridor_path = function_dir / f"{CORRIDOR_FUNCTION_NAME}.mcfunction"
+    corridor2_path = function_dir / f"{CORRIDOR2_FUNCTION_NAME}.mcfunction"
     function_dir.mkdir(parents=True, exist_ok=True)
     # Устаревшая вспомогательная макро-функция: удаляем, если осталась.
     (function_dir / f"{BEDROOM_FUNCTION_NAME}_clock.mcfunction").unlink(
@@ -618,7 +736,17 @@ def write_datapack(
         "\n".join(generate_corridor_commands(seed, face)) + "\n",
         encoding="utf-8",
     )
-    return [meta_path, maze_path, bedroom_path, corridor_path]
+    corridor2_path.write_text(
+        "\n".join(generate_corridor_type2_commands(seed, face)) + "\n",
+        encoding="utf-8",
+    )
+    return [
+        meta_path,
+        maze_path,
+        bedroom_path,
+        corridor_path,
+        corridor2_path,
+    ]
 
 
 def main() -> None:
@@ -638,8 +766,8 @@ def main() -> None:
         default=None,
         metavar="INT",
         help=(
-            "зерно случайности: кровать, свечи, паутина, часы, броня и длина "
-            "коридора выбираются "
+            "зерно случайности: кровать, свечи, паутина, часы, броня, длина "
+            "коридора, паутина и фонарь выбираются "
             "детерминированно при сборке (без него — случайно в игре)"
         ),
     )
@@ -648,7 +776,7 @@ def main() -> None:
         choices=FACE_NAMES,
         default="east",
         help=(
-            "сторона света, в которой от игрока строится спальня "
+            "сторона света, в которой от игрока строятся спальня и коридоры "
             "(по умолчанию east)"
         ),
     )
@@ -672,8 +800,9 @@ def main() -> None:
         print(f"Скопируйте папку {datapack_dir} в saves/<мир>/datapacks.")
     print(
         f"В игре: /reload, затем /function {NAMESPACE}:{FUNCTION_NAME}, "
-        f"/function {NAMESPACE}:{BEDROOM_FUNCTION_NAME} "
-        f"или /function {NAMESPACE}:{CORRIDOR_FUNCTION_NAME}"
+        f"/function {NAMESPACE}:{BEDROOM_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{CORRIDOR_FUNCTION_NAME} "
+        f"или /function {NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}"
     )
 
 
