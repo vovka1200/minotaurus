@@ -246,6 +246,114 @@ ARMOR_SETS = (
     ("netherite_helmet", "netherite_chestplate", "netherite_leggings", "netherite_boots"),
 )
 
+# Оружие для сундуков спален.
+CHEST_WEAPONS = (
+    "wooden_sword",
+    "stone_sword",
+    "iron_sword",
+    "golden_sword",
+    "diamond_sword",
+    "netherite_sword",
+    "wooden_axe",
+    "stone_axe",
+    "iron_axe",
+    "golden_axe",
+    "diamond_axe",
+    "netherite_axe",
+    "bow",
+    "crossbow",
+)
+# Еда для сундуков спален: (предмет, максимальное количество в стаке).
+CHEST_FOODS = (
+    ("bread", 5),
+    ("apple", 4),
+    ("golden_apple", 2),
+    ("cooked_beef", 5),
+    ("cooked_porkchop", 5),
+    ("cooked_chicken", 4),
+    ("cooked_mutton", 5),
+    ("baked_potato", 5),
+    ("carrot", 5),
+    ("golden_carrot", 3),
+    ("cookie", 8),
+    ("pumpkin_pie", 3),
+    ("sweet_berries", 6),
+    ("melon_slice", 6),
+)
+
+
+def roll_chest_loot(rng: random.Random) -> tuple[str, str, int]:
+    """Случайный набор для сундука спальни: (оружие, еда, количество еды)."""
+    weapon = rng.choice(CHEST_WEAPONS)
+    food, max_count = rng.choice(CHEST_FOODS)
+    return weapon, food, rng.randint(1, max_count)
+
+
+def chest_items_snbt(loot: tuple[str, str, int]) -> str:
+    """SNBT предметов сундука: оружие в слоте 0, еда в слоте 1."""
+    weapon, food, food_count = loot
+    return (
+        "{Items:["
+        f'{{id:"minecraft:{weapon}",count:1,Slot:0b}},'
+        f'{{id:"minecraft:{food}",count:{food_count},Slot:1b}}'
+        "]}"
+    )
+
+
+def _stats_entry(stats: dict | None, source: str) -> dict:
+    """Запись статистики источника (maze/bedroom) в словаре stats."""
+    assert stats is not None
+    return stats.setdefault(
+        source,
+        {"chests": 0, "chest_items": {}, "armor_stands": 0, "armor_items": {}},
+    )
+
+
+def _record_chest_stats(
+    stats: dict | None, source: str, loot: tuple[str, str, int]
+) -> None:
+    """Учитывает содержимое сундука спальни в статистике генерации."""
+    if stats is None:
+        return
+    entry = _stats_entry(stats, source)
+    entry["chests"] += 1
+    weapon, food, food_count = loot
+    for item, count in ((weapon, 1), (food, food_count)):
+        entry["chest_items"][item] = entry["chest_items"].get(item, 0) + count
+
+
+def roll_armor_loot(rng: random.Random) -> tuple[tuple[str, ...], int]:
+    """Случайный набор для стойки брони: (комплект, битовая маска слотов)."""
+    return rng.choice(ARMOR_SETS), rng.randint(1, 15)
+
+
+def armor_loot_items(
+    loot: tuple[tuple[str, ...], int],
+) -> list[tuple[str, int]]:
+    """Предметы на стойке по набору (комплект, битовая маска)."""
+    armor, bits = loot
+    # (бит маски, индекс предмета в комплекте armor)
+    slots = ((8, 3), (4, 2), (2, 1), (1, 0))
+    return [
+        (armor[item_index], 1)
+        for bit, item_index in slots
+        if bits & bit
+    ]
+
+
+def _record_armor_stats(
+    stats: dict | None,
+    source: str,
+    loot: tuple[tuple[str, ...], int],
+) -> None:
+    """Учитывает экипировку стойки брони в статистике генерации."""
+    if stats is None:
+        return
+    entry = _stats_entry(stats, source)
+    entry["armor_stands"] += 1
+    for item, count in armor_loot_items(loot):
+        entry["armor_items"][item] = entry["armor_items"].get(item, 0) + count
+
 
 def snbt_string(text: str) -> str:
     """Строка в кавычках для SNBT (экранирование обратного слэша и кавычек)."""
@@ -278,17 +386,30 @@ def generate_commands(
 
 
 def bedroom_structure_commands(
-    face: str = "east", origin: tuple[int, int] = (0, 0)
+    face: str = "east",
+    origin: tuple[int, int] = (0, 0),
+    chest_loot: tuple[str, str, int] | None = None,
 ) -> list[str]:
     """Строит саму спальню: оболочку, дверь, окно и мебель.
 
     Координаты относительны игрока и повёрнуты по стороне света face:
     вперёд — направление от игрока, вправо — по часовой стрелке от него.
     Внутри комнаты forward=2..4, right=-1..1, высота y=0..3 (4 блока).
+    chest_loot — (оружие, еда, количество еды) для сундука.
     """
     door_facing = rotate_facing(face, "east")
     exit_facing = rotate_facing(face, "west")
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
+    chest = (
+        f"setblock {p(4, 0, 1)} "
+        f"minecraft:chest[facing={exit_facing},type=single,waterlogged=false]"
+    )
+    if chest_loot is not None:
+        chest += chest_items_snbt(chest_loot)
+    chest_comment = "# Справа от кровати — сундук лицом к выходу"
+    if chest_loot is not None:
+        weapon, food, food_count = chest_loot
+        chest_comment += f" ({weapon}, {food} x{food_count})"
     return [
         f"# Спальня в направлении {face} от игрока: интерьер 3x3, высота 4",
         "# Подпол, основание и стены (каменный кирпич), деревянный пол, потолок",
@@ -308,8 +429,8 @@ def bedroom_structure_commands(
         f"setblock {p(5, 2, 0)} minecraft:iron_bars[waterlogged=false]",
         "# Слева от кровати — блок берёзовых досок (свечи сверху)",
         f"setblock {p(4, 0, -1)} minecraft:birch_planks",
-        "# Справа от кровати — сундук лицом к выходу",
-        f"setblock {p(4, 0, 1)} minecraft:chest[facing={exit_facing},type=single,waterlogged=false]",
+        chest_comment,
+        chest,
     ]
 
 
@@ -495,16 +616,23 @@ def bedroom_armor_commands(
     face: str = "east",
     origin: tuple[int, int] = (0, 0),
     entity_tag: str | None = None,
+    loot: tuple[tuple[str, ...], int] | None = None,
 ) -> list[str]:
-    """Ставит стойку для брони в углу справа от входа со случайной бронёй."""
+    """Ставит стойку для брони в углу справа от входа со случайной бронёй.
+
+    loot — (комплект, битовая маска слотов), выбранный при сборке.
+    Если loot не задан, а rng задан — выбирает при сборке; иначе
+    выбирает в игре командами random value.
+    """
     # align xyz выравнивает позицию по сетке блоков, positioned — по центру
     # блока: иначе summon использует дробную позицию игрока и стойка съезжает.
     pos = rel_centered(face, 2, 0, 1, origin)
     summon = f"execute align xyz positioned {pos} run summon minecraft:armor_stand ~ ~ ~"
     yaw = ARMOR_STAND_YAWS[face]
-    if rng is not None:
-        armor = rng.choice(ARMOR_SETS)
-        bits = rng.randint(1, 15)
+    if loot is not None or rng is not None:
+        if loot is None:
+            loot = roll_armor_loot(rng)
+        armor, bits = loot
         return [
             "# Стойка со случайной бронёй в углу справа от входа",
             f"{summon} {armor_stand_nbt(armor, bits, yaw, entity_tag)}",
@@ -1111,12 +1239,16 @@ def _room_build_commands(
     origin = placement["origin"]
     if room_type == "bedroom":
         return (
-            bedroom_structure_commands(face, origin)
+            bedroom_structure_commands(
+                face, origin, placement.get("chest_loot")
+            )
             + bedroom_cobweb_commands(rng, face, origin)
             + bedroom_clock_commands(rng, face, origin, MAZE_ENTITY_TAG)
             + bedroom_bed_commands(rng, face, origin)
             + bedroom_candles_commands(rng, face, origin)
-            + bedroom_armor_commands(rng, face, origin, MAZE_ENTITY_TAG)
+            + bedroom_armor_commands(
+                rng, face, origin, MAZE_ENTITY_TAG, placement.get("armor_loot")
+            )
         )
     if room_type == "corridor_type1":
         length = placement["length"]
@@ -1144,6 +1276,22 @@ def _plan_maze_for_build(
         rooms_count = MAZE_MIN_ROOMS
     layout_rng = random.Random(seed) if seed is not None else random.Random()
     placements = _plan_maze(rooms_count, face, layout_rng)
+    # Содержимое сундуков спален выбирается при сборке, поэтому оно
+    # одинаково во всех вариантах по сторонам света и попадает в статистику.
+    chest_rng = (
+        random.Random(f"{seed}:maze_chest_loot")
+        if seed is not None
+        else random.Random()
+    )
+    armor_rng = (
+        random.Random(f"{seed}:maze_armor_loot")
+        if seed is not None
+        else random.Random()
+    )
+    for placement in placements:
+        if placement["type"] == "bedroom":
+            placement["chest_loot"] = roll_chest_loot(chest_rng)
+            placement["armor_loot"] = roll_armor_loot(armor_rng)
     return placements, rooms_count
 
 
@@ -1200,6 +1348,8 @@ def _transform_placements(
                 "footprint": {tr(cell) for cell in placement["footprint"]},
                 "interior": {tr(cell) for cell in placement["interior"]},
                 "protected": {tr(cell) for cell in placement["protected"]},
+                "chest_loot": placement.get("chest_loot"),
+                "armor_loot": placement.get("armor_loot"),
             }
         )
     return transformed
@@ -1302,11 +1452,16 @@ def _maze_commands(
     seed: int | None,
     canonical_face: str,
     rooms_count: int | None,
+    stats: dict | None = None,
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
     planned_rooms, variants = _build_maze_variants(
         seed, canonical_face, rooms_count
     )
+    for placement in variants[canonical_face]:
+        if placement["type"] == "bedroom":
+            _record_chest_stats(stats, "maze", placement["chest_loot"])
+            _record_armor_stats(stats, "maze", placement["armor_loot"])
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}, версия генератора {VERSION}",
         f"# Базовое направление (--face): {canonical_face}",
@@ -1379,15 +1534,33 @@ def generate_maze_commands(
 
 
 def generate_bedroom_commands(
-    seed: int | None = None, face: str = "east"
+    seed: int | None = None,
+    face: str = "east",
+    stats: dict | None = None,
 ) -> list[str]:
     """Возвращает строки функции minotaurus:bedroom.
 
     seed — если задан, случайные элементы (кровать, свечи, броня)
     выбираются детерминированно при сборке датапака.
     face — сторона света, в которой от игрока строится спальня.
+    stats — словарь статистики генерации (сундуки спален).
     """
     rng = random.Random(seed) if seed is not None else None
+    # Содержимое сундука выбирается при сборке, чтобы попасть в статистику.
+    chest_rng = (
+        random.Random(f"{seed}:bedroom_chest_loot")
+        if seed is not None
+        else random.Random()
+    )
+    chest_loot = roll_chest_loot(chest_rng)
+    _record_chest_stats(stats, "bedroom", chest_loot)
+    armor_rng = (
+        random.Random(f"{seed}:bedroom_armor_loot")
+        if seed is not None
+        else random.Random()
+    )
+    armor_loot = roll_armor_loot(armor_rng)
+    _record_armor_stats(stats, "bedroom", armor_loot)
     commands = [
         f"# Спальня {NAMESPACE}:{BEDROOM_FUNCTION_NAME}, "
         f"версия генератора {VERSION}",
@@ -1395,12 +1568,12 @@ def generate_bedroom_commands(
     ]
     if seed is not None:
         commands.append(f"# Seed: {seed}")
-    commands += bedroom_structure_commands(face)
+    commands += bedroom_structure_commands(face, chest_loot=chest_loot)
     commands += bedroom_cobweb_commands(rng, face)
     commands += bedroom_clock_commands(rng, face)
     commands += bedroom_bed_commands(rng, face)
     commands += bedroom_candles_commands(rng, face)
-    commands += bedroom_armor_commands(rng, face)
+    commands += bedroom_armor_commands(rng, face, loot=armor_loot)
     return commands
 
 
@@ -1409,8 +1582,13 @@ def write_datapack(
     seed: int | None = None,
     face: str = "east",
     rooms_count: int | None = None,
+    stats: dict | None = None,
 ) -> list[Path]:
-    """Создаёт готовый к установке датапак и возвращает пути к его файлам."""
+    """Создаёт готовый к установке датапак и возвращает пути к его файлам.
+
+    stats — необязательный словарь, в который записывается статистика
+    сундуков спален по источникам (maze, bedroom).
+    """
     meta_path = datapack_dir / "pack.mcmeta"
     function_dir = datapack_dir / "data" / NAMESPACE / "function"
     maze_path = function_dir / f"{FUNCTION_NAME}.mcfunction"
@@ -1433,7 +1611,7 @@ def write_datapack(
         pack_mcmeta(f"Minotaurus v{VERSION}"), encoding="utf-8"
     )
     maze_commands, planned_rooms = _maze_commands(
-        seed, face, rooms_count
+        seed, face, rooms_count, stats
     )
     demaze_commands, _ = _demaze_commands(
         seed, face, rooms_count
@@ -1446,7 +1624,8 @@ def write_datapack(
     )
     paths = [meta_path, maze_path, demaze_path]
     bedroom_path.write_text(
-        "\n".join(generate_bedroom_commands(seed, face)) + "\n", encoding="utf-8"
+        "\n".join(generate_bedroom_commands(seed, face, stats)) + "\n",
+        encoding="utf-8",
     )
     corridor_path.write_text(
         "\n".join(generate_corridor_commands(seed, face)) + "\n",
@@ -1458,6 +1637,45 @@ def write_datapack(
     )
     paths += [bedroom_path, corridor_path, corridor2_path]
     return paths
+
+
+def _format_items(items: dict[str, int], indent: str = "    ") -> list[str]:
+    """Строки статистики: каждый предмет с количеством на отдельной строке."""
+    if not items:
+        return [f"{indent}пусто"]
+    return [
+        f"{indent}{item} x{count}"
+        for item, count in sorted(items.items())
+    ]
+
+
+def _format_chest_stats(stats: dict) -> list[str]:
+    """Строки статистики вещей в спальнях (сундуки и стойки брони)."""
+    lines = ["Статистика вещей в спальнях:"]
+    total_chests = 0
+    total_chest_items: dict[str, int] = {}
+    total_stands = 0
+    total_armor_items: dict[str, int] = {}
+    for source in ("maze", "bedroom"):
+        entry = stats.get(source)
+        if not entry:
+            continue
+        total_chests += entry["chests"]
+        for item, count in entry["chest_items"].items():
+            total_chest_items[item] = total_chest_items.get(item, 0) + count
+        total_stands += entry["armor_stands"]
+        for item, count in entry["armor_items"].items():
+            total_armor_items[item] = total_armor_items.get(item, 0) + count
+        lines.append(f"  {source}:")
+        lines.append(f"    сундуки (шт. {entry['chests']}):")
+        lines += _format_items(entry["chest_items"], "      ")
+        lines.append(f"    стойки брони (шт. {entry['armor_stands']}):")
+        lines += _format_items(entry["armor_items"], "      ")
+    lines.append(f"  Всего в сундуках спален (шт. {total_chests}):")
+    lines += _format_items(total_chest_items, "    ")
+    lines.append(f"  Всего на стойках брони спален (шт. {total_stands}):")
+    lines += _format_items(total_armor_items, "    ")
+    return lines
 
 
 def main() -> None:
@@ -1526,12 +1744,17 @@ def main() -> None:
         f"Rooms: {rooms_count} случайных "
         f"(+ входной и выходной коридоры типа 1, всего {rooms_count + 2})"
     )
-    paths = write_datapack(datapack_dir, args.seed, args.face, rooms_count)
+    stats: dict = {}
+    paths = write_datapack(
+        datapack_dir, args.seed, args.face, rooms_count, stats
+    )
     functions_count = sum(1 for p in paths if p.suffix == ".mcfunction")
     print("Готово:")
     for path in paths:
         print(f"       {path}")
     print(f"Добавлено функций: {functions_count}")
+    for line in _format_chest_stats(stats):
+        print(line)
     if args.datapack is None:
         print(f"Скопируйте папку {datapack_dir} в saves/<мир>/datapacks.")
     print(
