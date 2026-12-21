@@ -570,18 +570,33 @@ def generate_corridor_commands(
 
 
 def corridor_type2_structure_commands(face: str = "east") -> list[str]:
-    """Строит коридор типа 2: 3x3x4, только пол и потолок без стен.
+    """Строит коридор типа 2: 3x3x4 со стенами и проёмами 1x2 в каждой стене.
 
     Внутренний объём forward=2..4, right=-1..1, высота y=0..3 (4 блока).
-    Подпол (y=-2) — каменный кирпич, пол (y=-1) — дубовые доски,
-    потолок (y=4) — каменный кирпич.
+    Подпол (y=-2) и основание под стенами (y=-1) — каменный кирпич,
+    пол внутри (y=-1) — дубовые доски, стены (forward=1/5, right=±2,
+    y=0..3) и потолок (y=4) — каменный кирпич.
+    В середине каждой из четырёх стен — проём 1 блок шириной и 2 высотой.
     """
     p = lambda f, u, r: rel(face, f, u, r)  # noqa: E731
     return [
-        f"# Коридор типа 2 в направлении {face}: 3x3x4, только пол и потолок",
-        f"fill {p(2, -2, -1)} {p(4, -2, 1)} minecraft:stone_bricks",
+        f"# Коридор типа 2 в направлении {face}: 3x3x4 со стенами",
+        "# Подпол, основание, стены и потолок (каменный кирпич)",
+        f"fill {p(1, -2, -2)} {p(5, -2, 2)} minecraft:stone_bricks",
+        f"fill {p(1, -1, -2)} {p(5, -1, 2)} minecraft:stone_bricks",
         f"fill {p(2, -1, -1)} {p(4, -1, 1)} minecraft:oak_planks",
-        f"fill {p(2, 4, -1)} {p(4, 4, 1)} minecraft:stone_bricks",
+        f"fill {p(1, 0, -2)} {p(5, 3, 2)} minecraft:stone_bricks",
+        f"fill {p(2, 0, -1)} {p(4, 3, 1)} minecraft:air",
+        f"fill {p(1, 4, -2)} {p(5, 4, 2)} minecraft:stone_bricks",
+        "# Проёмы 1x2 по середине каждой из четырёх стен",
+        f"setblock {p(1, 0, 0)} minecraft:air",
+        f"setblock {p(1, 1, 0)} minecraft:air",
+        f"setblock {p(5, 0, 0)} minecraft:air",
+        f"setblock {p(5, 1, 0)} minecraft:air",
+        f"setblock {p(3, 0, -2)} minecraft:air",
+        f"setblock {p(3, 1, -2)} minecraft:air",
+        f"setblock {p(3, 0, 2)} minecraft:air",
+        f"setblock {p(3, 1, 2)} minecraft:air",
     ]
 
 
