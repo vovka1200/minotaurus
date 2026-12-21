@@ -6,14 +6,16 @@
     dist/minotaurus/pack.mcmeta
     dist/minotaurus/data/minotaurus/function/maze.mcfunction
     dist/minotaurus/data/minotaurus/function/bedroom.mcfunction
-    dist/minotaurus/data/minotaurus/function/bedroom_clock.mcfunction
+    dist/minotaurus/data/minotaurus/function/corridor_type1.mcfunction
 
 Папку dist/minotaurus/ можно скопировать в saves/<мир>/datapacks.
-В игре: /reload, затем /function minotaurus:maze или /function minotaurus:bedroom.
+В игре: /reload, затем /function minotaurus:maze, /function minotaurus:bedroom
+или /function minotaurus:corridor_type1.
 
 Функция minotaurus:maze — заглушка, которая выводит версию генератора.
 Функция minotaurus:bedroom строит спальню в заданной стороне от игрока
 (по умолчанию восточнее, --face east|south|west|north).
+Функция minotaurus:corridor_type1 строит коридор типа 1 в той же стороне.
 
 Использование:
     python3 minotaurus.py                  # собрать датапак в папку dist/minotaurus/
@@ -35,6 +37,9 @@ FUNCTION_NAME = "maze"           # команда в игре: /function minotau
 PACK_FORMAT = 129                # формат датапаков Minecraft Java 26.4.1
 DEFAULT_DATAPACK_DIR = Path(__file__).resolve().parent / "dist" / "minotaurus"
 BEDROOM_FUNCTION_NAME = "bedroom"   # команда в игре: /function minotaurus:bedroom
+CORRIDOR_FUNCTION_NAME = "corridor_type1"  # /function minotaurus:corridor_type1
+CORRIDOR_MIN_LENGTH = 3
+CORRIDOR_MAX_LENGTH = 15
 
 # Цвета свечей Minecraft (первый — обычная, без красителя).
 CANDLE_TYPES = (
@@ -108,30 +113,25 @@ FRAME_CENTER_OFFSETS = {
 }
 
 
-def bedroom_clock_macro(face: str) -> str:
-    """Макро-функция для установки рамки с часами на левой стене.
-
-    Рамке нужны и абсолютный block_pos, и точная позиция центра (Pos) —
-    иначе при загрузке NBT проверка позиции не проходит и рамка оказывается
-    в точке summon. Центр вычисляется смещением от угла блока.
-    """
-    facing = RIGHT_DIRECTIONS[face]
-    ox, oy, oz = FRAME_CENTER_OFFSETS[facing]
-    return (
-        "$execute positioned $(frame_x) $(frame_y) $(frame_z) "
-        f"positioned ~{ox} ~{oy} ~{oz} run "
-        "summon minecraft:item_frame ~ ~ ~ "
-        "{Pos:[$(frame_x)d,$(frame_y)d,$(frame_z)d],"
-        "block_pos:[I;$(frame_x),$(frame_y),$(frame_z)],"
-        f"Facing:$(frame_facing)b,"
-        'Item:{id:"minecraft:clock",count:1}}'
-    )
-
-
 def rel(face: str, forward: int, up: int, right: int) -> str:
     """Относительные координаты (~ ~ ~) с учётом стороны света face."""
     fx, fz, rx, rz = FACE_VECTORS[face]
     return f"~{forward * fx + right * rx} ~{up} ~{forward * fz + right * rz}"
+
+
+def rel_block_center(
+    face: str, forward: int, up: int, right: int, offset: tuple[float, float, float]
+) -> str:
+    """Центр блока со смещением внутри него относительно выровненной позиции.
+
+    Используется после align xyz: отсчёт идёт от угла блока игрока, затем
+    добавляются целые смещения блока и offset внутри блока.
+    """
+    fx, fz, rx, rz = FACE_VECTORS[face]
+    x = forward * fx + right * rx + offset[0]
+    y = up + offset[1]
+    z = forward * fz + right * rz + offset[2]
+    return f"~{x:g} ~{y:g} ~{z:g}"
 
 
 def rel_centered(face: str, forward: int, up: int, right: int) -> str:
@@ -273,41 +273,30 @@ def bedroom_clock_commands(
 ) -> list[str]:
     """Ставит на левой стене часы в рамке с вероятностью 0.5.
 
-    Рамка — сущность item_frame, которой нужно абсолютное поле block_pos,
-    поэтому координаты берутся из временного маркера и подставляются
-    макро-функцией minotaurus:bedroom_clock.
+    Рамка — сущность item_frame. Чтобы не использовать макро-функцию,
+    summon выполняется в точном центре нужного блока после align xyz,
+    а в NBT передаётся фиктивный block_pos [0,0,0], совпадающий с
+    начальной позицией сущности при загрузке (иначе Minecraft ругается на
+    недопустимую позицию). После загрузки summon сам переносит рамку в
+    точку вызова, и Minecraft пересчитывает её block_pos и привязку к стене.
     """
     storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
-    tag = "minotaurus_bedroom_clock"
-    frame_pos = rel(face, 3, 2, -1)
     facing = RIGHT_DIRECTIONS[face]
     facing_byte = FACING_BYTE_IDS[facing]
-
-    def capture_and_place(cond: str) -> list[str]:
-        return [
-            cond
-            + f"summon minecraft:marker {frame_pos} {{Tags:[\"{tag}\"]}}",
-            cond
-            + f"execute store result storage {storage} frame_x int 1 "
-            + f"run data get entity @e[type=minecraft:marker,tag={tag},limit=1] Pos[0] 1",
-            cond
-            + f"execute store result storage {storage} frame_y int 1 "
-            + f"run data get entity @e[type=minecraft:marker,tag={tag},limit=1] Pos[1] 1",
-            cond
-            + f"execute store result storage {storage} frame_z int 1 "
-            + f"run data get entity @e[type=minecraft:marker,tag={tag},limit=1] Pos[2] 1",
-            cond
-            + f"function {NAMESPACE}:bedroom_clock with storage {storage}",
-            cond + f"kill @e[type=minecraft:marker,tag={tag}]",
-        ]
-
-    commands = [f"# Часы в рамке на левой стене (Facing: {facing})"]
-    commands.append(
-        f"data modify storage {storage} frame_facing set value {facing_byte}"
+    center = rel_block_center(
+        face, 3, 2, -1, FRAME_CENTER_OFFSETS[facing]
     )
+    summon = (
+        f"execute align xyz positioned {center} run "
+        "summon minecraft:item_frame ~ ~ ~ "
+        "{block_pos:[I;0,0,0],"
+        f"Facing:{facing_byte}b,"
+        'Item:{id:"minecraft:clock",count:1}}'
+    )
+    commands = [f"# Часы в рамке на левой стене (Facing: {facing})"]
     if rng is not None:
         if rng.random() < 0.5:
-            commands += capture_and_place("")
+            commands.append(summon)
         else:
             commands.append("# (seed: часы в рамке не ставятся)")
         return commands
@@ -315,10 +304,8 @@ def bedroom_clock_commands(
         f"execute store result storage {storage} clock int 1 "
         f"run random value 1..2 {NAMESPACE}:bedroom_clock",
         "# Вероятность 0.5: рамка ставится при clock = 1",
+        f"execute if data storage {storage} {{clock:1}} run {summon}",
     ]
-    commands += capture_and_place(
-        f"execute if data storage {storage} {{clock:1}} run "
-    )
     return commands
 
 
@@ -448,6 +435,136 @@ def bedroom_armor_commands(
     return commands
 
 
+def corridor_cobweb_commands(
+    face: str, length: int, rng: random.Random | None = None
+) -> list[str]:
+    """Паутина в верхних углах коридора: случайно 0–3 штуки.
+
+    Количество 0–3 выбирается равновероятно, затем случайный набор углов.
+    Углы — на высоте y=3 по четырём углам интерьера (forward=2/end, right=±1).
+    """
+    end = length + 1
+    corners = (
+        (2, -1),
+        (2, 1),
+        (end, -1),
+        (end, 1),
+    )
+    masks_by_count = {
+        count: tuple(m for m in range(16) if bin(m).count("1") == count)
+        for count in range(4)
+    }
+    storage = f"{NAMESPACE}:{CORRIDOR_FUNCTION_NAME}"
+
+    def mask_commands(mask: int) -> list[str]:
+        return [
+            f"setblock {rel(face, fwd, 3, right)} minecraft:cobweb"
+            for bit, (fwd, right) in enumerate(corners)
+            if mask & (1 << bit)
+        ]
+
+    if rng is not None:
+        count = rng.randint(0, 3)
+        mask = rng.choice(masks_by_count[count])
+        return ["# Паутина в верхних углах (0–3)"] + mask_commands(mask)
+
+    commands = [
+        "# Паутина в верхних углах: случайно 0–3",
+        f"execute store result storage {storage} cobweb_count int 1 "
+        f"run random value 0..3 {NAMESPACE}:corridor_cobweb_count",
+    ]
+    for count in range(1, 4):
+        masks = masks_by_count[count]
+        commands.append(
+            f"execute if data storage {storage} {{cobweb_count:{count}}} "
+            f"run execute store result storage {storage} cobweb_pick int 1 "
+            f"run random value 1..{len(masks)} {NAMESPACE}:corridor_cobweb_pick"
+        )
+        for pick_index, mask in enumerate(masks, start=1):
+            for bit, (fwd, right) in enumerate(corners):
+                if mask & (1 << bit):
+                    commands.append(
+                        f"execute if data storage {storage} "
+                        f"{{cobweb_count:{count},cobweb_pick:{pick_index}}} "
+                        f"run setblock {rel(face, fwd, 3, right)} minecraft:cobweb"
+                    )
+    return commands
+
+
+def corridor_structure_commands(face: str, length: int) -> list[str]:
+    """Строит коридор типа 1: ширина внутри 3, длина внутри length блоков.
+
+    Координаты относительны игрока и повёрнуты по стороне света face:
+    вперёд — направление от игрока, вправо — по часовой стрелке от него.
+    Внутри коридора forward=2..length+1, right=-1..1, высота y=0..3.
+    Пол, стены, потолок, основание и подпол — как у спальни.
+    Вход и выход — проёмы по центру узких стен (1 блок шириной, 2 высотой).
+    """
+    end = length + 1
+    outer_far = length + 2
+    enter_torch_facing = rotate_facing(face, "east")
+    exit_torch_facing = rotate_facing(face, "west")
+    p = lambda f, u, r: rel(face, f, u, r)  # noqa: E731
+    return [
+        f"fill {p(1, -2, -2)} {p(outer_far, -2, 2)} minecraft:stone_bricks",
+        f"fill {p(1, -1, -2)} {p(outer_far, -1, 2)} minecraft:stone_bricks",
+        f"fill {p(2, -1, -1)} {p(end, -1, 1)} minecraft:oak_planks",
+        f"fill {p(1, 0, -2)} {p(outer_far, 3, 2)} minecraft:stone_bricks",
+        f"fill {p(2, 0, -1)} {p(end, 3, 1)} minecraft:air",
+        f"fill {p(1, 4, -2)} {p(outer_far, 4, 2)} minecraft:stone_bricks",
+        f"setblock {p(1, 0, 0)} minecraft:air",
+        f"setblock {p(1, 1, 0)} minecraft:air",
+        f"setblock {p(outer_far, 0, 0)} minecraft:air",
+        f"setblock {p(outer_far, 1, 0)} minecraft:air",
+        "# Факелы внутри над проёмами (на стенах над проёмами)",
+        f"setblock {p(2, 2, 0)} minecraft:wall_torch[facing={enter_torch_facing}]",
+        f"setblock {p(end, 2, 0)} minecraft:wall_torch[facing={exit_torch_facing}]",
+    ]
+
+
+def generate_corridor_commands(
+    seed: int | None = None, face: str = "east"
+) -> list[str]:
+    """Возвращает строки функции minotaurus:corridor_type1.
+
+    Длина внутри выбирается случайно от 3 до 15 блоков. Без seed — в игре
+    командой random value, с seed — детерминированно при сборке датапака.
+    """
+    rng = random.Random(seed) if seed is not None else None
+    commands = [
+        f"# Коридор типа 1 {NAMESPACE}:{CORRIDOR_FUNCTION_NAME}, "
+        f"версия генератора {VERSION}",
+        f"# Face: {face}",
+    ]
+    if seed is not None:
+        commands.append(f"# Seed: {seed}")
+        length = rng.randint(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH)
+        commands.append(f"# Длина внутри: {length}")
+        commands += corridor_structure_commands(face, length)
+        commands += corridor_cobweb_commands(face, length, rng)
+        return commands
+    storage = f"{NAMESPACE}:{CORRIDOR_FUNCTION_NAME}"
+    commands += [
+        f"# Случайная длина внутри {CORRIDOR_MIN_LENGTH}..{CORRIDOR_MAX_LENGTH}",
+        f"execute store result storage {storage} length int 1 "
+        f"run random value {CORRIDOR_MIN_LENGTH}..{CORRIDOR_MAX_LENGTH} "
+        f"{NAMESPACE}:corridor_type1_length",
+    ]
+    for length in range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1):
+        commands.append(f"# Длина {length}")
+        for cmd in corridor_structure_commands(face, length):
+            if not cmd.startswith("#"):
+                commands.append(
+                    f"execute if data storage {storage} {{length:{length}}} run {cmd}"
+                )
+        for cmd in corridor_cobweb_commands(face, length):
+            if not cmd.startswith("#"):
+                commands.append(
+                    f"execute if data storage {storage} {{length:{length}}} run {cmd}"
+                )
+    return commands
+
+
 def generate_bedroom_commands(
     seed: int | None = None, face: str = "east"
 ) -> list[str]:
@@ -482,8 +599,12 @@ def write_datapack(
     function_dir = datapack_dir / "data" / NAMESPACE / "function"
     maze_path = function_dir / f"{FUNCTION_NAME}.mcfunction"
     bedroom_path = function_dir / f"{BEDROOM_FUNCTION_NAME}.mcfunction"
-    clock_path = function_dir / f"{BEDROOM_FUNCTION_NAME}_clock.mcfunction"
+    corridor_path = function_dir / f"{CORRIDOR_FUNCTION_NAME}.mcfunction"
     function_dir.mkdir(parents=True, exist_ok=True)
+    # Устаревшая вспомогательная макро-функция: удаляем, если осталась.
+    (function_dir / f"{BEDROOM_FUNCTION_NAME}_clock.mcfunction").unlink(
+        missing_ok=True
+    )
     meta_path.write_text(
         pack_mcmeta(f"Minotaurus v{VERSION}"), encoding="utf-8"
     )
@@ -493,8 +614,11 @@ def write_datapack(
     bedroom_path.write_text(
         "\n".join(generate_bedroom_commands(seed, face)) + "\n", encoding="utf-8"
     )
-    clock_path.write_text(bedroom_clock_macro(face) + "\n", encoding="utf-8")
-    return [meta_path, maze_path, bedroom_path, clock_path]
+    corridor_path.write_text(
+        "\n".join(generate_corridor_commands(seed, face)) + "\n",
+        encoding="utf-8",
+    )
+    return [meta_path, maze_path, bedroom_path, corridor_path]
 
 
 def main() -> None:
@@ -514,7 +638,8 @@ def main() -> None:
         default=None,
         metavar="INT",
         help=(
-            "зерно случайности: кровать, свечи, паутина, часы и броня выбираются "
+            "зерно случайности: кровать, свечи, паутина, часы, броня и длина "
+            "коридора выбираются "
             "детерминированно при сборке (без него — случайно в игре)"
         ),
     )
@@ -546,8 +671,9 @@ def main() -> None:
     if args.datapack is None:
         print(f"Скопируйте папку {datapack_dir} в saves/<мир>/datapacks.")
     print(
-        f"В игре: /reload, затем /function {NAMESPACE}:{FUNCTION_NAME} "
-        f"или /function {NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
+        f"В игре: /reload, затем /function {NAMESPACE}:{FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{BEDROOM_FUNCTION_NAME} "
+        f"или /function {NAMESPACE}:{CORRIDOR_FUNCTION_NAME}"
     )
 
 
