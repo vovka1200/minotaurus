@@ -2,23 +2,29 @@
 """
 Генератор датапака minotaurus (Minecraft Java 26.4.1, формат датапака 129).
 
-Скрипт собирает готовый датапак в папке dist/:
-    dist/pack.mcmeta
-    dist/data/minotaurus/function/maze.mcfunction
+Скрипт собирает готовый датапак в папке dist/minotaurus/:
+    dist/minotaurus/pack.mcmeta
+    dist/minotaurus/data/minotaurus/function/maze.mcfunction
+    dist/minotaurus/data/minotaurus/function/bedroom.mcfunction
+    dist/minotaurus/data/minotaurus/function/bedroom_clock.mcfunction
 
-Папку dist/ можно скопировать в saves/<мир>/datapacks.
-В игре: /reload, затем /function minotaurus:maze.
+Папку dist/minotaurus/ можно скопировать в saves/<мир>/datapacks.
+В игре: /reload, затем /function minotaurus:maze или /function minotaurus:bedroom.
 
-Пока функция minotaurus:maze — заглушка, которая выводит версию генератора.
+Функция minotaurus:maze — заглушка, которая выводит версию генератора.
+Функция minotaurus:bedroom строит спальню в заданной стороне от игрока
+(по умолчанию восточнее, --face east|south|west|north).
 
 Использование:
-    python3 minotaurus.py                  # собрать датапак в папку dist/
+    python3 minotaurus.py                  # собрать датапак в папку dist/minotaurus/
     python3 minotaurus.py --datapack DIR   # собрать датапак в указанную папку
+    python3 minotaurus.py --face north     # спальня севернее игрока
 """
 from __future__ import annotations
 
 import argparse
 import json
+import random
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
@@ -27,7 +33,141 @@ MC_VERSION = "26.4.1"            # версия Minecraft Java, под кото�
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
 PACK_FORMAT = 129                # формат датапаков Minecraft Java 26.4.1
-DEFAULT_DATAPACK_DIR = Path(__file__).resolve().parent / "dist"
+DEFAULT_DATAPACK_DIR = Path(__file__).resolve().parent / "dist" / "minotaurus"
+BEDROOM_FUNCTION_NAME = "bedroom"   # команда в игре: /function minotaurus:bedroom
+
+# Цвета свечей Minecraft (первый — обычная, без красителя).
+CANDLE_TYPES = (
+    "candle",
+    "white_candle",
+    "orange_candle",
+    "magenta_candle",
+    "light_blue_candle",
+    "yellow_candle",
+    "lime_candle",
+    "pink_candle",
+    "gray_candle",
+    "light_gray_candle",
+    "cyan_candle",
+    "purple_candle",
+    "blue_candle",
+    "brown_candle",
+    "green_candle",
+    "red_candle",
+    "black_candle",
+)
+
+# Цвета кроватей Minecraft.
+BED_TYPES = (
+    "white_bed",
+    "orange_bed",
+    "magenta_bed",
+    "light_blue_bed",
+    "yellow_bed",
+    "lime_bed",
+    "pink_bed",
+    "gray_bed",
+    "light_gray_bed",
+    "cyan_bed",
+    "purple_bed",
+    "blue_bed",
+    "brown_bed",
+    "green_bed",
+    "red_bed",
+    "black_bed",
+)
+
+# Стороны света для --face и векторы (вперёд, вправо) в координатах мира.
+# "восток" по умолчанию: вперёд = +X, вправо = +Z (юг).
+FACE_NAMES = ("east", "south", "west", "north")
+FACE_VECTORS = {
+    "east": (1, 0, 0, 1),    # forward (dx, dz) = (1, 0),  right (dx, dz) = (0, 1)
+    "south": (0, 1, -1, 0),  # forward = юг (+Z),          right = запад (-X)
+    "west": (-1, 0, 0, -1),  # forward = запад (-X),       right = север (-Z)
+    "north": (0, -1, 1, 0),  # forward = север (-Z),       right = восток (+X)
+}
+FACING_ROTATION = {
+    "east": {"east": "east", "south": "south", "west": "west", "north": "north"},
+    "south": {"east": "south", "south": "west", "west": "north", "north": "east"},
+    "west": {"east": "west", "south": "north", "west": "east", "north": "south"},
+    "north": {"east": "north", "south": "east", "west": "south", "north": "west"},
+}
+# Yaw стойки брони лицом к выходу для каждой стороны --face.
+ARMOR_STAND_YAWS = {"east": 90, "south": 180, "west": 270, "north": 0}
+# Направление «вправо» (в сторону внутренней стороны левой стены) для --face.
+RIGHT_DIRECTIONS = {"east": "south", "south": "west", "west": "north", "north": "east"}
+# Числовые id направлений для поля Facing у item_frame (Direction.LEGACY_ID_CODEC).
+FACING_BYTE_IDS = {"north": 2, "south": 3, "west": 4, "east": 5}
+# Смещение центра рамки внутри блока (от угла блока) для направления Facing:
+# центр блока ± 0.46875 (0.5 - 0.46875 = 0.03125, 0.5 + 0.46875 = 0.96875).
+FRAME_CENTER_OFFSETS = {
+    "south": (0.5, 0.5, 0.03125),
+    "north": (0.5, 0.5, 0.96875),
+    "east": (0.03125, 0.5, 0.5),
+    "west": (0.96875, 0.5, 0.5),
+}
+
+
+def bedroom_clock_macro(face: str) -> str:
+    """Макро-функция для установки рамки с часами на левой стене.
+
+    Рамке нужны и абсолютный block_pos, и точная позиция центра (Pos) —
+    иначе при загрузке NBT проверка позиции не проходит и рамка оказывается
+    в точке summon. Центр вычисляется смещением от угла блока.
+    """
+    facing = RIGHT_DIRECTIONS[face]
+    ox, oy, oz = FRAME_CENTER_OFFSETS[facing]
+    return (
+        "$execute positioned $(frame_x) $(frame_y) $(frame_z) "
+        f"positioned ~{ox} ~{oy} ~{oz} run "
+        "summon minecraft:item_frame ~ ~ ~ "
+        "{Pos:[$(frame_x)d,$(frame_y)d,$(frame_z)d],"
+        "block_pos:[I;$(frame_x),$(frame_y),$(frame_z)],"
+        f"Facing:$(frame_facing)b,"
+        'Item:{id:"minecraft:clock",count:1}}'
+    )
+
+
+def rel(face: str, forward: int, up: int, right: int) -> str:
+    """Относительные координаты (~ ~ ~) с учётом стороны света face."""
+    fx, fz, rx, rz = FACE_VECTORS[face]
+    return f"~{forward * fx + right * rx} ~{up} ~{forward * fz + right * rz}"
+
+
+def rel_centered(face: str, forward: int, up: int, right: int) -> str:
+    """Центр блока (смещение +0.5 по X и Z) относительно игрока."""
+    fx, fz, rx, rz = FACE_VECTORS[face]
+    x = forward * fx + right * rx + 0.5
+    z = forward * fz + right * rz + 0.5
+    return f"~{x:g} ~{up} ~{z:g}"
+
+
+def rotate_facing(face: str, direction: str) -> str:
+    """Поворачивает направление (facing) под сторону света face."""
+    return FACING_ROTATION[face][direction]
+
+
+# Верхние углы комнаты для паутины: (бит маски, (вперёд, вправо)).
+COBWEB_CORNERS = (
+    (1, (2, -1)),
+    (2, (2, 1)),
+    (4, (4, -1)),
+    (8, (4, 1)),
+)
+# Маски из 1–3 углов: паутина ставится в случайный набор из 1–3 верхних углов.
+COBWEB_MASKS = tuple(
+    mask for mask in range(1, 16) if 1 <= bin(mask).count("1") <= 3
+)
+
+# Комплекты брони: (шлем, нагрудник, поножи, ботинки).
+ARMOR_SETS = (
+    ("leather_helmet", "leather_chestplate", "leather_leggings", "leather_boots"),
+    ("chainmail_helmet", "chainmail_chestplate", "chainmail_leggings", "chainmail_boots"),
+    ("iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"),
+    ("golden_helmet", "golden_chestplate", "golden_leggings", "golden_boots"),
+    ("diamond_helmet", "diamond_chestplate", "diamond_leggings", "diamond_boots"),
+    ("netherite_helmet", "netherite_chestplate", "netherite_leggings", "netherite_boots"),
+)
 
 
 def snbt_string(text: str) -> str:
@@ -61,20 +201,300 @@ def generate_commands() -> list[str]:
     ]
 
 
-def write_datapack(datapack_dir: Path) -> list[Path]:
+def bedroom_structure_commands(face: str = "east") -> list[str]:
+    """Строит саму спальню: оболочку, дверь, окно и мебель.
+
+    Координаты относительны игрока и повёрнуты по стороне света face:
+    вперёд — направление от игрока, вправо — по часовой стрелке от него.
+    Внутри комнаты forward=2..4, right=-1..1, высота y=0..3 (4 блока).
+    """
+    door_facing = rotate_facing(face, "east")
+    exit_facing = rotate_facing(face, "west")
+    p = lambda f, u, r: rel(face, f, u, r)  # noqa: E731
+    return [
+        f"# Спальня в направлении {face} от игрока: интерьер 3x3, высота 4",
+        "# Подпол, основание и стены (каменный кирпич), деревянный пол, потолок",
+        f"fill {p(1, -2, -2)} {p(5, -2, 2)} minecraft:stone_bricks",
+        f"fill {p(1, -1, -2)} {p(5, -1, 2)} minecraft:stone_bricks",
+        f"fill {p(2, -1, -1)} {p(4, -1, 1)} minecraft:oak_planks",
+        f"fill {p(1, 0, -2)} {p(5, 3, 2)} minecraft:stone_bricks",
+        f"fill {p(2, 0, -1)} {p(4, 3, 1)} minecraft:air",
+        f"fill {p(1, 4, -2)} {p(5, 4, 2)} minecraft:stone_bricks",
+        "# Дверь посередине ближней стены",
+        f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={door_facing},hinge=left,open=false,powered=false]",
+        f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
+        "# Факел снаружи справа от двери",
+        f"setblock {p(0, 1, 1)} minecraft:wall_torch[facing={exit_facing}]",
+        "# Окно из решёток напротив двери, высотой 2 блока",
+        f"setblock {p(5, 1, 0)} minecraft:iron_bars[waterlogged=false]",
+        f"setblock {p(5, 2, 0)} minecraft:iron_bars[waterlogged=false]",
+        "# Слева от кровати — блок берёзовых досок (свечи сверху)",
+        f"setblock {p(4, 0, -1)} minecraft:birch_planks",
+        "# Справа от кровати — сундук лицом к выходу",
+        f"setblock {p(4, 0, 1)} minecraft:chest[facing={exit_facing},type=single,waterlogged=false]",
+    ]
+
+
+def bedroom_cobweb_commands(
+    rng: random.Random | None = None, face: str = "east"
+) -> list[str]:
+    """Вешает 1–3 паутины в случайных верхних углах комнаты (высота y=3)."""
+    def mask_commands(mask: int) -> list[str]:
+        return [
+            f"setblock {rel(face, fwd, 3, right)} minecraft:cobweb"
+            for bit, (fwd, right) in COBWEB_CORNERS
+            if mask & bit
+        ]
+
+    if rng is not None:
+        mask = rng.choice(COBWEB_MASKS)
+        return ["# Паутина в верхних углах"] + mask_commands(mask)
+    storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
+    commands = [
+        "# Паутина в верхних углах",
+        f"execute store result storage {storage} cobweb_mask int 1 "
+        f"run random value 1..{len(COBWEB_MASKS)} {NAMESPACE}:bedroom_cobweb_mask",
+    ]
+    for mask_index, mask in enumerate(COBWEB_MASKS, start=1):
+        # Для каждого индекса маски может быть несколько углов — вставляем их
+        # отдельными командами с тем же условием.
+        for bit, (fwd, right) in COBWEB_CORNERS:
+            if mask & bit:
+                commands.append(
+                    f"execute if data storage {storage} "
+                    f"{{cobweb_mask:{mask_index}}} "
+                    f"run setblock {rel(face, fwd, 3, right)} minecraft:cobweb"
+                )
+    return commands
+
+
+def bedroom_clock_commands(
+    rng: random.Random | None = None, face: str = "east"
+) -> list[str]:
+    """Ставит на левой стене часы в рамке с вероятностью 0.5.
+
+    Рамка — сущность item_frame, которой нужно абсолютное поле block_pos,
+    поэтому координаты берутся из временного маркера и подставляются
+    макро-функцией minotaurus:bedroom_clock.
+    """
+    storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
+    tag = "minotaurus_bedroom_clock"
+    frame_pos = rel(face, 3, 2, -1)
+    facing = RIGHT_DIRECTIONS[face]
+    facing_byte = FACING_BYTE_IDS[facing]
+
+    def capture_and_place(cond: str) -> list[str]:
+        return [
+            cond
+            + f"summon minecraft:marker {frame_pos} {{Tags:[\"{tag}\"]}}",
+            cond
+            + f"execute store result storage {storage} frame_x int 1 "
+            + f"run data get entity @e[type=minecraft:marker,tag={tag},limit=1] Pos[0] 1",
+            cond
+            + f"execute store result storage {storage} frame_y int 1 "
+            + f"run data get entity @e[type=minecraft:marker,tag={tag},limit=1] Pos[1] 1",
+            cond
+            + f"execute store result storage {storage} frame_z int 1 "
+            + f"run data get entity @e[type=minecraft:marker,tag={tag},limit=1] Pos[2] 1",
+            cond
+            + f"function {NAMESPACE}:bedroom_clock with storage {storage}",
+            cond + f"kill @e[type=minecraft:marker,tag={tag}]",
+        ]
+
+    commands = [f"# Часы в рамке на левой стене (Facing: {facing})"]
+    commands.append(
+        f"data modify storage {storage} frame_facing set value {facing_byte}"
+    )
+    if rng is not None:
+        if rng.random() < 0.5:
+            commands += capture_and_place("")
+        else:
+            commands.append("# (seed: часы в рамке не ставятся)")
+        return commands
+    commands += [
+        f"execute store result storage {storage} clock int 1 "
+        f"run random value 1..2 {NAMESPACE}:bedroom_clock",
+        "# Вероятность 0.5: рамка ставится при clock = 1",
+    ]
+    commands += capture_and_place(
+        f"execute if data storage {storage} {{clock:1}} run "
+    )
+    return commands
+
+
+def bedroom_bed_commands(
+    rng: random.Random | None = None, face: str = "east"
+) -> list[str]:
+    """Ставит кровать у дальней стены случайного цвета, изголовьем к окну.
+
+    Если передан rng (--seed), цвет выбирается при сборке датапака,
+    иначе — в игре командой random value.
+    """
+    bed_facing = rotate_facing(face, "east")
+    foot = rel(face, 3, 0, 0)
+    head = rel(face, 4, 0, 0)
+    if rng is not None:
+        bed = rng.choice(BED_TYPES)
+        return [
+            f"# Кровать у дальней стены, изголовьем к окну (цвет: {bed})",
+            f"setblock {foot} minecraft:{bed}[part=foot,facing={bed_facing},occupied=false]",
+            f"setblock {head} minecraft:{bed}[part=head,facing={bed_facing},occupied=false]",
+        ]
+    storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
+    commands = [
+        "# Случайного цвета кровать у дальней стены, изголовьем к окну",
+        f"execute store result storage {storage} bed_color int 1 "
+        f"run random value 1..{len(BED_TYPES)} {NAMESPACE}:bedroom_bed_color",
+    ]
+    for color_index, bed in enumerate(BED_TYPES, start=1):
+        commands.append(
+            f"execute if data storage {storage} {{bed_color:{color_index}}} "
+            f"run setblock {foot} minecraft:{bed}[part=foot,facing={bed_facing},occupied=false]"
+        )
+        commands.append(
+            f"execute if data storage {storage} {{bed_color:{color_index}}} "
+            f"run setblock {head} minecraft:{bed}[part=head,facing={bed_facing},occupied=false]"
+        )
+    return commands
+
+
+def bedroom_candles_commands(
+    rng: random.Random | None = None, face: str = "east"
+) -> list[str]:
+    """Ставит на берёзовый блок случайные свечи (цвет и количество 1–4)."""
+    pos = rel(face, 4, 1, -1)
+    if rng is not None:
+        candle = rng.choice(CANDLE_TYPES)
+        count = rng.randint(1, 4)
+        return [
+            f"# Свечи на берёзовом блоке ({candle}, {count} шт.)",
+            f"setblock {pos} minecraft:{candle}[candles={count},lit=true]",
+        ]
+    storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
+    commands = [
+        "# Случайные свечи на берёзовом блоке",
+        f"execute store result storage {storage} candle_color int 1 "
+        f"run random value 1..{len(CANDLE_TYPES)} {NAMESPACE}:bedroom_candle_color",
+        f"execute store result storage {storage} candle_count int 1 "
+        f"run random value 1..4 {NAMESPACE}:bedroom_candle_count",
+    ]
+    for color_index, candle in enumerate(CANDLE_TYPES, start=1):
+        for count in range(1, 5):
+            commands.append(
+                f"execute if data storage {storage} "
+                f"{{candle_color:{color_index},candle_count:{count}}} "
+                f"run setblock {pos} minecraft:{candle}[candles={count},lit=true]"
+            )
+    return commands
+
+
+def armor_stand_nbt(armor: tuple[str, ...], bits: int, yaw: int = 90) -> str:
+    """SNBT стойки брони с предметами из комплекта armor по битовой маске.
+
+    В Minecraft 26.4.1 экипировка сущностей хранится в поле equipment
+    (слоты head, chest, legs, feet), а не в устаревшем ArmorItems.
+    """
+    # (бит маски, слот equipment, индекс предмета в комплекте armor)
+    slots = (
+        (8, "feet", 3),
+        (4, "legs", 2),
+        (2, "chest", 1),
+        (1, "head", 0),
+    )
+    items = ",".join(
+        f'{slot}:{{id:"minecraft:{armor[item_index]}",count:1}}'
+        for bit, slot, item_index in slots
+        if bits & bit
+    )
+    return (
+        f"{{PersistenceRequired:1b,Rotation:[{yaw}f,0f],"
+        f"equipment:{{{items}}}}}"
+    )
+
+
+def bedroom_armor_commands(
+    rng: random.Random | None = None, face: str = "east"
+) -> list[str]:
+    """Ставит стойку для брони в углу справа от входа со случайной бронёй."""
+    # align xyz выравнивает позицию по сетке блоков, positioned — по центру
+    # блока: иначе summon использует дробную позицию игрока и стойка съезжает.
+    pos = rel_centered(face, 2, 0, 1)
+    summon = f"execute align xyz positioned {pos} run summon minecraft:armor_stand ~ ~ ~"
+    yaw = ARMOR_STAND_YAWS[face]
+    if rng is not None:
+        armor = rng.choice(ARMOR_SETS)
+        bits = rng.randint(1, 15)
+        return [
+            "# Стойка со случайной бронёй в углу справа от входа",
+            f"{summon} {armor_stand_nbt(armor, bits, yaw)}",
+        ]
+    storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
+    commands = [
+        "# Стойка со случайной бронёй в углу справа от входа",
+        f"execute store result storage {storage} armor_set int 1 "
+        f"run random value 1..{len(ARMOR_SETS)} {NAMESPACE}:bedroom_armor_set",
+        f"execute store result storage {storage} armor_bits int 1 "
+        f"run random value 1..15 {NAMESPACE}:bedroom_armor_bits",
+    ]
+    for set_index, armor in enumerate(ARMOR_SETS, start=1):
+        for bits in range(1, 16):
+            nbt = armor_stand_nbt(armor, bits, yaw)
+            commands.append(
+                f"execute align xyz positioned {pos} "
+                f"if data storage {storage} "
+                f"{{armor_set:{set_index},armor_bits:{bits}}} "
+                f"run summon minecraft:armor_stand ~ ~ ~ {nbt}"
+            )
+    return commands
+
+
+def generate_bedroom_commands(
+    seed: int | None = None, face: str = "east"
+) -> list[str]:
+    """Возвращает строки функции minotaurus:bedroom.
+
+    seed — если задан, случайные элементы (кровать, свечи, броня)
+    выбираются детерминированно при сборке датапака.
+    face — сторона света, в которой от игрока строится спальня.
+    """
+    rng = random.Random(seed) if seed is not None else None
+    commands = [
+        f"# Спальня {NAMESPACE}:{BEDROOM_FUNCTION_NAME}, "
+        f"версия генератора {VERSION}",
+        f"# Face: {face}",
+    ]
+    if seed is not None:
+        commands.append(f"# Seed: {seed}")
+    commands += bedroom_structure_commands(face)
+    commands += bedroom_cobweb_commands(rng, face)
+    commands += bedroom_clock_commands(rng, face)
+    commands += bedroom_bed_commands(rng, face)
+    commands += bedroom_candles_commands(rng, face)
+    commands += bedroom_armor_commands(rng, face)
+    return commands
+
+
+def write_datapack(
+    datapack_dir: Path, seed: int | None = None, face: str = "east"
+) -> list[Path]:
     """Создаёт готовый к установке датапак и возвращает пути к его файлам."""
     meta_path = datapack_dir / "pack.mcmeta"
-    function_path = (
-        datapack_dir / "data" / NAMESPACE / "function" / f"{FUNCTION_NAME}.mcfunction"
-    )
-    function_path.parent.mkdir(parents=True, exist_ok=True)
+    function_dir = datapack_dir / "data" / NAMESPACE / "function"
+    maze_path = function_dir / f"{FUNCTION_NAME}.mcfunction"
+    bedroom_path = function_dir / f"{BEDROOM_FUNCTION_NAME}.mcfunction"
+    clock_path = function_dir / f"{BEDROOM_FUNCTION_NAME}_clock.mcfunction"
+    function_dir.mkdir(parents=True, exist_ok=True)
     meta_path.write_text(
         pack_mcmeta(f"Minotaurus v{VERSION}"), encoding="utf-8"
     )
-    function_path.write_text(
+    maze_path.write_text(
         "\n".join(generate_commands()) + "\n", encoding="utf-8"
     )
-    return [meta_path, function_path]
+    bedroom_path.write_text(
+        "\n".join(generate_bedroom_commands(seed, face)) + "\n", encoding="utf-8"
+    )
+    clock_path.write_text(bedroom_clock_macro(face) + "\n", encoding="utf-8")
+    return [meta_path, maze_path, bedroom_path, clock_path]
 
 
 def main() -> None:
@@ -86,7 +506,26 @@ def main() -> None:
         type=Path,
         default=None,
         metavar="DIR",
-        help="папка датапака (по умолчанию dist/ рядом со скриптом)",
+        help="папка датапака (по умолчанию dist/minotaurus/ рядом со скриптом)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        metavar="INT",
+        help=(
+            "зерно случайности: кровать, свечи, паутина, часы и броня выбираются "
+            "детерминированно при сборке (без него — случайно в игре)"
+        ),
+    )
+    parser.add_argument(
+        "--face",
+        choices=FACE_NAMES,
+        default="east",
+        help=(
+            "сторона света, в которой от игрока строится спальня "
+            "(по умолчанию east)"
+        ),
     )
     args = parser.parse_args()
     datapack_dir = args.datapack or DEFAULT_DATAPACK_DIR
@@ -95,7 +534,10 @@ def main() -> None:
         f"Minotaurus v{VERSION} | Minecraft Java {MC_VERSION} "
         f"| формат датапака {PACK_FORMAT}"
     )
-    paths = write_datapack(datapack_dir)
+    if args.seed is not None:
+        print(f"Seed: {args.seed}")
+    print(f"Face: {args.face}")
+    paths = write_datapack(datapack_dir, args.seed, args.face)
     functions_count = sum(1 for p in paths if p.suffix == ".mcfunction")
     print("Готово:")
     for path in paths:
@@ -103,7 +545,10 @@ def main() -> None:
     print(f"Добавлено функций: {functions_count}")
     if args.datapack is None:
         print(f"Скопируйте папку {datapack_dir} в saves/<мир>/datapacks.")
-    print(f"В игре: /reload, затем /function {NAMESPACE}:{FUNCTION_NAME}")
+    print(
+        f"В игре: /reload, затем /function {NAMESPACE}:{FUNCTION_NAME} "
+        f"или /function {NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
+    )
 
 
 if __name__ == "__main__":
