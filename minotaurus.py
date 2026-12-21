@@ -10,6 +10,7 @@
     dist/minotaurus/data/minotaurus/function/corridor_type2.mcfunction
     dist/minotaurus/data/minotaurus/function/corridor_type3.mcfunction
     dist/minotaurus/data/minotaurus/function/corridor_type4.mcfunction
+    dist/minotaurus/data/minotaurus/function/corridor_type5.mcfunction
     dist/minotaurus/data/minotaurus/function/library.mcfunction
     dist/minotaurus/data/minotaurus/function/living_room.mcfunction
     dist/minotaurus/data/minotaurus/function/demaze.mcfunction
@@ -18,15 +19,16 @@
 В игре: /reload, затем /function minotaurus:maze, /function minotaurus:demaze,
 /function minotaurus:bedroom, /function minotaurus:corridor_type1,
 /function minotaurus:corridor_type2, /function minotaurus:corridor_type3,
-/function minotaurus:corridor_type4, /function minotaurus:library
-или /function minotaurus:living_room.
+/function minotaurus:corridor_type4, /function minotaurus:corridor_type5,
+/function minotaurus:library или /function minotaurus:living_room.
 
 Функция minotaurus:maze строит связный лабиринт: входной коридор типа 1,
-затем --rooms случайных комнат (по умолчанию минимально необходимых — 7,
-по одной каждого типа: спальня, библиотека, коридор типа 1, коридор типа 2,
-коридор типа 3, коридор типа 4, гостиная), затем выходной коридор типа 1.
-Входной и выходной коридоры в --rooms не входят; комнаты соединяются по
-своим дверям/проёмам.
+затем --rooms комнат (по умолчанию минимально необходимых — 3,
+по одной каждого типа: спальня, библиотека, гостиная) и соединяющие их
+коридоры, затем выходной коридор типа 1.
+--rooms считает только комнаты, не коридоры: коридоры (по одному каждого
+типа и дополнительные при необходимости) и входной/выходной коридоры типа 1
+добавляются сверх этого числа; комнаты соединяются по своим дверям/проёмам.
 Лабиринт ориентируется по направлению взгляда игрока и строится сразу от
 якоря — блока тропинки (dirt_path), который maze ставит под ногами игрока
 (для повторного запуска).
@@ -38,11 +40,14 @@
 (по умолчанию восточнее, --face east|south|west|north).
 Функция minotaurus:corridor_type1 строит коридор типа 1 в той же стороне.
 Функция minotaurus:corridor_type2 строит коридор типа 2 (3x3x4, стены с проёмами).
-Функция minotaurus:corridor_type3 строит коридор типа 3 (как тип 1, с дверью
-по середине одной из длинных стен).
+Функция minotaurus:corridor_type3 строит коридор типа 3 (как тип 1, с
+открытым боковым проходом без двери посередине одной из длинных стен).
 Функция minotaurus:corridor_type4 строит коридор типа 4 (ширина 5, длина
 6/8/10, двойная дверь на длинной стене, фонари в углах и картины на стене
 напротив двери).
+Функция minotaurus:corridor_type5 строит Г-образный коридор типа 5 (ширина
+3..5, длина каждой части 6..9 до угла, вход и выход — проёмы 1 блок,
+в углу длинных стен — фонарь, свечи на берёзовой доске или факел).
 Функция minotaurus:library строит библиотеку размером 5..10 x 5..10 x 4.
 Функция minotaurus:living_room строит гостиную от 10x10x5 с двойной дверью,
 столом, фонарями на цепях, флагами у окон и большими картинами на стенах
@@ -50,9 +55,9 @@
 
 Использование:
     python3 minotaurus.py                  # собрать датапак в папку dist/minotaurus/
-    python3 minotaurus.py --datapack DIR   # собрать датапак в указанную папку
+    python3 minotaurus.py --world DIR      # собрать и установить датапак в мир
     python3 minotaurus.py --face north     # спальня и коридоры севернее игрока
-    python3 minotaurus.py --rooms 8        # 8 случайных комнат лабиринта
+    python3 minotaurus.py --rooms 8        # 8 комнат лабиринта (не считая коридоров)
     python3 minotaurus.py --color red      # цвет флагов в гостиных (иначе случайный)
 """
 from __future__ import annotations
@@ -61,6 +66,8 @@ import argparse
 import itertools
 import json
 import random
+import sys
+from collections.abc import Callable
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
@@ -75,6 +82,7 @@ CORRIDOR_FUNCTION_NAME = "corridor_type1"  # /function minotaurus:corridor_type1
 CORRIDOR2_FUNCTION_NAME = "corridor_type2"  # /function minotaurus:corridor_type2
 CORRIDOR3_FUNCTION_NAME = "corridor_type3"  # /function minotaurus:corridor_type3
 CORRIDOR4_FUNCTION_NAME = "corridor_type4"  # /function minotaurus:corridor_type4
+CORRIDOR5_FUNCTION_NAME = "corridor_type5"  # /function minotaurus:corridor_type5
 LIBRARY_FUNCTION_NAME = "library"  # /function minotaurus:library
 LIVING_ROOM_FUNCTION_NAME = "living_room"  # /function minotaurus:living_room
 DEMAZE_FUNCTION_NAME = "demaze"    # /function minotaurus:demaze
@@ -116,25 +124,20 @@ BANNER_COLORS = (
 )
 LIVING_ROOM_BANNER_Y = 3
 LIVING_ROOM_BANNER_WINDOW_GAP = 1
-# Большие картины (вариант, ширина, высота в блоках): 3+ блока хотя бы
-# по одной стороне, не меньше 2x2.
+# Большие картины для гостиной (вариант, ширина, высота в блоках):
+# высота 3–4 блока.
 BIG_PAINTINGS = (
     ("backyard", 3, 4),
     ("bouquet", 3, 3),
     ("burning_skull", 4, 4),
     ("cavebird", 3, 3),
-    ("changing", 4, 2),
     ("cotan", 3, 3),
     ("dennis", 3, 3),
     ("donkey_kong", 4, 3),
     ("endboss", 3, 3),
     ("fern", 3, 3),
-    ("fighters", 4, 2),
-    ("finding", 4, 2),
-    ("lowmist", 4, 2),
     ("orb", 4, 4),
     ("owlemons", 3, 3),
-    ("passage", 4, 2),
     ("pigscene", 4, 4),
     ("pointer", 4, 4),
     ("pond", 3, 4),
@@ -261,22 +264,24 @@ OPPOSITE_DIRECTIONS = {
 LEFT_DIRECTIONS = {
     face: OPPOSITE_DIRECTIONS[RIGHT_DIRECTIONS[face]] for face in FACE_NAMES
 }
+# Комнаты (не коридоры): --rooms считает только их.
 MAZE_ROOM_TYPES = (
     "bedroom",
     "library",
+    "living_room",
+)
+MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, гостиная"
+MAZE_DEAD_END_TYPES = ("bedroom", "library")
+MAZE_DOUBLE_DOOR_ROOM_TYPES = ("living_room",)
+MAZE_CORRIDOR_ROOM_TYPES = (
     "corridor_type1",
     "corridor_type2",
     "corridor_type3",
     "corridor_type4",
-    "living_room",
+    "corridor_type5",
 )
-MAZE_ROOM_TYPES_TEXT = (
-    "спальня, библиотека, коридор типа 1, коридор типа 2, коридор типа 3, "
-    "коридор типа 4, гостиная"
-)
-MAZE_DEAD_END_TYPES = ("bedroom", "library")
-MAZE_DOUBLE_DOOR_ROOM_TYPES = ("living_room",)
-MAZE_MIN_ROOMS = len(MAZE_ROOM_TYPES)  # минимум случайных комнат: по одной каждого типа
+MAZE_MIN_ROOMS = len(MAZE_ROOM_TYPES)  # минимум комнат (не считая коридоров): по одной каждого типа
+MAZE_EXIT_CLEAR_SIZE = 7  # квадрат перед выходным проёмом без блоков
 CORRIDOR3_DOOR_SIDES = ("left", "right")  # длинная стена с дверью у коридора типа 3
 CORRIDOR4_WIDTH = 5  # внутренняя ширина коридора типа 4
 CORRIDOR4_LENGTHS = (6, 8, 10)  # внутренние длины коридора типа 4
@@ -285,6 +290,21 @@ CORRIDOR4_PAINTING_HEIGHTS = (1, 2)  # высота картины в блока
 CORRIDOR4_PAINTING_Y = 2  # высота нижнего блока картины
 CORRIDOR4_PAINTING_CORNER_GAP = 1  # минимум блоков от угла до картины
 CORRIDOR4_PAINTING_GAP = 2  # блоков между картинами
+CORRIDOR5_WIDTHS = (3, 4, 5)  # внутренняя ширина Г-образного коридора типа 5
+CORRIDOR5_LENGTHS = (6, 7, 8, 9)  # длина каждой части до угла
+CORRIDOR5_TURN_SIDES = ("left", "right")  # сторона поворота
+CORRIDOR5_DECOR_VARIANTS = (
+    "lantern",          # висячий фонарь в углу длинных стен
+    "birch_candles",    # берёзовая доска со свечками
+    "wall_torch_high",  # настенный факел на высоте 3
+    "birch_torch",      # факел на берёзовой доске
+)
+# Вазы под стенами в коридорах шире 3 блоков без двойных дверей
+# (Г-образный коридор типа 5): 0–10 штук.
+CORRIDOR_VASE_BLOCK = "minecraft:decorated_pot"
+CORRIDOR_VASE_MIN = 0
+CORRIDOR_VASE_MAX = 10
+CORRIDOR_VASE_MIN_WIDTH_EXCLUSIVE = 3
 # Варианты картин (id из minecraft:painting/variant) по высоте в блоках.
 PAINTING_VARIANTS_BY_HEIGHT = {
     1: (
@@ -952,24 +972,19 @@ def corridor_structure_commands(
     основание и подпол — как у спальни. Вход и выход — проёмы по центру
     узких стен (1 блок шириной, 2 высотой). Если door_side задана
     ("left" или "right"), в середине соответствующей длинной стены
-    ставится дверь (коридор типа 3).
+    делается открытый боковой проход без двери и без факела (1 блок
+    шириной, 2 высотой) — коридор типа 3.
     """
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
     commands = corridor_shell_commands(face, length, origin, half_width=1)
     if door_side is not None:
         door_r = 2 if door_side == "right" else -2
         door_f = corridor_door_forward(length)
-        # facing двери направлен из стены внутрь коридора.
-        door_facing = rotate_facing(
-            face, "north" if door_side == "right" else "south"
-        )
         commands += [
-            f"# Дверь посередине {'правой' if door_side == 'right' else 'левой'} "
-            "длинной стены",
-            f"setblock {p(door_f, 0, door_r)} "
-            f"minecraft:oak_door[half=lower,facing={door_facing},hinge=left,open=false,powered=false]",
-            f"setblock {p(door_f, 1, door_r)} "
-            f"minecraft:oak_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
+            f"# Боковой проход без двери посередине "
+            f"{'правой' if door_side == 'right' else 'левой'} длинной стены",
+            f"setblock {p(door_f, 0, door_r)} minecraft:air",
+            f"setblock {p(door_f, 1, door_r)} minecraft:air",
         ]
     return commands
 
@@ -1119,6 +1134,76 @@ def corridor_type4_painting_commands(
             f'variant:"minecraft:{variant}"{tags}}}'
         )
     return commands
+
+
+def roll_corridor_vases(
+    rng: random.Random, candidates: list[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """Случайные 0–10 ваз среди клеток пола под стенами."""
+    if not candidates:
+        return []
+    count = rng.randint(
+        CORRIDOR_VASE_MIN, min(CORRIDOR_VASE_MAX, len(candidates))
+    )
+    return sorted(rng.sample(candidates, count))
+
+
+def corridor_vase_commands(
+    face: str,
+    vases: list[tuple[int, int]],
+    origin: tuple[int, int] = (0, 0),
+) -> list[str]:
+    """Вазы на полу под стенами (клетки (forward, right))."""
+    commands = [
+        f"# Вазы под стенами ({len(vases)} шт., "
+        f"{CORRIDOR_VASE_MIN}–{CORRIDOR_VASE_MAX})"
+    ]
+    for fwd, right in vases:
+        commands.append(
+            f"setblock {rel(face, fwd, 0, right, origin)} "
+            f"{CORRIDOR_VASE_BLOCK}"
+        )
+    return commands
+
+
+def corridor5_vase_candidates(
+    width: int, length: int, turn_side: str
+) -> list[tuple[int, int]]:
+    """Клетки пола под стенами Г-образного коридора типа 5.
+
+    Вазы ставятся только в коридорах шире 3 блоков и без двойных дверей
+    (Г-образный коридор типа 5); клетки у входного и выходного проёмов и
+    у украшения угла длинных стен исключаются.
+    """
+    if width <= CORRIDOR_VASE_MIN_WIDTH_EXCLUSIVE:
+        return []
+    g = corridor5_geometry(width, length, turn_side)
+
+    def rect_cells(rect: tuple[int, int, int, int]) -> set[tuple[int, int]]:
+        f0, f1, r0, r1 = rect
+        return {
+            (f, r)
+            for f in range(f0, f1 + 1)
+            for r in range(r0, r1 + 1)
+        }
+
+    interior = rect_cells(g["a_interior"]) | rect_cells(g["b_interior"])
+    exit_f, _ = g["exit_door"]
+    excluded = {
+        (2, 0),
+        (exit_f, g["b_far_r"]),
+        g["long_walls_corner"],
+    }
+    candidates = []
+    for f, r in interior:
+        if (f, r) in excluded:
+            continue
+        if any(
+            (f + df, r + dr) not in interior
+            for df, dr in ((1, 0), (-1, 0), (0, 1), (0, -1))
+        ):
+            candidates.append((f, r))
+    return sorted(candidates)
 
 
 def generate_corridor_commands(
@@ -1285,10 +1370,10 @@ def generate_corridor_type3_commands(
 ) -> list[str]:
     """Возвращает строки функции minotaurus:corridor_type3.
 
-    Коридор как типа 1, но с дверью посередине одной из длинных стен
-    (левой или правой). Длина внутри и сторона двери выбираются случайно:
-    с seed — детерминированно при сборке датапака, без seed — в игре
-    командами random value.
+    Коридор как типа 1, но с открытым боковым проходом без двери
+    посередине одной из длинных стен (левой или правой). Длина внутри и
+    сторона прохода выбираются случайно: с seed — детерминированно при
+    сборке датапака, без seed — в игре командами random value.
     """
     rng = random.Random(seed) if seed is not None else None
     commands = [
@@ -1301,7 +1386,7 @@ def generate_corridor_type3_commands(
         length = rng.randint(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH)
         door_side = rng.choice(CORRIDOR3_DOOR_SIDES)
         commands.append(
-            f"# Длина внутри: {length}, дверь: {door_side}"
+            f"# Длина внутри: {length}, боковой проход: {door_side}"
         )
         commands += corridor_structure_commands(
             face, length, door_side=door_side
@@ -1317,7 +1402,7 @@ def generate_corridor_type3_commands(
     storage = f"{NAMESPACE}:{CORRIDOR3_FUNCTION_NAME}"
     commands += [
         f"# Случайная длина внутри {CORRIDOR_MIN_LENGTH}..{CORRIDOR_MAX_LENGTH} "
-        "и сторона двери",
+        "и сторона бокового прохода",
         f"execute store result storage {storage} length int 1 "
         f"run random value {CORRIDOR_MIN_LENGTH}..{CORRIDOR_MAX_LENGTH} "
         f"{NAMESPACE}:corridor_type3_length",
@@ -1328,7 +1413,7 @@ def generate_corridor_type3_commands(
     for length in range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1):
         for side_index, door_side in enumerate(CORRIDOR3_DOOR_SIDES, start=1):
             condition = f"{{length:{length},door_side:{side_index}}}"
-            commands.append(f"# Длина {length}, дверь: {door_side}")
+            commands.append(f"# Длина {length}, боковой проход: {door_side}")
             for cmd in corridor_structure_commands(
                 face, length, door_side=door_side
             ):
@@ -1358,9 +1443,10 @@ def generate_corridor_type4_commands(
     Ширина внутри 5 блоков, длина 6, 8 или 10 блоков. На одной из длинных
     стен — двойная дверь, в углах свисают фонари, на стене напротив двери —
     картины на высоте 2 (высотой 1 или 2 блока, не ближе 1 блока к углу и
-    с 2 блоками между картинами). С seed длина, сторона двери и картины
-    выбираются детерминированно при сборке датапака; без seed длина и
-    сторона двери — случайно в игре, картины — при сборке датапака.
+    с 2 блоками между картинами). Вазы не ставятся: в коридоре двойная
+    дверь. С seed длина, сторона двери и картины выбираются
+    детерминированно при сборке датапака; без seed длина и сторона двери —
+    случайно в игре, картины — при сборке датапака.
     """
     rng = random.Random(seed) if seed is not None else random.Random()
     commands = [
@@ -1412,6 +1498,330 @@ def generate_corridor_type4_commands(
                     commands.append(
                         f"execute if data storage {storage} {condition} run {cmd}"
                     )
+    return commands
+
+
+def corridor5_r_extents(width: int) -> tuple[int, int]:
+    """Границы интерьера коридора типа 5 по оси right (вход — right=0)."""
+    rmin = -(width // 2)
+    return rmin, rmin + width - 1
+
+
+def corridor5_geometry(
+    width: int, length: int, turn_side: str
+) -> dict:
+    """Геометрия Г-образного коридора типа 5 в локальных клетках (f, r).
+
+    Основная часть идёт вперёд (f), повёрнутая — в сторону turn_side
+    ("left"/"right"). Обе части имеют внутреннюю ширину width и длину
+    length до угла и перекрываются угловым квадратом width x width:
+    основная часть — f=2..length+1, r=rmin..rmax; повёрнутая начинается
+    в последних width клетках основной части (f=f_corner..f_far) и идёт
+    в сторону поворота на length клеток по r (включая угловой квадрат).
+    Возвращает прямоугольники оболочки/интерьера, координаты выходного
+    проёма, стены и клетку угла длинных стен (внешнего угла поворота).
+    """
+    rmin, rmax = corridor5_r_extents(width)
+    rw_min, rw_max = rmin - 1, rmax + 1
+    outer_far = length + 2
+    f_far = length + 1
+    f_corner = f_far - width + 1
+    f_center = f_corner + width // 2
+    a_outer = (1, outer_far, rw_min, rw_max)
+    a_interior = (2, f_far, rmin, rmax)
+    if turn_side == "right":
+        b_far_r = rmin + length - 1
+        wall_r = b_far_r + 1
+        b_outer = (f_corner - 1, outer_far, rmax + 1, wall_r)
+        b_interior = (f_corner, f_far, rmin, b_far_r)
+        # Внешний угол поворота: угол двух длинных стен — дальней
+        # (f=outer_far) и верхней (r=rw_min); клетка внутри у него —
+        # (f_far, rmin), соседняя по двум стенам с угловым блоком.
+        long_walls_corner = (f_far, rmin)
+    else:
+        b_far_r = rmax - length + 1
+        wall_r = b_far_r - 1
+        b_outer = (f_corner - 1, outer_far, wall_r, rmin - 1)
+        b_interior = (f_corner, f_far, b_far_r, rmax)
+        # Внешний угол поворота: дальней (f=outer_far) и нижней
+        # (r=rw_max) длинных стен; клетка внутри у него — (f_far, rmax).
+        long_walls_corner = (f_far, rmax)
+    return {
+        "width": width,
+        "length": length,
+        "turn_side": turn_side,
+        "rmin": rmin,
+        "rmax": rmax,
+        "rw_min": rw_min,
+        "rw_max": rw_max,
+        "outer_far": outer_far,
+        "f_far": f_far,
+        "f_corner": f_corner,
+        "f_center": f_center,
+        "b_far_r": b_far_r,
+        "wall_r": wall_r,
+        "a_outer": a_outer,
+        "a_interior": a_interior,
+        "b_outer": b_outer,
+        "b_interior": b_interior,
+        "long_walls_corner": long_walls_corner,
+        "exit_door": (f_center, wall_r),
+    }
+
+
+def corridor5_structure_commands(
+    face: str,
+    length: int,
+    origin: tuple[int, int] = (0, 0),
+    width: int = 3,
+    turn_side: str = "right",
+) -> list[str]:
+    """Строит оболочку Г-образного коридора типа 5.
+
+    Пол и потолок — из каменного кирпича/дубовых досок, как у остальных
+    коридоров: подпол и основание из каменного кирпича, пол из дубовых
+    досок, стены и потолок из каменного кирпича, высота интерьера 4.
+    Вход и выход — проёмы 1 блок шириной и 2 высотой с факелами над ними.
+    """
+    g = corridor5_geometry(width, length, turn_side)
+    p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
+
+    def rect(rect_tuple: tuple[int, int, int, int], u0: int, u1: int, block: str) -> str:
+        f0, f1, r0, r1 = rect_tuple
+        return f"fill {p(f0, u0, r0)} {p(f1, u1, r1)} {block}"
+
+    a_outer = g["a_outer"]
+    a_interior = g["a_interior"]
+    b_outer = g["b_outer"]
+    b_interior = g["b_interior"]
+    exit_f, exit_r = g["exit_door"]
+    exit_dir = (
+        RIGHT_DIRECTIONS[face]
+        if turn_side == "right"
+        else LEFT_DIRECTIONS[face]
+    )
+    exit_torch_facing = OPPOSITE_DIRECTIONS[exit_dir]
+    enter_torch_facing = rotate_facing(face, "east")
+    commands = [
+        f"# Коридор типа 5 в направлении {face}: Г-образный, "
+        f"ширина {width}, длина до угла {length}, поворот: {turn_side}",
+        "# Подпол, основание, стены и потолок (каменный кирпич), пол (дубовые доски)",
+        rect(a_outer, -2, -2, "minecraft:stone_bricks"),
+        rect(a_outer, -1, -1, "minecraft:stone_bricks"),
+        rect(a_interior, -1, -1, "minecraft:oak_planks"),
+        rect(a_outer, 0, 3, "minecraft:stone_bricks"),
+        rect(a_interior, 0, 3, "minecraft:air"),
+        rect(a_outer, 4, 4, "minecraft:stone_bricks"),
+        rect(b_outer, -2, -2, "minecraft:stone_bricks"),
+        rect(b_outer, -1, -1, "minecraft:stone_bricks"),
+        rect(b_interior, -1, -1, "minecraft:oak_planks"),
+        rect(b_outer, 0, 3, "minecraft:stone_bricks"),
+        rect(b_interior, 0, 3, "minecraft:air"),
+        rect(b_outer, 4, 4, "minecraft:stone_bricks"),
+        "# Вход и выход — проёмы 1 блок шириной, 2 высотой",
+        f"setblock {p(1, 0, 0)} minecraft:air",
+        f"setblock {p(1, 1, 0)} minecraft:air",
+        f"setblock {p(exit_f, 0, exit_r)} minecraft:air",
+        f"setblock {p(exit_f, 1, exit_r)} minecraft:air",
+        "# Факелы внутри над проёмами входа и выхода",
+        f"setblock {p(2, 2, 0)} minecraft:wall_torch[facing={enter_torch_facing}]",
+        f"setblock {p(exit_f, 2, g['b_far_r'])} "
+        f"minecraft:wall_torch[facing={exit_torch_facing}]",
+    ]
+    return commands
+
+
+def corridor5_random_decor_setup_commands() -> list[str]:
+    """Команды выбора случайного украшения угла длинных стен (без --seed)."""
+    storage = f"{NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}"
+    return [
+        "# Случайное украшение угла длинных стен: фонарь, свечи на берёзовой доске или факел",
+        f"execute store result storage {storage} decor int 1 "
+        f"run random value 1..{len(CORRIDOR5_DECOR_VARIANTS)} "
+        f"{NAMESPACE}:corridor_type5_decor",
+        f"execute store result storage {storage} candle_color int 1 "
+        f"run random value 1..{len(CANDLE_TYPES)} "
+        f"{NAMESPACE}:corridor_type5_candle_color",
+        f"execute store result storage {storage} candle_count int 1 "
+        f"run random value 1..4 {NAMESPACE}:corridor_type5_candle_count",
+    ]
+
+
+def corridor5_decoration_commands(
+    face: str,
+    length: int,
+    origin: tuple[int, int] = (0, 0),
+    width: int = 3,
+    turn_side: str = "right",
+    rng: random.Random | None = None,
+) -> list[str]:
+    """Украшение угла длинных стен (внешнего угла поворота) коридора типа 5.
+
+    Украшение ставится в клетке у внешнего угла поворота, где сходятся
+    две длинные стены (дальняя стена f=outer_far и боковая длинная стена
+    соответствующей стороны): при повороте направо это клетка
+    (f_far, rmin), при повороте налево — (f_far, rmax). Варианты:
+    висячий фонарь, берёзовая доска со свечками, настенный факел на
+    высоте 3 (крепёж — на дальнюю длинную стену) или факел на берёзовой
+    доске. С rng вариант выбирается при сборке; без rng — командами
+    random value в игре (подготовку storage выполняет
+    corridor5_random_decor_setup_commands).
+    """
+    g = corridor5_geometry(width, length, turn_side)
+    cf, cr = g["long_walls_corner"]
+    p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
+    storage = f"{NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}"
+    lantern = (
+        f"setblock {p(cf, 3, cr)} "
+        "minecraft:lantern[hanging=true,waterlogged=false]"
+    )
+    birch = f"setblock {p(cf, 0, cr)} minecraft:birch_planks"
+    high_torch = (
+        f"setblock {p(cf, 3, cr)} "
+        f"minecraft:wall_torch[facing={OPPOSITE_DIRECTIONS[face]}]"
+    )
+    birch_torch = f"setblock {p(cf, 1, cr)} minecraft:torch"
+    if rng is not None:
+        variant = rng.choice(CORRIDOR5_DECOR_VARIANTS)
+        if variant == "lantern":
+            return ["# В углу длинных стен свисает фонарь", lantern]
+        if variant == "birch_candles":
+            candle = rng.choice(CANDLE_TYPES)
+            count = rng.randint(1, 4)
+            return [
+                "# В углу длинных стен берёзовая доска со свечками "
+                f"({candle}, {count} шт.)",
+                birch,
+                f"setblock {p(cf, 1, cr)} "
+                f"minecraft:{candle}[candles={count},lit=true]",
+            ]
+        if variant == "wall_torch_high":
+            return [
+                "# В углу длинных стен настенный факел на высоте 3",
+                high_torch,
+            ]
+        return [
+            "# В углу длинных стен факел на берёзовой доске",
+            birch,
+            birch_torch,
+        ]
+
+    commands = [
+        "# Украшение угла длинных стен (вариант выбран случайно в игре)"
+    ]
+    commands.append(
+        f"execute if data storage {storage} {{decor:1}} run {lantern}"
+    )
+    commands.append(
+        f"execute if data storage {storage} {{decor:2}} run {birch}"
+    )
+    for color_index, candle in enumerate(CANDLE_TYPES, start=1):
+        for count in range(1, 5):
+            commands.append(
+                f"execute if data storage {storage} "
+                f"{{decor:2,candle_color:{color_index},"
+                f"candle_count:{count}}} run setblock {p(cf, 1, cr)} "
+                f"minecraft:{candle}[candles={count},lit=true]"
+            )
+    commands.append(
+        f"execute if data storage {storage} {{decor:3}} run {high_torch}"
+    )
+    commands.append(
+        f"execute if data storage {storage} {{decor:4}} run {birch}"
+    )
+    commands.append(
+        f"execute if data storage {storage} {{decor:4}} run {birch_torch}"
+    )
+    return commands
+
+
+def generate_corridor_type5_commands(
+    seed: int | None = None, face: str = "east"
+) -> list[str]:
+    """Возвращает строки функции minotaurus:corridor_type5.
+
+    Г-образный коридор: ширина 3..5, длина каждой части до угла 6..9,
+    поворот налево или направо. Вход и выход — проёмы 1 блок. При ширине
+    больше 3 блоков под стенами на полу — 0–10 ваз (decorated_pot).
+    С seed размеры, поворот, украшение угла и вазы выбираются
+    детерминированно при сборке датапака; без seed размеры, поворот и
+    украшение угла — случайно в игре, а вазы — при сборке датапака.
+    """
+    rng = random.Random(seed) if seed is not None else None
+    layout_rng = rng if rng is not None else random.Random()
+    commands = [
+        f"# Коридор типа 5 {NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}, "
+        f"версия генератора {VERSION}",
+        f"# Face: {face}",
+    ]
+    if seed is not None:
+        commands.append(f"# Seed: {seed}")
+        width = rng.choice(CORRIDOR5_WIDTHS)
+        length = rng.choice(CORRIDOR5_LENGTHS)
+        turn_side = rng.choice(CORRIDOR5_TURN_SIDES)
+        commands.append(
+            f"# Ширина: {width}, длина до угла: {length}, "
+            f"поворот: {turn_side}"
+        )
+        commands += corridor5_structure_commands(
+            face, length, width=width, turn_side=turn_side
+        )
+        commands += corridor5_decoration_commands(
+            face, length, width=width, turn_side=turn_side, rng=rng
+        )
+        commands += corridor_vase_commands(
+            face,
+            roll_corridor_vases(
+                layout_rng,
+                corridor5_vase_candidates(width, length, turn_side),
+            ),
+        )
+        return commands
+    storage = f"{NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}"
+    commands += [
+        f"# Случайные ширина {CORRIDOR5_WIDTHS[0]}..{CORRIDOR5_WIDTHS[-1]}, "
+        f"длина {CORRIDOR5_LENGTHS[0]}..{CORRIDOR5_LENGTHS[-1]} до угла "
+        "и сторона поворота",
+        f"execute store result storage {storage} width int 1 "
+        f"run random value {CORRIDOR5_WIDTHS[0]}..{CORRIDOR5_WIDTHS[-1]} "
+        f"{NAMESPACE}:corridor_type5_width",
+        f"execute store result storage {storage} length int 1 "
+        f"run random value {CORRIDOR5_LENGTHS[0]}..{CORRIDOR5_LENGTHS[-1]} "
+        f"{NAMESPACE}:corridor_type5_length",
+        f"execute store result storage {storage} turn_side int 1 "
+        f"run random value 1..{len(CORRIDOR5_TURN_SIDES)} "
+        f"{NAMESPACE}:corridor_type5_turn_side",
+    ]
+    commands += corridor5_random_decor_setup_commands()
+    for width in CORRIDOR5_WIDTHS:
+        for length in CORRIDOR5_LENGTHS:
+            for side_index, turn_side in enumerate(
+                CORRIDOR5_TURN_SIDES, start=1
+            ):
+                condition = (
+                    f"{{width:{width},length:{length},"
+                    f"turn_side:{side_index}}}"
+                )
+                commands.append(
+                    f"# Ширина {width}, длина {length}, поворот: {turn_side}"
+                )
+                body = corridor5_structure_commands(
+                    face, length, width=width, turn_side=turn_side
+                ) + corridor5_decoration_commands(
+                    face, length, width=width, turn_side=turn_side
+                ) + corridor_vase_commands(
+                    face,
+                    roll_corridor_vases(
+                        layout_rng,
+                        corridor5_vase_candidates(width, length, turn_side),
+                    ),
+                )
+                for cmd in body:
+                    if not cmd.startswith("#"):
+                        commands.append(
+                            f"execute if data storage {storage} {condition} "
+                            f"run {cmd}"
+                        )
     return commands
 
 
@@ -1815,7 +2225,9 @@ def roll_living_room_layout(
     """Планирует окна, дверь, свечи, горшки, рамки, флаги и картины."""
     if flag_color is None:
         flag_color = rng.choice(BANNER_COLORS)
-    window_count = rng.choice((2, 3))
+    # Окна ставим на две из трёх стен (дальнюю, левую и правую), чтобы
+    # третья стена всегда осталась свободной для большой картины.
+    window_count = 2
     walls = rng.sample(list(LIVING_ROOM_WALLS), window_count)
     extra_door = None
     if rng.random() < LIVING_ROOM_EXTRA_DOOR_CHANCE:
@@ -1903,7 +2315,7 @@ def roll_living_room_layout(
             for f in (f_a - 1 - gap, f_a + 2 + gap):
                 banners.append({"wall": wall, "f": f, "r": rmax})
 
-    # На стенах без окон и дверей — по большой картине по центру стены.
+    # На стене без окон и дверей — большая картина по центру стены.
     plain_walls = [
         wall
         for wall in LIVING_ROOM_WALLS
@@ -1912,8 +2324,10 @@ def roll_living_room_layout(
     paintings: list[dict] = []
     for wall in plain_walls:
         variant, pw, ph = rng.choice(BIG_PAINTINGS)
-        bottom = (LIVING_ROOM_HEIGHT - ph) // 2 + 1
-        anchor_y = bottom + (ph - 1) // 2
+        # Картина высотой 3–4 блока: нижний ряд на высоте 1 от пола,
+        # блок-якорь painting на высоте 2 (низ 1, верх 3 или 4).
+        bottom = (LIVING_ROOM_HEIGHT - ph + 1) // 2
+        anchor_y = bottom + 1
         if wall == "far":
             paintings.append(
                 {
@@ -2259,17 +2673,22 @@ def _room_geometry(
     width: int | None = None,
     door_side: str | None = None,
     living_layout: dict | None = None,
+    turn_side: str | None = None,
 ) -> dict:
     """Геометрия комнаты в мировых координатах (сетка x,z, y не учитывается).
 
     face — направление от ближней стены (входа) к дальней.
-    door_side — для corridor_type3/4: длинная стена ("left"/"right") с дверью.
+    door_side — для corridor_type3/4: длинная стена ("left"/"right") с проходом/дверью.
+    turn_side — для corridor_type5: сторона поворота ("left"/"right").
     living_layout — план гостиной (размер, окна и возможная вторая дверь).
     Возвращает словарь с дверями (клетка стены и наружное направление),
     множествами клеток стен/пола (footprint) и интерьера (interior).
     """
     if room_type in ("corridor_type3", "corridor_type4") and door_side is None:
         door_side = "right"
+    if room_type == "corridor_type5" and turn_side is None:
+        turn_side = "right"
+    corridor5 = None
     if room_type in ("corridor_type1", "corridor_type3"):
         outer_far = length + 2
         rmin, rmax = -1, 1
@@ -2278,6 +2697,11 @@ def _room_geometry(
         outer_far = length + 2
         rmin, rmax = -2, 2
         rw_min, rw_max = -3, 3
+    elif room_type == "corridor_type5":
+        corridor5 = corridor5_geometry(width, length, turn_side)
+        outer_far = corridor5["outer_far"]
+        rmin, rmax = corridor5["rmin"], corridor5["rmax"]
+        rw_min, rw_max = corridor5["rw_min"], corridor5["rw_max"]
     elif room_type == "library":
         outer_far = length + 2
         rmin, rmax = library_r_extents(width)
@@ -2317,6 +2741,27 @@ def _room_geometry(
                 "cell": cell(outer_far, 0),
                 "dir": face,
                 "wall": {cell(outer_far, r) for r in near_wall_range},
+                "used": False,
+                "role": None,
+            }
+        )
+    elif room_type == "corridor_type5":
+        exit_f, exit_r = corridor5["exit_door"]
+        exit_dir = (
+            RIGHT_DIRECTIONS[face]
+            if turn_side == "right"
+            else LEFT_DIRECTIONS[face]
+        )
+        doors.append(
+            {
+                "cell": cell(exit_f, exit_r),
+                "dir": exit_dir,
+                "wall": {
+                    cell(f, exit_r)
+                    for f in range(
+                        corridor5["f_corner"] - 1, outer_far + 1
+                    )
+                },
                 "used": False,
                 "role": None,
             }
@@ -2411,16 +2856,34 @@ def _room_geometry(
                 "role": None,
             }
         )
-    footprint = {
-        cell(f, r)
-        for f in range(1, outer_far + 1)
-        for r in range(rw_min, rw_max + 1)
-    }
-    interior = {
-        cell(f, r)
-        for f in range(2, outer_far)
-        for r in range(rmin, rmax + 1)
-    }
+    if room_type == "corridor_type5":
+        def rect_cells(
+            rect_tuple: tuple[int, int, int, int]
+        ) -> set[tuple[int, int]]:
+            f0, f1, r0, r1 = rect_tuple
+            return {
+                cell(f, r)
+                for f in range(f0, f1 + 1)
+                for r in range(r0, r1 + 1)
+            }
+
+        footprint = rect_cells(corridor5["a_outer"]) | rect_cells(
+            corridor5["b_outer"]
+        )
+        interior = rect_cells(corridor5["a_interior"]) | rect_cells(
+            corridor5["b_interior"]
+        )
+    else:
+        footprint = {
+            cell(f, r)
+            for f in range(1, outer_far + 1)
+            for r in range(rw_min, rw_max + 1)
+        }
+        interior = {
+            cell(f, r)
+            for f in range(2, outer_far)
+            for r in range(rmin, rmax + 1)
+        }
     # Клетки стен, которые нельзя перекрывать стенами других комнат:
     # окно спальни на дальней стене, центры стен библиотеки (возможные окна).
     protected: set[tuple[int, int]] = set()
@@ -2449,6 +2912,9 @@ def _room_geometry(
             door_side
             if room_type in ("corridor_type3", "corridor_type4")
             else None
+        ),
+        "turn_side": (
+            turn_side if room_type == "corridor_type5" else None
         ),
         "outer_far": outer_far,
         "doors": doors,
@@ -2519,6 +2985,7 @@ def _attach_candidate(
     width: int | None = None,
     door_side: str | None = None,
     living_layout: dict | None = None,
+    turn_side: str | None = None,
 ) -> dict | None:
     """Пытается построить комнату снаружи от двери parent[door_index]."""
     door = parent["doors"][door_index]
@@ -2547,6 +3014,7 @@ def _attach_candidate(
         width,
         door_side,
         living_layout=living_layout,
+        turn_side=turn_side,
     )
     if set(_door_cells(new_room["doors"][0])) != set(parent_cells):
         return None
@@ -2568,6 +3036,83 @@ def _commit_room(
     return len(placements) - 1
 
 
+def _arrange_corridor_chain(
+    corridors: list[str], rng: random.Random
+) -> list[str] | None:
+    """Порядок коридоров цепочки без соседей одного типа.
+
+    Входной и выходной коридоры типа 1 стоят по краям цепочки, поэтому
+    первым и последним средним коридором тип 1 быть не может. Короткий
+    коридор типа 2 не ставится рядом с широкими коридорами типов 4 и 5,
+    чтобы комнаты у его боковых дверей помещались. Возвращает None, если
+    подходящего порядка нет.
+    """
+    types = MAZE_CORRIDOR_ROOM_TYPES
+    counts = [corridors.count(t) for t in types]
+    total = len(corridors)
+    result: list[str] = []
+    failed: set[tuple[tuple[int, ...], int]] = set()
+
+    def solve(pos: int, prev: int) -> bool:
+        if pos == total:
+            return True
+        key = (tuple(counts), prev)
+        if key in failed:
+            return False
+        candidates = []
+        for i, c in enumerate(counts):
+            if c == 0 or i == prev:
+                continue
+            # Боковые двери короткого коридора типа 2 не должны упираться
+            # в широкие стены соседнего коридора типа 4/5: иначе комнаты
+            # у этих дверей не помещаются.
+            if prev != -1:
+                pair = {types[prev], types[i]}
+                if pair in (
+                    {"corridor_type2", "corridor_type4"},
+                    {"corridor_type2", "corridor_type5"},
+                ):
+                    continue
+            candidates.append(i)
+        rng.shuffle(candidates)
+        # Сначала типы, которых осталось больше всех: они быстрее всего
+        # упёрлись бы в невозможность расставить их без соседей.
+        candidates.sort(key=lambda i: counts[i], reverse=True)
+        for i in candidates:
+            corridor_type = types[i]
+            if corridor_type == "corridor_type1" and pos in (0, total - 1):
+                continue
+            counts[i] -= 1
+            result.append(corridor_type)
+            if solve(pos + 1, i):
+                return True
+            result.pop()
+            counts[i] += 1
+        failed.add(key)
+        return False
+
+    return result if solve(0, -1) else None
+
+
+def _exit_clear_cells(door: dict) -> set[tuple[int, int]]:
+    """Клетки квадрата MAZE_EXIT_CLEAR_SIZE² сразу за проёмом.
+
+    Квадрат начинается непосредственно за дверью-проёмом (входа или
+    выхода) и тянется наружу по направлению door["dir"], в ширину — по
+    половине размера в обе стороны от оси проёма.
+    """
+    door_dir = door["dir"]
+    fx, fz = DIR_VECTORS[door_dir]
+    rx, rz = DIR_VECTORS[RIGHT_DIRECTIONS[door_dir]]
+    cx, cz = door["cell"]
+    half = MAZE_EXIT_CLEAR_SIZE // 2
+    return {
+        (cx + step * fx + side * rx, cz + step * fz + side * rz)
+        for step in range(1, MAZE_EXIT_CLEAR_SIZE + 1)
+        for side in range(-half, half + 1)
+    }
+
+
 def _try_plan_maze(
     rooms_count: int,
     face: str,
@@ -2576,87 +3121,59 @@ def _try_plan_maze(
 ) -> list[dict] | None:
     """Одна попытка сгенерировать связный лабиринт.
 
-    rooms_count — число случайных комнат между входным и выходным
-    коридорами типа 1 (они добавляются всегда сверх этого числа).
-    Каждый тип комнаты среди случайных встречается хотя бы раз.
+    rooms_count — число комнат (не считая коридоров) между входным и
+    выходным коридорами типа 1: спален, библиотек и гостиных. Каждый тип
+    комнаты встречается хотя бы раз. Коридоры добавляются сверх этого
+    числа: по одному каждого типа и дополнительно, если нужно разместить
+    лишние комнаты (тупики — к боковым дверям типа 2/3, гостиные — к
+    двойным дверям типа 4).
     """
-    middle_types = list(MAZE_ROOM_TYPES)
+    room_types = list(MAZE_ROOM_TYPES)
     for _ in range(rooms_count - len(MAZE_ROOM_TYPES)):
-        middle_types.append(rng.choice(MAZE_ROOM_TYPES))
+        room_types.append(rng.choice(MAZE_ROOM_TYPES))
 
-    def dead_end_count() -> int:
-        return sum(
-            middle_types.count(t) for t in MAZE_DEAD_END_TYPES
+    # Коридоры сверх базовых: по одному типу 4 на каждую гостиную,
+    # боковые двери типов 2 и 3 — на каждую комнату-тупик с запасом одна
+    # дверь. Тип 3 длиннее и уже, поэтому дополнительными разделителями
+    # между типом 2 и широким типом 4 служат именно коридоры типа 3.
+    dead_end_count = sum(room_types.count(t) for t in MAZE_DEAD_END_TYPES)
+    living_room_count = sum(
+        room_types.count(t) for t in MAZE_DOUBLE_DOOR_ROOM_TYPES
+    )
+    type4_count = max(1, living_room_count)
+    side_needed = dead_end_count + 1
+    best_counts: tuple[int, int, int] | None = None
+    best_total: int | None = None
+    for type2_count in range(1, side_needed + 2):
+        type3_count = max(
+            1,
+            side_needed - 2 * type2_count,
+            # Типы 2 и 4 не могут стоять рядом (см. _arrange_corridor_chain):
+            # между ними нужны коридоры типа 1/3/5.
+            type2_count + type4_count - 3,
         )
+        total = 2 + type2_count + type3_count + type4_count
+        if best_total is None or total < best_total:
+            best_total = total
+            best_counts = (type2_count, type3_count, type4_count)
+    assert best_counts is not None
+    type2_count, type3_count, type4_count = best_counts
+    corridors = (
+        ["corridor_type1"]
+        + ["corridor_type2"] * type2_count
+        + ["corridor_type3"] * type3_count
+        + ["corridor_type4"] * type4_count
+        + ["corridor_type5"]
+    )
 
-    # У спальни и библиотеки один вход (тупик), поэтому они вешаются
-    # только на боковые двери коридора типа 2 (2 штуки) и коридора типа 3
-    # (1 штука). Двойная дверь коридора типа 4 соединяется только с
-    # помещениями с двойными дверьми (гостиная).
-    while dead_end_count() > (
-        2 * middle_types.count("corridor_type2")
-        + middle_types.count("corridor_type3")
-    ):
-        idx = next(
-            i
-            for i, t in enumerate(middle_types)
-            if t in MAZE_DEAD_END_TYPES and middle_types.count(t) > 1
-        )
-        middle_types[idx] = "corridor_type2"
-    # Каждая гостиная занимает одну двойную дверь коридора типа 4.
-    while middle_types.count("living_room") > middle_types.count("corridor_type4"):
-        idx = next(
-            i
-            for i, t in enumerate(middle_types)
-            if t == "living_room" and middle_types.count(t) > 1
-        )
-        middle_types[idx] = "corridor_type4"
-    rng.shuffle(middle_types)
-    # Переставляем типы так, чтобы к моменту появления тупика уже была
-    # свободная боковая дверь, а к моменту появления гостиной — свободная
-    # двойная дверь коридора типа 4.
-    side_avail = 0
-    double_avail = 0
-    i = 0
-    while i < len(middle_types):
-        t = middle_types[i]
-        if t == "corridor_type2":
-            side_avail += 2
-        elif t == "corridor_type3":
-            side_avail += 1
-        elif t == "corridor_type4":
-            double_avail += 1
-        elif t in MAZE_DEAD_END_TYPES:
-            if side_avail == 0:
-                j = next(
-                    (
-                        k
-                        for k in range(i + 1, len(middle_types))
-                        if middle_types[k] in ("corridor_type2", "corridor_type3")
-                    ),
-                    None,
-                )
-                if j is None:
-                    return None
-                middle_types[i], middle_types[j] = middle_types[j], middle_types[i]
-                continue
-            side_avail -= 1
-        elif t in MAZE_DOUBLE_DOOR_ROOM_TYPES:
-            if double_avail == 0:
-                j = next(
-                    (
-                        k
-                        for k in range(i + 1, len(middle_types))
-                        if middle_types[k] == "corridor_type4"
-                    ),
-                    None,
-                )
-                if j is None:
-                    return None
-                middle_types[i], middle_types[j] = middle_types[j], middle_types[i]
-                continue
-            double_avail -= 1
-        i += 1
+    # Коридоры одного типа не соединяются друг с другом: в цепочке
+    # [входной коридор типа 1, ...средние коридоры..., выходной коридор
+    # типа 1] соседние коридоры должны быть разных типов. Тупики и
+    # гостиные в цепочку не входят — они пристраиваются к боковым дверям
+    # коридоров и не продолжают цепочку.
+    corridor_order = _arrange_corridor_chain(corridors, rng)
+    if corridor_order is None:
+        return None
 
     start_length = rng.randint(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH)
     start = _room_geometry("corridor_type1", face, (0, 0), start_length)
@@ -2665,217 +3182,437 @@ def _try_plan_maze(
     main_door = (0, 1)  # дальний проём стартового коридора типа 1
     side_open: list[tuple[int, int]] = []
     double_open: list[tuple[int, int]] = []
+    # Перед входным проёмом тоже должен быть свободный квадрат 7x7, а
+    # стены входного коридора нельзя перекрывать другими комнатами.
+    entrance_door = start["doors"][0]
+    entrance_clear = _exit_clear_cells(entrance_door)
+    entrance_wall = set(entrance_door["wall"])
+    start_far_wall = set(start["doors"][1]["wall"])
 
-    def place_corridor1(parent_index: int, door_index: int) -> int | None:
-        lengths = list(range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1))
-        rng.shuffle(lengths)
-        for length in lengths:
-            candidate = _attach_candidate(
-                placements[parent_index],
-                door_index,
-                "corridor_type1",
-                length,
-                placements,
-            )
-            if candidate is not None:
-                return _commit_room(placements, parent_index, door_index, candidate)
-        return None
-
-    def place_corridor3(parent_index: int, door_index: int) -> int | None:
-        lengths = list(range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1))
-        rng.shuffle(lengths)
-        sides = list(CORRIDOR3_DOOR_SIDES)
-        rng.shuffle(sides)
-        for length in lengths:
-            for door_side in sides:
-                candidate = _attach_candidate(
-                    placements[parent_index],
-                    door_index,
-                    "corridor_type3",
-                    length,
-                    placements,
-                    door_side=door_side,
-                )
-                if candidate is not None:
-                    return _commit_room(
-                        placements, parent_index, door_index, candidate
-                    )
-        return None
-
-    def place_corridor4(parent_index: int, door_index: int) -> int | None:
-        lengths = list(CORRIDOR4_LENGTHS)
-        rng.shuffle(lengths)
-        sides = list(CORRIDOR4_DOOR_SIDES)
-        rng.shuffle(sides)
-        for length in lengths:
-            for door_side in sides:
-                candidate = _attach_candidate(
-                    placements[parent_index],
-                    door_index,
-                    "corridor_type4",
-                    length,
-                    placements,
-                    door_side=door_side,
-                )
-                if candidate is not None:
-                    return _commit_room(
-                        placements, parent_index, door_index, candidate
-                    )
-        return None
-
-    def place_fixed(
-        parent_index: int, door_index: int, room_type: str
-    ) -> int | None:
-        candidate = _attach_candidate(
-            placements[parent_index], door_index, room_type, None, placements
-        )
-        if candidate is None:
-            return None
-        return _commit_room(placements, parent_index, door_index, candidate)
-
-    def place_library(parent_index: int, door_index: int) -> int | None:
-        sizes = [
-            (width, length)
-            for width in range(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1)
-            for length in range(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1)
-        ]
-        rng.shuffle(sizes)
-        for width, length in sizes:
-            candidate = _attach_candidate(
-                placements[parent_index],
-                door_index,
-                "library",
-                length,
-                placements,
-                width,
-            )
-            if candidate is not None:
-                idx = _commit_room(
-                    placements, parent_index, door_index, candidate
-                )
-                placements[idx]["library"] = roll_library_layout(
-                    rng, width, length
-                )
-                return idx
-        return None
-
-    def place_living_room(parent_index: int, door_index: int) -> int | None:
-        sizes = [
-            (width, length)
-            for width in LIVING_ROOM_SIZES
-            for length in LIVING_ROOM_SIZES
-        ]
-        rng.shuffle(sizes)
-        for width, length in sizes:
-            layout = roll_living_room_layout(
-                rng, width, length, flag_color
-            )
-            candidate = _attach_candidate(
-                placements[parent_index],
-                door_index,
-                "living_room",
-                length,
-                placements,
-                width,
-                living_layout=layout,
-            )
-            if candidate is not None:
-                idx = _commit_room(
-                    placements, parent_index, door_index, candidate
-                )
-                placements[idx]["living_room"] = layout
-                return idx
-        return None
-
-    for room_type in middle_types:
+    # Сначала строим всю цепочку коридоров, затем пристраиваем комнаты
+    # к их боковым и двойным дверям: так комнаты не мешают друг другу
+    # при прокладке цепочки. Если коридор не помещается (цепочка
+    # упёрлась в уже построенное), пробуем другой вариант или откатываем
+    # последний коридор — поэтому длинные лабиринты тоже собираются.
+    def corridor_variants(
+        room_type: str, parent_index: int, door_index: int
+    ):
+        parent = placements[parent_index]
         if room_type == "corridor_type1":
-            idx = place_corridor1(*main_door)
-            if idx is None:
-                return None
-            main_door = (idx, 1)
+            lengths = list(
+                range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1)
+            )
+            rng.shuffle(lengths)
+            # Длинные коридоры дают больше места для комнат у боковых дверей.
+            lengths.sort(reverse=True)
+            for length in lengths:
+                cand = _attach_candidate(
+                    parent, door_index, "corridor_type1", length, placements
+                )
+                if cand is not None:
+                    yield cand, 1
         elif room_type == "corridor_type3":
-            idx = place_corridor3(*main_door)
-            if idx is None:
-                return None
-            # Двери коридора типа 3: 0 — вход, 1 — дальний проём, 2 — боковая дверь.
-            side_open.append((idx, 2))
-            main_door = (idx, 1)
+            lengths = list(
+                range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1)
+            )
+            rng.shuffle(lengths)
+            lengths.sort(reverse=True)
+            sides = list(CORRIDOR3_DOOR_SIDES)
+            rng.shuffle(sides)
+            for length in lengths:
+                for door_side in sides:
+                    cand = _attach_candidate(
+                        parent, door_index, "corridor_type3", length,
+                        placements, door_side=door_side,
+                    )
+                    if cand is not None:
+                        yield cand, 1
         elif room_type == "corridor_type4":
-            idx = place_corridor4(*main_door)
-            if idx is None:
-                return None
-            # Двери коридора типа 4: 0 — вход, 1 — дальний проём, 2 — двойная дверь.
-            double_open.append((idx, 2))
-            main_door = (idx, 1)
-        elif room_type == "corridor_type2":
-            idx = place_fixed(*main_door, "corridor_type2")
-            if idx is None:
-                return None
-            # Двери коридора типа 2: 0 — вход, 1 — дальняя, 2 — левая, 3 — правая.
-            exits = [1, 2, 3]
-            main_exit = rng.choice(exits)
-            main_door = (idx, main_exit)
-            for door_idx in exits:
-                if door_idx != main_exit:
-                    side_open.append((idx, door_idx))
-        elif room_type in MAZE_DOUBLE_DOOR_ROOM_TYPES:
-            # Гостиная соединяется только с помещениями с двойными дверьми,
-            # но не с другой гостиной: встаёт за двойную дверь коридора
-            # типа 4. Её вторая дверь в лабиринте остаётся заложенной.
-            choices = list(double_open)
-            rng.shuffle(choices)
-            placed = False
-            for parent_index, door_index in choices:
-                idx = place_living_room(parent_index, door_index)
-                if idx is not None:
-                    double_open.remove((parent_index, door_index))
-                    placed = True
-                    break
-            if not placed:
-                return None
-        else:  # bedroom / library (тупик с одной дверью)
-            choices = list(side_open)
-            rng.shuffle(choices)
-            placed = False
-            for parent_index, door_index in choices:
-                if room_type == "library":
-                    idx = place_library(parent_index, door_index)
-                else:
-                    idx = place_fixed(parent_index, door_index, room_type)
-                if idx is not None:
-                    side_open.remove((parent_index, door_index))
-                    placed = True
-                    break
-            if not placed:
-                return None
-    # Последняя комната лабиринта — коридор типа 1.
-    end_idx = place_corridor1(*main_door)
-    if end_idx is None:
+            lengths = list(CORRIDOR4_LENGTHS)
+            rng.shuffle(lengths)
+            lengths.sort(reverse=True)
+            sides = list(CORRIDOR4_DOOR_SIDES)
+            rng.shuffle(sides)
+            for length in lengths:
+                for door_side in sides:
+                    cand = _attach_candidate(
+                        parent, door_index, "corridor_type4", length,
+                        placements, door_side=door_side,
+                    )
+                    if cand is not None:
+                        yield cand, 1
+        elif room_type == "corridor_type5":
+            options = [
+                (width, length, turn_side)
+                for width in CORRIDOR5_WIDTHS
+                for length in CORRIDOR5_LENGTHS
+                for turn_side in CORRIDOR5_TURN_SIDES
+            ]
+            rng.shuffle(options)
+            options.sort(key=lambda opt: opt[1], reverse=True)
+            for width, length, turn_side in options:
+                cand = _attach_candidate(
+                    parent, door_index, "corridor_type5", length,
+                    placements, width=width, turn_side=turn_side,
+                )
+                if cand is not None:
+                    yield cand, 1
+        else:  # corridor_type2: варианты — какой из трёх проёмов ведёт дальше
+            cand = _attach_candidate(
+                parent, door_index, "corridor_type2", None, placements
+            )
+            if cand is not None:
+                # Направление выбирается случайно среди всех трёх проёмов,
+                # чтобы цепочка могла поворачивать и складываться в квадрат.
+                exits = [1, 2, 3]
+                rng.shuffle(exits)
+                for main_exit in exits:
+                    yield cand, main_exit
+
+    chain_budget = [400]
+
+    def build_chain(pos: int, parent_index: int, door_index: int) -> bool:
+        if chain_budget[0] <= 0:
+            return False
+        if pos == len(corridor_order):
+            # Последний коридор лабиринта — выходной коридор типа 1.
+            occupied = set()
+            for room in placements:
+                occupied |= room["footprint"]
+            for cand, _ in corridor_variants(
+                "corridor_type1", parent_index, door_index
+            ):
+                if chain_budget[0] <= 0:
+                    return False
+                # За выходным проёмом должен быть свободный квадрат 7x7,
+                # а перед входным — свободный квадрат и стены входа.
+                exit_door = cand["doors"][1]
+                exit_clear = _exit_clear_cells(exit_door)
+                if exit_clear & (occupied | cand["footprint"]):
+                    continue
+                if cand["footprint"] & entrance_clear:
+                    continue
+                if cand["footprint"] & entrance_wall:
+                    continue
+                if cand["footprint"] & (start["footprint"] - start_far_wall):
+                    continue
+                if set(exit_door["wall"]) & occupied:
+                    continue
+                chain_budget[0] -= 1
+                idx = _commit_room(placements, parent_index, door_index, cand)
+                placements[idx]["doors"][1]["role"] = "exit"
+                return True
+            return False
+        room_type = corridor_order[pos]
+        for cand, next_door in corridor_variants(
+            room_type, parent_index, door_index
+        ):
+            if chain_budget[0] <= 0:
+                return False
+            if cand["footprint"] & entrance_clear:
+                continue
+            if cand["footprint"] & (start["footprint"] - start_far_wall):
+                continue
+            chain_budget[0] -= 1
+            idx = _commit_room(placements, parent_index, door_index, cand)
+            if build_chain(pos + 1, idx, next_door):
+                return True
+            placements.pop()
+            placements[parent_index]["doors"][door_index]["used"] = False
+        return False
+
+    if not build_chain(0, *main_door):
         return None
-    placements[end_idx]["doors"][1]["role"] = "exit"
+
+    exit_clear: set[tuple[int, int]] = set()
+    exit_corridor: dict | None = None
+    for room in placements:
+        for door in room["doors"]:
+            if door["role"] == "exit":
+                exit_clear |= _exit_clear_cells(door)
+                exit_corridor = room
+    # Ни одна комната не должна загораживать вход и выход: квадраты 7x7
+    # за обоими проёмами и сами входной/выходной коридоры остаются
+    # свободными.
+    reserved_cells = entrance_clear | exit_clear | entrance_wall
+    if exit_corridor is not None:
+        reserved_cells |= exit_corridor["footprint"]
+    reserved_cells |= start["footprint"] - start_far_wall
+
+    # Свободные боковые и двойные двери построенной цепочки (без входа и
+    # выхода). Для коридора типа 2/3 это боковые двери, для типа 4 —
+    # двойная дверь; у типа 1/5 свободных дверей нет.
+    for i in range(1, len(placements) - 1):
+        room = placements[i]
+        for d, door in enumerate(room["doors"]):
+            if door["used"] or d == 0:
+                continue
+            if room["type"] == "corridor_type4":
+                double_open.append((i, d))
+            elif room["type"] in ("corridor_type2", "corridor_type3"):
+                side_open.append((i, d))
+    # Сначала ставим самые стеснённые комнаты: гостиные (только за
+    # двойными дверями, размер 10–12), затем библиотеки (5–10), затем
+    # спальни (3x3).
+    rng.shuffle(room_types)
+    room_priority = {"living_room": 0, "library": 1, "bedroom": 2}
+    room_types.sort(key=lambda t: room_priority[t])
+
+    def room_variants(
+        room_type: str,
+        parent_index: int,
+        door_index: int,
+        compact: bool = False,
+    ):
+        parent = placements[parent_index]
+        if room_type in MAZE_DOUBLE_DOOR_ROOM_TYPES:
+            sizes = [
+                (width, length)
+                for width in LIVING_ROOM_SIZES
+                for length in LIVING_ROOM_SIZES
+            ]
+            rng.shuffle(sizes)
+            for width, length in sizes:
+                layout = roll_living_room_layout(
+                    rng, width, length, flag_color
+                )
+                cand = _attach_candidate(
+                    parent, door_index, "living_room", length, placements,
+                    width, living_layout=layout,
+                )
+                if cand is not None:
+                    yield cand, layout
+        elif room_type == "library":
+            if compact:
+                # Для ветви через corridor_type3 достаточно компактных
+                # библиотек: это ускоряет перебор неудачных вариантов.
+                max_side = min(LIBRARY_MAX_SIZE, LIBRARY_MIN_SIZE + 3)
+                sizes = [
+                    (width, length)
+                    for width in range(LIBRARY_MIN_SIZE, max_side + 1)
+                    for length in range(LIBRARY_MIN_SIZE, max_side + 1)
+                ]
+                sizes.sort(key=lambda size: size[0] * size[1])
+            else:
+                sizes = [
+                    (width, length)
+                    for width in range(
+                        LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1
+                    )
+                    for length in range(
+                        LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1
+                    )
+                ]
+                rng.shuffle(sizes)
+            for width, length in sizes:
+                cand = _attach_candidate(
+                    parent, door_index, "library", length, placements, width
+                )
+                if cand is not None:
+                    yield cand, (width, length)
+        else:  # bedroom
+            cand = _attach_candidate(
+                parent, door_index, room_type, None, placements
+            )
+            if cand is not None:
+                yield cand, None
+
+    def commit_room_with_meta(
+        room_type: str,
+        parent_index: int,
+        door_index: int,
+        cand: dict,
+        meta,
+    ) -> int:
+        idx = _commit_room(placements, parent_index, door_index, cand)
+        if room_type == "library":
+            width, length = meta
+            placements[idx]["library"] = roll_library_layout(
+                rng, width, length
+            )
+        elif room_type in MAZE_DOUBLE_DOOR_ROOM_TYPES:
+            placements[idx]["living_room"] = meta
+        return idx
+
+    # Варианты коридора-ответвления, который пристраивается к боковому
+    # проходу corridor_type3 (не того же типа, сначала компактные).
+    branch_specs: list[
+        tuple[str, int | None, int | None, str | None, str | None]
+    ] = [("corridor_type2", None, None, None, None)]
+    for length in range(
+        CORRIDOR_MIN_LENGTH, min(CORRIDOR_MAX_LENGTH, 5) + 1
+    ):
+        branch_specs.append(
+            ("corridor_type1", length, None, None, None)
+        )
+
+    def try_place_branch_room(
+        room_type: str, parent_index: int, door_index: int
+    ) -> bool:
+        """Коридор в боковой проход corridor_type3, а за ним комната."""
+        parent = placements[parent_index]
+        for (
+            branch_type,
+            length,
+            width,
+            door_side,
+            turn_side,
+        ) in branch_specs:
+            branch = _attach_candidate(
+                parent,
+                door_index,
+                branch_type,
+                length,
+                placements,
+                width=width,
+                door_side=door_side,
+                turn_side=turn_side,
+            )
+            if branch is None:
+                continue
+            if branch["footprint"] & reserved_cells:
+                continue
+            idx = _commit_room(placements, parent_index, door_index, branch)
+            # Свободные проёмы коридора-ответвления, кроме входного.
+            if branch_type == "corridor_type2":
+                room_doors = [1, 2, 3]
+            else:
+                room_doors = [1]
+            rng.shuffle(room_doors)
+            placed = False
+            for room_door in room_doors:
+                for cand, meta in room_variants(
+                    room_type, idx, room_door, compact=True
+                ):
+                    if cand["footprint"] & reserved_cells:
+                        continue
+                    commit_room_with_meta(
+                        room_type, idx, room_door, cand, meta
+                    )
+                    placed = True
+                    break
+                if placed:
+                    break
+            if placed:
+                return True
+            placements.pop()
+            placements[parent_index]["doors"][door_index]["used"] = False
+        return False
+
+    branch_used = False
+    for room_type in room_types:
+        pool = (
+            double_open
+            if room_type in MAZE_DOUBLE_DOOR_ROOM_TYPES
+            else side_open
+        )
+        placed = False
+        # Боковой проход corridor_type3 подходит не только для комнат,
+        # но и для коридоров: сначала пробуем пристроить коридор-
+        # ответвление, а к нему — комнату.
+        if not branch_used and room_type in MAZE_DEAD_END_TYPES:
+            branch_slots = [
+                (parent_index, door_index)
+                for parent_index, door_index in side_open
+                if placements[parent_index]["type"] == "corridor_type3"
+            ]
+            rng.shuffle(branch_slots)
+            for parent_index, door_index in branch_slots:
+                if try_place_branch_room(
+                    room_type, parent_index, door_index
+                ):
+                    side_open.remove((parent_index, door_index))
+                    branch_used = True
+                    placed = True
+                    break
+        if placed:
+            continue
+        choices = list(pool)
+        rng.shuffle(choices)
+        for parent_index, door_index in choices:
+            for cand, meta in room_variants(
+                room_type, parent_index, door_index
+            ):
+                # Комнаты не должны загораживать вход и выход: квадраты
+                # 7x7 за проёмами и сами входной/выходной коридоры.
+                if cand["footprint"] & reserved_cells:
+                    continue
+                commit_room_with_meta(
+                    room_type, parent_index, door_index, cand, meta
+                )
+                pool.remove((parent_index, door_index))
+                placed = True
+                break
+            if placed:
+                break
+        if not placed:
+            return None
     return placements
+
+
+def _maze_bbox(placements: list[dict]) -> tuple[int, int]:
+    """Ширина и глубина лабиринта по его футпринтам (в клетках)."""
+    xmin = xmax = zmin = zmax = None
+    for placement in placements:
+        for x, z in placement["footprint"]:
+            if xmin is None or x < xmin:
+                xmin = x
+            if xmax is None or x > xmax:
+                xmax = x
+            if zmin is None or z < zmin:
+                zmin = z
+            if zmax is None or z > zmax:
+                zmax = z
+    assert xmin is not None and zmin is not None
+    return (xmax - xmin + 1, zmax - zmin + 1)
+
+
+def _maze_square_score(placements: list[dict]) -> tuple[int, int]:
+    """Оценка плана: (площадь описывающего квадрата, площадь габарита).
+
+    Описывающий квадрат — наименьший квадрат, в который вписывается
+    габарит лабиринта: его сторона равна большей из сторон габарита.
+    При равной площади квадрата предпочтителен более компактный габарит.
+    """
+    width, height = _maze_bbox(placements)
+    side = max(width, height)
+    return (side * side, width * height)
 
 
 def _plan_maze(
     rooms_count: int,
     face: str,
     rng: random.Random,
-    attempts: int = 500,
+    attempts: int = 1000,
     flag_color: str | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> list[dict]:
     if rooms_count < MAZE_MIN_ROOMS:
         raise ValueError(
-            f"Для лабиринта нужно минимум {MAZE_MIN_ROOMS} случайных комнат "
-            f"(по одной каждого типа: {MAZE_ROOM_TYPES_TEXT}); "
-            "входной и выходной коридоры типа 1 добавляются отдельно"
+            f"Для лабиринта нужно минимум {MAZE_MIN_ROOMS} комнат "
+            f"(не считая коридоров; по одной каждого типа: {MAZE_ROOM_TYPES_TEXT}); "
+            "коридоры добавляются сверх этого числа"
         )
-    for _ in range(attempts):
+    # Делаем несколько попыток планирования и выбираем план с минимальной
+    # площадью описывающего квадрата (при равенстве — с меньшей площадью
+    # габарита).
+    best_placements: list[dict] | None = None
+    best_score: tuple[int, int] | None = None
+    for attempt in range(1, attempts + 1):
         placements = _try_plan_maze(rooms_count, face, rng, flag_color)
-        if placements is not None:
-            return placements
+        if progress is not None:
+            progress(attempt, attempts)
+        if placements is None:
+            continue
+        score = _maze_square_score(placements)
+        if best_score is None or score < best_score:
+            best_placements = placements
+            best_score = score
+    if best_placements is not None:
+        return best_placements
     raise RuntimeError(
-        f"Не удалось разместить лабиринт из {rooms_count} комнат; "
-        "попробуйте другое --seed или меньшее --rooms"
+        f"Не удалось разместить лабиринт из {rooms_count} комнат "
+        "(не считая коридоров); попробуйте другое --seed или меньшее --rooms"
     )
 
 
@@ -2937,6 +3674,31 @@ def _room_build_commands(
             origin,
             MAZE_ENTITY_TAG,
         )
+    if room_type == "corridor_type5":
+        length = placement["length"]
+        width = placement["width"]
+        turn_side = placement.get("turn_side") or "right"
+        decor = corridor5_decoration_commands(
+            face,
+            length,
+            origin,
+            width=width,
+            turn_side=turn_side,
+            rng=rng,
+        )
+        if rng is None:
+            decor = corridor5_random_decor_setup_commands() + decor
+        layout_rng = rng if rng is not None else random.Random()
+        return corridor5_structure_commands(
+            face, length, origin, width=width, turn_side=turn_side
+        ) + decor + corridor_vase_commands(
+            face,
+            roll_corridor_vases(
+                layout_rng,
+                corridor5_vase_candidates(width, length, turn_side),
+            ),
+            origin,
+        )
     return (
         corridor_type2_structure_commands(face, origin)
         + corridor_type2_cobweb_commands(rng, face, origin)
@@ -2953,8 +3715,12 @@ def _plan_maze_for_build(
     face: str,
     rooms_count: int | None,
     flag_color: str | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> tuple[list[dict], int]:
-    """Планирует канонический лабиринт и возвращает (комнаты, число комнат)."""
+    """Планирует канонический лабиринт и возвращает (комнаты, число комнат).
+
+    Число комнат считается без коридоров (--rooms).
+    """
     if rooms_count is None:
         rooms_count = MAZE_MIN_ROOMS
     layout_rng = random.Random(seed) if seed is not None else random.Random()
@@ -2965,7 +3731,11 @@ def _plan_maze_for_build(
         else layout_rng.choice(BANNER_COLORS)
     )
     placements = _plan_maze(
-        rooms_count, face, layout_rng, flag_color=resolved_flag_color
+        rooms_count,
+        face,
+        layout_rng,
+        flag_color=resolved_flag_color,
+        progress=progress,
     )
     # Содержимое сундуков спален выбирается при сборке, поэтому оно
     # одинаково во всех вариантах по сторонам света и попадает в статистику.
@@ -3039,6 +3809,7 @@ def _transform_placements(
                 "length": placement["length"],
                 "width": placement.get("width"),
                 "door_side": placement.get("door_side"),
+                "turn_side": placement.get("turn_side"),
                 "outer_far": placement["outer_far"],
                 "doors": doors,
                 "footprint": {tr(cell) for cell in placement["footprint"]},
@@ -3088,8 +3859,8 @@ def _maze_variant_commands(
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}_{target_face}, "
         f"версия генератора {VERSION}",
         f"# Направление: {target_face}",
-        f"# Случайных комнат: {rooms_count} "
-        f"(всего {rooms_count + 2}: входной и выходной коридоры типа 1)",
+        f"# Комнат (не считая коридоров): {rooms_count} "
+        f"(всего размещений, считая коридоры и вход/выход: {len(placements)})",
     ]
     if seed is not None:
         commands.append(f"# Seed: {seed}")
@@ -3133,10 +3904,11 @@ def _build_maze_variants(
     canonical_face: str,
     rooms_count: int | None,
     flag_color: str | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> tuple[int, dict[str, list[dict]]]:
     """Строит размещения комнат для всех 4 направлений взгляда."""
     base_placements, planned_rooms = _plan_maze_for_build(
-        seed, canonical_face, rooms_count, flag_color
+        seed, canonical_face, rooms_count, flag_color, progress=progress
     )
     variants: dict[str, list[dict]] = {}
     for target_face in DIR_ORDER:
@@ -3154,11 +3926,14 @@ def _maze_commands(
     rooms_count: int | None,
     stats: dict | None = None,
     flag_color: str | None = None,
+    built: tuple[int, dict[str, list[dict]]] | None = None,
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
-    planned_rooms, variants = _build_maze_variants(
-        seed, canonical_face, rooms_count, flag_color
-    )
+    if built is None:
+        built = _build_maze_variants(
+            seed, canonical_face, rooms_count, flag_color
+        )
+    planned_rooms, variants = built
     for placement in variants[canonical_face]:
         if placement["type"] == "bedroom":
             _record_chest_stats(stats, "maze", placement["chest_loot"])
@@ -3168,8 +3943,9 @@ def _maze_commands(
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}, версия генератора {VERSION}",
         f"# Базовое направление (--face): {canonical_face}",
-        f"# Случайных комнат: {planned_rooms} "
-        f"(всего {planned_rooms + 2}: входной и выходной коридоры типа 1)",
+        f"# Комнат (не считая коридоров): {planned_rooms} "
+        f"(всего размещений, считая коридоры и вход/выход: "
+        f"{len(variants[canonical_face])})",
     ]
     if seed is not None:
         commands.append(f"# Seed: {seed}")
@@ -3193,16 +3969,19 @@ def _demaze_commands(
     canonical_face: str,
     rooms_count: int | None,
     flag_color: str | None = None,
+    built: tuple[int, dict[str, list[dict]]] | None = None,
 ) -> tuple[list[str], int]:
     """Возвращает (команды demaze.mcfunction, N)."""
-    planned_rooms, variants = _build_maze_variants(
-        seed, canonical_face, rooms_count, flag_color
-    )
+    if built is None:
+        built = _build_maze_variants(
+            seed, canonical_face, rooms_count, flag_color
+        )
+    planned_rooms, variants = built
     commands = [
         f"# Удаление лабиринта {NAMESPACE}:{DEMAZE_FUNCTION_NAME}, "
         f"версия генератора {VERSION}",
         f"# Базовое направление (--face): {canonical_face}",
-        f"# Случайных комнат: {planned_rooms}",
+        f"# Комнат (не считая коридоров): {planned_rooms}",
     ]
     if seed is not None:
         commands.append(f"# Seed: {seed}")
@@ -3294,11 +4073,14 @@ def write_datapack(
     rooms_count: int | None = None,
     stats: dict | None = None,
     flag_color: str | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> list[Path]:
     """Создаёт готовый к установке датапак и возвращает пути к его файлам.
 
     stats — необязательный словарь, в который записывается статистика
     сундуков спален по источникам (maze, bedroom).
+    progress — необязательный обработчик прогресса планирования лабиринта
+    (вызывается с (сделано, всего)).
     """
     meta_path = datapack_dir / "pack.mcmeta"
     function_dir = datapack_dir / "data" / NAMESPACE / "function"
@@ -3309,6 +4091,7 @@ def write_datapack(
     corridor2_path = function_dir / f"{CORRIDOR2_FUNCTION_NAME}.mcfunction"
     corridor3_path = function_dir / f"{CORRIDOR3_FUNCTION_NAME}.mcfunction"
     corridor4_path = function_dir / f"{CORRIDOR4_FUNCTION_NAME}.mcfunction"
+    corridor5_path = function_dir / f"{CORRIDOR5_FUNCTION_NAME}.mcfunction"
     library_path = function_dir / f"{LIBRARY_FUNCTION_NAME}.mcfunction"
     living_room_path = function_dir / f"{LIVING_ROOM_FUNCTION_NAME}.mcfunction"
     function_dir.mkdir(parents=True, exist_ok=True)
@@ -3325,11 +4108,15 @@ def write_datapack(
     meta_path.write_text(
         pack_mcmeta(f"Minotaurus v{VERSION}"), encoding="utf-8"
     )
+    # План строится один раз и используется и для maze, и для demaze.
+    built_variants = _build_maze_variants(
+        seed, face, rooms_count, flag_color, progress=progress
+    )
     maze_commands, planned_rooms = _maze_commands(
-        seed, face, rooms_count, stats, flag_color
+        seed, face, rooms_count, stats, flag_color, built_variants
     )
     demaze_commands, _ = _demaze_commands(
-        seed, face, rooms_count, flag_color
+        seed, face, rooms_count, flag_color, built_variants
     )
     maze_path.write_text(
         "\n".join(maze_commands) + "\n", encoding="utf-8"
@@ -3358,6 +4145,10 @@ def write_datapack(
         "\n".join(generate_corridor_type4_commands(seed, face)) + "\n",
         encoding="utf-8",
     )
+    corridor5_path.write_text(
+        "\n".join(generate_corridor_type5_commands(seed, face)) + "\n",
+        encoding="utf-8",
+    )
     library_path.write_text(
         "\n".join(generate_library_commands(seed, face, stats)) + "\n",
         encoding="utf-8",
@@ -3374,6 +4165,7 @@ def write_datapack(
         corridor2_path,
         corridor3_path,
         corridor4_path,
+        corridor5_path,
         library_path,
         living_room_path,
     ]
@@ -3438,16 +4230,63 @@ def _format_chest_stats(stats: dict) -> list[str]:
     return lines
 
 
+class ProgressBar:
+    """Простой текстовый прогресс-бар для длительной генерации.
+
+    Обновляет одну строку через возврат каретки, не чаще смены процента,
+    и по завершении переводит строку.
+    """
+
+    def __init__(self, label: str, stream=None) -> None:
+        self.label = label
+        self.stream = stream if stream is not None else sys.stderr
+        self.last_percent = -1
+        self.last_done = -1
+        self.last_total = 0
+        self.started = False
+
+    def update(self, done: int, total: int) -> None:
+        if total <= 0:
+            return
+        done = min(max(done, 0), total)
+        percent = int(100 * done / total)
+        if done < total and percent == self.last_percent:
+            return
+        if total == self.last_total and done == self.last_done:
+            return
+        self.last_percent = percent
+        self.last_done = done
+        self.last_total = total
+        self.started = True
+        width = 30
+        filled = int(width * done / total)
+        bar = "#" * filled + "-" * (width - filled)
+        self.stream.write(
+            f"\r{self.label}: [{bar}] {percent:3d}% ({done}/{total})"
+        )
+        self.stream.flush()
+
+    def close(self) -> None:
+        if self.started:
+            self.stream.write("\n")
+            self.stream.flush()
+            self.started = False
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Генератор датапака minotaurus для Minecraft 26.4.1"
     )
     parser.add_argument(
-        "--datapack",
+        "--world",
         type=Path,
         default=None,
         metavar="DIR",
-        help="папка датапака (по умолчанию dist/minotaurus/ рядом со скриптом)",
+        help=(
+            "путь к папке мира (saves/<мир>): датапак устанавливается в "
+            "<мир>/datapacks/minotaurus/ (без параметра собирается в "
+            "dist/minotaurus/ рядом со скриптом)"
+        ),
     )
     parser.add_argument(
         "--seed",
@@ -3466,7 +4305,8 @@ def main() -> None:
         default="east",
         help=(
             "базовое направление для bedroom, corridor_type1, corridor_type2, "
-            "corridor_type3, corridor_type4, library, living_room и канонического плана maze (сам maze в игре "
+            "corridor_type3, corridor_type4, corridor_type5, library, "
+            "living_room и канонического плана maze (сам maze в игре "
             "ориентируется по взгляду игрока; по умолчанию east)"
         ),
     )
@@ -3485,10 +4325,10 @@ def main() -> None:
         default=None,
         metavar="N",
         help=(
-            "число случайных комнат лабиринта (по умолчанию минимально "
-            f"необходимое — {MAZE_MIN_ROOMS}); каждый тип комнаты встречается "
-            "хотя бы раз; входной и выходной коридоры типа 1 добавляются "
-            "сверху"
+            "число комнат лабиринта, не считая коридоров (по умолчанию "
+            f"минимально необходимое — {MAZE_MIN_ROOMS}: по одной каждого "
+            f"типа — {MAZE_ROOM_TYPES_TEXT}); каждый тип комнаты встречается "
+            "хотя бы раз; коридоры и вход/выход добавляются сверх этого числа"
         ),
     )
     args = parser.parse_args()
@@ -3496,9 +4336,14 @@ def main() -> None:
         parser.error(
             f"--rooms должно быть не меньше {MAZE_MIN_ROOMS} "
             f"(по одной комнате каждого типа: {MAZE_ROOM_TYPES_TEXT}); "
-            "входной и выходной коридоры типа 1 добавляются отдельно"
+            "коридоры не считаются"
         )
-    datapack_dir = args.datapack or DEFAULT_DATAPACK_DIR
+    if args.world is not None:
+        if not args.world.is_dir():
+            parser.error(f"--world: папка мира не найдена: {args.world}")
+        datapack_dir = args.world / "datapacks" / NAMESPACE
+    else:
+        datapack_dir = DEFAULT_DATAPACK_DIR
 
     print(
         f"Minotaurus v{VERSION} | Minecraft Java {MC_VERSION} "
@@ -3511,18 +4356,25 @@ def main() -> None:
         print(f"Цвет флагов: {args.color}")
     rooms_count = args.rooms if args.rooms is not None else MAZE_MIN_ROOMS
     print(
-        f"Rooms: {rooms_count} случайных "
-        f"(+ входной и выходной коридоры типа 1, всего {rooms_count + 2})"
+        f"Rooms: {rooms_count} комнат (не считая коридоров; "
+        "коридоры и вход/выход добавляются сверх этого числа)"
     )
     stats: dict = {}
-    paths = write_datapack(
-        datapack_dir,
-        args.seed,
-        args.face,
-        rooms_count,
-        stats,
-        args.color,
+    progress = ProgressBar(
+        f"Генерация лабиринта ({rooms_count} комнат)"
     )
+    try:
+        paths = write_datapack(
+            datapack_dir,
+            args.seed,
+            args.face,
+            rooms_count,
+            stats,
+            args.color,
+            progress=progress.update,
+        )
+    finally:
+        progress.close()
     functions_count = sum(1 for p in paths if p.suffix == ".mcfunction")
     print("Готово:")
     for path in paths:
@@ -3530,7 +4382,9 @@ def main() -> None:
     print(f"Добавлено функций: {functions_count}")
     for line in _format_chest_stats(stats):
         print(line)
-    if args.datapack is None:
+    if args.world is not None:
+        print(f"Датапак установлен в мир: {datapack_dir}")
+    else:
         print(f"Скопируйте папку {datapack_dir} в saves/<мир>/datapacks.")
     print(
         f"В игре: /reload, затем /function {NAMESPACE}:{FUNCTION_NAME}, "
@@ -3540,6 +4394,7 @@ def main() -> None:
         f"/function {NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{CORRIDOR3_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{CORRIDOR4_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{LIBRARY_FUNCTION_NAME} "
         f"или /function {NAMESPACE}:{LIVING_ROOM_FUNCTION_NAME}"
     )
