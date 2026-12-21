@@ -8,17 +8,19 @@
     dist/minotaurus/data/minotaurus/function/bedroom.mcfunction
     dist/minotaurus/data/minotaurus/function/corridor_type1.mcfunction
     dist/minotaurus/data/minotaurus/function/corridor_type2.mcfunction
+    dist/minotaurus/data/minotaurus/function/library.mcfunction
     dist/minotaurus/data/minotaurus/function/demaze.mcfunction
 
 Папку dist/minotaurus/ можно скопировать в saves/<мир>/datapacks.
 В игре: /reload, затем /function minotaurus:maze, /function minotaurus:demaze,
-/function minotaurus:bedroom, /function minotaurus:corridor_type1
-или /function minotaurus:corridor_type2.
+/function minotaurus:bedroom, /function minotaurus:corridor_type1,
+/function minotaurus:corridor_type2 или /function minotaurus:library.
 
 Функция minotaurus:maze строит связный лабиринт: входной коридор типа 1,
-затем --rooms случайных комнат (по умолчанию минимально необходимых — 3,
-по одной каждого типа), затем выходной коридор типа 1. Входной и выходной
-коридоры в --rooms не входят; комнаты соединяются по своим дверям/проёмам.
+затем --rooms случайных комнат (по умолчанию минимально необходимых — 4,
+по одной каждого типа: спальня, библиотека, коридор типа 1, коридор типа 2),
+затем выходной коридор типа 1. Входной и выходной коридоры в --rooms не
+входят; комнаты соединяются по своим дверям/проёмам.
 Лабиринт ориентируется по направлению взгляда игрока и строится сразу от
 якоря — блока тропинки (dirt_path), который maze ставит под ногами игрока
 (для повторного запуска).
@@ -30,6 +32,7 @@
 (по умолчанию восточнее, --face east|south|west|north).
 Функция minotaurus:corridor_type1 строит коридор типа 1 в той же стороне.
 Функция minotaurus:corridor_type2 строит коридор типа 2 (3x3x4, стены с проёмами).
+Функция minotaurus:library строит библиотеку размером 5..10 x 5..10 x 4.
 
 Использование:
     python3 minotaurus.py                  # собрать датапак в папку dist/minotaurus/
@@ -55,10 +58,13 @@ DEFAULT_DATAPACK_DIR = Path(__file__).resolve().parent / "dist" / "minotaurus"
 BEDROOM_FUNCTION_NAME = "bedroom"   # команда в игре: /function minotaurus:bedroom
 CORRIDOR_FUNCTION_NAME = "corridor_type1"  # /function minotaurus:corridor_type1
 CORRIDOR2_FUNCTION_NAME = "corridor_type2"  # /function minotaurus:corridor_type2
+LIBRARY_FUNCTION_NAME = "library"  # /function minotaurus:library
 DEMAZE_FUNCTION_NAME = "demaze"    # /function minotaurus:demaze
 MAZE_ENTITY_TAG = "minotaurus_maze"  # тег сущностей, созданных maze
 CORRIDOR_MIN_LENGTH = 3
 CORRIDOR_MAX_LENGTH = 15
+LIBRARY_MIN_SIZE = 5
+LIBRARY_MAX_SIZE = 10
 
 # Цвета свечей Minecraft (первый — обычная, без красителя).
 CANDLE_TYPES = (
@@ -148,8 +154,12 @@ OPPOSITE_DIRECTIONS = {
 LEFT_DIRECTIONS = {
     face: OPPOSITE_DIRECTIONS[RIGHT_DIRECTIONS[face]] for face in FACE_NAMES
 }
-MAZE_ROOM_TYPES = ("bedroom", "corridor_type1", "corridor_type2")
-MAZE_MIN_ROOMS = 3  # минимум случайных комнат: по одной каждого типа
+MAZE_ROOM_TYPES = ("bedroom", "library", "corridor_type1", "corridor_type2")
+MAZE_ROOM_TYPES_TEXT = (
+    "спальня, библиотека, коридор типа 1, коридор типа 2"
+)
+MAZE_DEAD_END_TYPES = ("bedroom", "library")
+MAZE_MIN_ROOMS = 4  # минимум случайных комнат: по одной каждого типа
 # Входной и выходной коридоры типа 1 добавляются всегда сверх --rooms.
 # Числовые id направлений для поля Facing у item_frame (Direction.LEGACY_ID_CODEC).
 FACING_BYTE_IDS = {"north": 2, "south": 3, "west": 4, "east": 5}
@@ -305,7 +315,15 @@ def _stats_entry(stats: dict | None, source: str) -> dict:
     assert stats is not None
     return stats.setdefault(
         source,
-        {"chests": 0, "chest_items": {}, "armor_stands": 0, "armor_items": {}},
+        {
+            "chests": 0,
+            "chest_items": {},
+            "armor_stands": 0,
+            "armor_items": {},
+            "libraries": 0,
+            "chiseled_shelves": 0,
+            "library_items": {},
+        },
     )
 
 
@@ -353,6 +371,22 @@ def _record_armor_stats(
     entry["armor_stands"] += 1
     for item, count in armor_loot_items(loot):
         entry["armor_items"][item] = entry["armor_items"].get(item, 0) + count
+
+
+def _record_library_stats(
+    stats: dict | None, source: str, layout: dict
+) -> None:
+    """Учитывает книги зачарования на резных полках библиотеки."""
+    if stats is None:
+        return
+    entry = _stats_entry(stats, source)
+    entry["libraries"] += 1
+    for shelf in layout["chiseled"]:
+        entry["chiseled_shelves"] += 1
+        books = len(shelf["slots"])
+        entry["library_items"]["enchanted_book"] = (
+            entry["library_items"].get("enchanted_book", 0) + books
+        )
 
 
 def snbt_string(text: str) -> str:
@@ -926,11 +960,330 @@ def generate_corridor_type2_commands(
     return commands
 
 
+def library_r_extents(width: int) -> tuple[int, int]:
+    """Границы интерьера библиотеки по оси right (дверь — в клетке right=0)."""
+    rmin = -(width // 2)
+    return rmin, rmin + width - 1
+
+
+def library_center(length: int, width: int) -> tuple[int, int]:
+    """Центральная клетка интерьера библиотеки (forward, right)."""
+    rmin, _ = library_r_extents(width)
+    return 2 + (length - 1) // 2, rmin + (width - 1) // 2
+
+
+def _library_shelf_facing(
+    face: str, f: int, r: int, length: int, width: int
+) -> str:
+    """Направление лицевой стороны шкафа/резной полки к центру комнаты."""
+    rmin, rmax = library_r_extents(width)
+    outer_far = length + 2
+    if f == 2:
+        return face
+    if f == outer_far - 1:
+        return OPPOSITE_DIRECTIONS[face]
+    if r == rmin:
+        return RIGHT_DIRECTIONS[face]
+    return LEFT_DIRECTIONS[face]
+
+
+def _library_direction_to_center(
+    face: str, f: int, r: int, length: int, width: int
+) -> str:
+    """Направление от клетки (f, r) к центру комнаты."""
+    center_f, center_r = library_center(length, width)
+    df = center_f - f
+    dr = center_r - r
+    if abs(df) >= abs(dr) and df != 0:
+        return face if df > 0 else OPPOSITE_DIRECTIONS[face]
+    if dr > 0:
+        return RIGHT_DIRECTIONS[face]
+    return LEFT_DIRECTIONS[face]
+
+
+def chiseled_bookshelf_nbt(slots: list[int]) -> str:
+    """SNBT резной полки с книгами зачарования в указанных слотах 0–5."""
+    items = ",".join(
+        f'{{id:"minecraft:enchanted_book",count:1,Slot:{slot}b}}'
+        for slot in slots
+    )
+    return f"{{Items:[{items}]}}"
+
+
+def chiseled_bookshelf_states(slots: list[int]) -> str:
+    """Свойства блока резной полки: занятые слоты slot_N_occupied=true.
+
+    Без этих свойств полка отображается пустой: видимость книг в модели
+    определяется состояниями блока, а не только содержимым инвентаря.
+    """
+    states = [f"slot_{slot}_occupied=true" for slot in sorted(slots)]
+    return ",".join(states)
+
+
+def roll_library_layout(
+    rng: random.Random, width: int, length: int
+) -> dict:
+    """Планирует внутреннее оформление библиотеки (относительные клетки)."""
+    rmin, rmax = library_r_extents(width)
+    outer_far = length + 2
+    center_f, center_r = library_center(length, width)
+    center = (center_f, center_r)
+
+    # Окна из решёток: 0–3, по одному в центре стены (кроме стены с дверью).
+    window_count = rng.randint(0, 3)
+    windows = rng.sample(["far", "left", "right"], window_count)
+
+    # Книжные шкафы вдоль всех стен до потолка; не загораживают дверь и окна.
+    skip_front = {(2, 0)}
+    if "far" in windows:
+        skip_front.add((outer_far - 1, 0))
+    if "left" in windows:
+        skip_front.add((center_f, rmin))
+    if "right" in windows:
+        skip_front.add((center_f, rmax))
+    shelf_cells: list[tuple[int, int]] = []
+    for f in range(2, outer_far):
+        for r in range(rmin, rmax + 1):
+            if f in (2, outer_far - 1) or r in (rmin, rmax):
+                if (f, r) not in skip_front:
+                    shelf_cells.append((f, r))
+    shelf_set = set(shelf_cells)
+
+    # Паутина в верхних углах между шкафами: 0–5 штук.
+    corners = [
+        (2, rmin),
+        (2, rmax),
+        (outer_far - 1, rmin),
+        (outer_far - 1, rmax),
+    ]
+    cobweb_candidates = [
+        (f, y, r) for y in (3, 2) for f, r in corners
+    ]
+    cobweb_count = rng.randint(0, 5)
+    cobwebs = sorted(rng.sample(cobweb_candidates, cobweb_count))
+    cobweb_cells = {(f, y, r) for f, y, r in cobwebs}
+
+    # Резные полки среди книжных шкафов: минимум 1 на комнату.
+    # Угловые шкафы исключаем: их лицевую сторону заслоняют соседние шкафы.
+    corner_cells = {(f, r) for f, r in corners}
+    all_shelf_blocks = [
+        (f, r, y)
+        for f, r in shelf_cells
+        if (f, r) not in corner_cells
+        for y in range(4)
+        if (f, y, r) not in cobweb_cells
+    ]
+    max_chiseled = max(1, min(6, len(all_shelf_blocks) // 12))
+    chiseled_count = rng.randint(1, max_chiseled)
+    chiseled_cells = sorted(rng.sample(all_shelf_blocks, chiseled_count))
+    chiseled = []
+    for f, r, y in chiseled_cells:
+        book_count = rng.randint(1, 5)
+        slots = sorted(rng.sample(range(6), book_count))
+        chiseled.append({"f": f, "r": r, "y": y, "slots": slots})
+
+    # Кандидаты на полу: не шкафы, не перед дверью и не центр.
+    floor_cells = [
+        (f, r)
+        for f in range(2, outer_far)
+        for r in range(rmin, rmax + 1)
+        if (f, r) not in shelf_set
+        and (f, r) != (2, 0)
+        and (f, r) != center
+    ]
+
+    def distance_to_shelf(cell: tuple[int, int]) -> int:
+        f, r = cell
+        return min(abs(f - sf) + abs(r - sr) for sf, sr in shelf_set)
+
+    def near_first(cells: list[tuple[int, int]]) -> list[tuple[int, int]]:
+        shuffled = list(cells)
+        rng.shuffle(shuffled)
+        return sorted(shuffled, key=distance_to_shelf)
+
+    adjacent = [
+        (f, r)
+        for f, r in floor_cells
+        if any(
+            (f + df, r + dr) in shelf_set
+            for df, dr in ((1, 0), (-1, 0), (0, 1), (0, -1))
+        )
+    ]
+    # Кафедры (лектерны): 1–3 около шкафов.
+    lectern_candidates = near_first(adjacent or floor_cells)
+    max_lecterns = min(3, len(lectern_candidates))
+    lectern_count = rng.randint(1, max_lecterns)
+    lecterns = lectern_candidates[:lectern_count]
+    lectern_set = set(lecterns)
+
+    # Свечи: 0–5 на полу ближе к шкафам, свободные от кафедр.
+    candle_candidates = near_first(
+        [cell for cell in floor_cells if cell not in lectern_set]
+    )
+    candle_count = rng.randint(0, min(5, len(candle_candidates)))
+    candles = []
+    if candle_count:
+        candle_types = rng.sample(CANDLE_TYPES, candle_count)
+        for (f, r), candle_type in zip(
+            candle_candidates[:candle_count], candle_types
+        ):
+            candles.append(
+                {
+                    "f": f,
+                    "r": r,
+                    "type": candle_type,
+                    "count": rng.randint(1, 4),
+                }
+            )
+
+    return {
+        "width": width,
+        "length": length,
+        "windows": windows,
+        "shelf_cells": shelf_cells,
+        "chiseled": chiseled,
+        "enchanting_table": rng.random() < 0.5,
+        "lecterns": lecterns,
+        "candles": candles,
+        "cobwebs": cobwebs,
+    }
+
+
+def library_structure_commands(
+    face: str,
+    origin: tuple[int, int],
+    layout: dict,
+) -> list[str]:
+    """Строит библиотеку по готовому плану layout в направлении face."""
+    width = layout["width"]
+    length = layout["length"]
+    rmin, rmax = library_r_extents(width)
+    rw_min, rw_max = rmin - 1, rmax + 1
+    outer_far = length + 2
+    center_f, center_r = library_center(length, width)
+    door_facing = rotate_facing(face, "east")
+    p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
+
+    commands = [
+        f"# Библиотека в направлении {face}: интерьер {width}x{length}, высота 4",
+        "# Подпол, основание, стены (каменный кирпич), деревянный пол, потолок",
+        f"fill {p(1, -2, rw_min)} {p(outer_far, -2, rw_max)} minecraft:stone_bricks",
+        f"fill {p(1, -1, rw_min)} {p(outer_far, -1, rw_max)} minecraft:stone_bricks",
+        f"fill {p(2, -1, rmin)} {p(outer_far - 1, -1, rmax)} minecraft:oak_planks",
+        f"fill {p(1, 0, rw_min)} {p(outer_far, 3, rw_max)} minecraft:stone_bricks",
+        f"fill {p(2, 0, rmin)} {p(outer_far - 1, 3, rmax)} minecraft:air",
+        f"fill {p(1, 4, rw_min)} {p(outer_far, 4, rw_max)} minecraft:stone_bricks",
+        "# Дверь посередине ближней стены (единственный вход)",
+        f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={door_facing},hinge=left,open=false,powered=false]",
+        f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
+    ]
+
+    # Окна из решёток в центре выбранных стен.
+    windows = set(layout["windows"])
+    window_cells: list[tuple[int, int]] = []
+    if "far" in windows:
+        window_cells.append((outer_far, 0))
+    if "left" in windows:
+        window_cells.append((center_f, rw_min))
+    if "right" in windows:
+        window_cells.append((center_f, rw_max))
+    if window_cells:
+        commands.append("# Окна из решёток (1x2 в центре стен)")
+        for f, r in window_cells:
+            commands.append(
+                f"setblock {p(f, 1, r)} minecraft:iron_bars[waterlogged=false]"
+            )
+            commands.append(
+                f"setblock {p(f, 2, r)} minecraft:iron_bars[waterlogged=false]"
+            )
+
+    # Книжные шкафы до потолка вдоль стен.
+    commands.append("# Книжные шкафы вдоль стен до потолка")
+    for f, r in layout["shelf_cells"]:
+        commands.append(
+            f"fill {p(f, 0, r)} {p(f, 3, r)} minecraft:bookshelf"
+        )
+    # Резные полки с книгами зачарования.
+    if layout["chiseled"]:
+        commands.append("# Резные полки с книгами зачарования")
+        for shelf in layout["chiseled"]:
+            f, r, y = shelf["f"], shelf["r"], shelf["y"]
+            facing = _library_shelf_facing(face, f, r, length, width)
+            nbt = chiseled_bookshelf_nbt(shelf["slots"])
+            states = chiseled_bookshelf_states(shelf["slots"])
+            commands.append(
+                f"setblock {p(f, y, r)} "
+                f"minecraft:chiseled_bookshelf[facing={facing},{states}]{nbt}"
+            )
+    # Стол зачарования в центре (может отсутствовать).
+    if layout["enchanting_table"]:
+        commands.append("# Стол зачарования в центре комнаты")
+        commands.append(
+            f"setblock {p(center_f, 0, center_r)} minecraft:enchanting_table"
+        )
+    # Кафедры около шкафов.
+    if layout["lecterns"]:
+        commands.append("# Кафедры около книжных шкафов")
+        for f, r in layout["lecterns"]:
+            facing = _library_direction_to_center(
+                face, f, r, length, width
+            )
+            commands.append(
+                f"setblock {p(f, 0, r)} "
+                f"minecraft:lectern[facing={facing},has_book=false,powered=false]"
+            )
+    # Свечи на полу около шкафов.
+    if layout["candles"]:
+        commands.append("# Свечи на полу около книжных шкафов")
+        for candle in layout["candles"]:
+            commands.append(
+                f"setblock {p(candle['f'], 0, candle['r'])} "
+                f"minecraft:{candle['type']}"
+                f"[candles={candle['count']},lit=true]"
+            )
+    # Фонарь по середине потолка.
+    commands.append("# Фонарь по середине потолка")
+    commands.append(
+        f"setblock {p(center_f, 3, center_r)} "
+        "minecraft:lantern[hanging=true,waterlogged=false]"
+    )
+    # Паутина в верхних углах между шкафами.
+    if layout["cobwebs"]:
+        commands.append("# Паутина в верхних углах между шкафами")
+        for f, y, r in layout["cobwebs"]:
+            commands.append(f"setblock {p(f, y, r)} minecraft:cobweb")
+    return commands
+
+
+def generate_library_commands(
+    seed: int | None = None,
+    face: str = "east",
+    stats: dict | None = None,
+) -> list[str]:
+    """Возвращает строки функции minotaurus:library."""
+    rng = random.Random(seed) if seed is not None else random.Random()
+    width = rng.randint(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE)
+    length = rng.randint(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE)
+    layout = roll_library_layout(rng, width, length)
+    _record_library_stats(stats, LIBRARY_FUNCTION_NAME, layout)
+    commands = [
+        f"# Библиотека {NAMESPACE}:{LIBRARY_FUNCTION_NAME}, "
+        f"версия генератора {VERSION}",
+        f"# Face: {face}",
+        f"# Размер интерьера: {width}x{length}x4",
+    ]
+    if seed is not None:
+        commands.append(f"# Seed: {seed}")
+    commands += library_structure_commands(face, (0, 0), layout)
+    return commands
+
+
 def _room_geometry(
     room_type: str,
     face: str,
     origin: tuple[int, int],
     length: int | None = None,
+    width: int | None = None,
 ) -> dict:
     """Геометрия комнаты в мировых координатах (сетка x,z, y не учитывается).
 
@@ -940,19 +1293,28 @@ def _room_geometry(
     """
     if room_type == "corridor_type1":
         outer_far = length + 2
+        rmin, rmax = -1, 1
+        rw_min, rw_max = -2, 2
+    elif room_type == "library":
+        outer_far = length + 2
+        rmin, rmax = library_r_extents(width)
+        rw_min, rw_max = rmin - 1, rmax + 1
     else:
         outer_far = 5
+        rmin, rmax = -1, 1
+        rw_min, rw_max = -2, 2
     fx, fz = DIR_VECTORS[face]
     rx, rz = DIR_VECTORS[RIGHT_DIRECTIONS[face]]
 
     def cell(f: int, r: int) -> tuple[int, int]:
         return (origin[0] + f * fx + r * rx, origin[1] + f * fz + r * rz)
 
+    near_wall_range = range(rw_min, rw_max + 1)
     doors = [
         {
             "cell": cell(1, 0),
             "dir": OPPOSITE_DIRECTIONS[face],
-            "wall": {cell(1, r) for r in range(-2, 3)},
+            "wall": {cell(1, r) for r in near_wall_range},
             "used": False,
             "role": None,
         }
@@ -998,23 +1360,33 @@ def _room_geometry(
     footprint = {
         cell(f, r)
         for f in range(1, outer_far + 1)
-        for r in range(-2, 3)
+        for r in range(rw_min, rw_max + 1)
     }
     interior = {
         cell(f, r)
         for f in range(2, outer_far)
-        for r in range(-1, 2)
+        for r in range(rmin, rmax + 1)
     }
     # Клетки стен, которые нельзя перекрывать стенами других комнат:
-    # окно спальни на дальней стене.
+    # окно спальни на дальней стене, центры стен библиотеки (возможные окна).
     protected: set[tuple[int, int]] = set()
     if room_type == "bedroom":
         protected.add(cell(5, 0))
+    elif room_type == "library":
+        center_f, _ = library_center(length, width)
+        protected.update(
+            {
+                cell(outer_far, 0),
+                cell(center_f, rw_min),
+                cell(center_f, rw_max),
+            }
+        )
     return {
         "type": room_type,
         "face": face,
         "origin": origin,
         "length": length,
+        "width": width,
         "outer_far": outer_far,
         "doors": doors,
         "footprint": footprint,
@@ -1072,13 +1444,14 @@ def _attach_candidate(
     room_type: str,
     length: int | None,
     placements: list[dict],
+    width: int | None = None,
 ) -> dict | None:
     """Пытается построить комнату снаружи от двери parent[door_index]."""
     door = parent["doors"][door_index]
     outward = door["dir"]
     dx, dz = DIR_VECTORS[outward]
     origin = (door["cell"][0] - dx, door["cell"][1] - dz)
-    new_room = _room_geometry(room_type, outward, origin, length)
+    new_room = _room_geometry(room_type, outward, origin, length, width)
     if new_room["doors"][0]["cell"] != door["cell"]:
         return None
     if not _can_place_room(new_room, placements, parent, door):
@@ -1111,13 +1484,23 @@ def _try_plan_maze(
     middle_types = list(MAZE_ROOM_TYPES)
     for _ in range(rooms_count - len(MAZE_ROOM_TYPES)):
         middle_types.append(rng.choice(MAZE_ROOM_TYPES))
-    # У спальни один вход (тупик), поэтому она вешается на боковую дверь
-    # коридора типа 2: на каждый такой коридор приходится не больше 2 спален.
-    while middle_types.count("bedroom") > 2 * middle_types.count("corridor_type2"):
-        idx = middle_types.index("bedroom")
+
+    def dead_end_count() -> int:
+        return sum(
+            middle_types.count(t) for t in MAZE_DEAD_END_TYPES
+        )
+
+    # У спальни и библиотеки один вход (тупик), поэтому они вешаются на
+    # боковые двери коридора типа 2: не больше 2 тупиков на такой коридор.
+    while dead_end_count() > 2 * middle_types.count("corridor_type2"):
+        idx = next(
+            i
+            for i, t in enumerate(middle_types)
+            if t in MAZE_DEAD_END_TYPES and middle_types.count(t) > 1
+        )
         middle_types[idx] = "corridor_type2"
     rng.shuffle(middle_types)
-    # Переставляем типы так, чтобы к моменту появления спальни уже была
+    # Переставляем типы так, чтобы к моменту появления тупика уже была
     # свободная боковая дверь коридора типа 2.
     side_avail = 0
     i = 0
@@ -1125,7 +1508,7 @@ def _try_plan_maze(
         t = middle_types[i]
         if t == "corridor_type2":
             side_avail += 2
-        elif t == "bedroom":
+        elif t in MAZE_DEAD_END_TYPES:
             if side_avail == 0:
                 j = next(
                     (
@@ -1174,6 +1557,32 @@ def _try_plan_maze(
             return None
         return _commit_room(placements, parent_index, door_index, candidate)
 
+    def place_library(parent_index: int, door_index: int) -> int | None:
+        sizes = [
+            (width, length)
+            for width in range(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1)
+            for length in range(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1)
+        ]
+        rng.shuffle(sizes)
+        for width, length in sizes:
+            candidate = _attach_candidate(
+                placements[parent_index],
+                door_index,
+                "library",
+                length,
+                placements,
+                width,
+            )
+            if candidate is not None:
+                idx = _commit_room(
+                    placements, parent_index, door_index, candidate
+                )
+                placements[idx]["library"] = roll_library_layout(
+                    rng, width, length
+                )
+                return idx
+        return None
+
     for room_type in middle_types:
         if room_type == "corridor_type1":
             idx = place_corridor1(*main_door)
@@ -1191,12 +1600,15 @@ def _try_plan_maze(
             for door_idx in exits:
                 if door_idx != main_exit:
                     side_open.append((idx, door_idx))
-        else:  # bedroom
+        else:  # bedroom / library (тупик с одной дверью)
             choices = list(side_open)
             rng.shuffle(choices)
             placed = False
             for parent_index, door_index in choices:
-                idx = place_fixed(parent_index, door_index, "bedroom")
+                if room_type == "library":
+                    idx = place_library(parent_index, door_index)
+                else:
+                    idx = place_fixed(parent_index, door_index, room_type)
                 if idx is not None:
                     side_open.remove((parent_index, door_index))
                     placed = True
@@ -1217,7 +1629,7 @@ def _plan_maze(
     if rooms_count < MAZE_MIN_ROOMS:
         raise ValueError(
             f"Для лабиринта нужно минимум {MAZE_MIN_ROOMS} случайных комнат "
-            "(по одной каждого типа: спальня, коридор типа 1, коридор типа 2); "
+            f"(по одной каждого типа: {MAZE_ROOM_TYPES_TEXT}); "
             "входной и выходной коридоры типа 1 добавляются отдельно"
         )
     for _ in range(attempts):
@@ -1249,6 +1661,10 @@ def _room_build_commands(
             + bedroom_armor_commands(
                 rng, face, origin, MAZE_ENTITY_TAG, placement.get("armor_loot")
             )
+        )
+    if room_type == "library":
+        return library_structure_commands(
+            face, origin, placement["library"]
         )
     if room_type == "corridor_type1":
         length = placement["length"]
@@ -1343,6 +1759,7 @@ def _transform_placements(
                 "face": _rotate_direction(placement["face"], steps),
                 "origin": tr(placement["origin"]),
                 "length": placement["length"],
+                "width": placement.get("width"),
                 "outer_far": placement["outer_far"],
                 "doors": doors,
                 "footprint": {tr(cell) for cell in placement["footprint"]},
@@ -1350,6 +1767,7 @@ def _transform_placements(
                 "protected": {tr(cell) for cell in placement["protected"]},
                 "chest_loot": placement.get("chest_loot"),
                 "armor_loot": placement.get("armor_loot"),
+                "library": placement.get("library"),
             }
         )
     return transformed
@@ -1462,6 +1880,8 @@ def _maze_commands(
         if placement["type"] == "bedroom":
             _record_chest_stats(stats, "maze", placement["chest_loot"])
             _record_armor_stats(stats, "maze", placement["armor_loot"])
+        elif placement["type"] == "library":
+            _record_library_stats(stats, "maze", placement["library"])
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}, версия генератора {VERSION}",
         f"# Базовое направление (--face): {canonical_face}",
@@ -1596,6 +2016,7 @@ def write_datapack(
     bedroom_path = function_dir / f"{BEDROOM_FUNCTION_NAME}.mcfunction"
     corridor_path = function_dir / f"{CORRIDOR_FUNCTION_NAME}.mcfunction"
     corridor2_path = function_dir / f"{CORRIDOR2_FUNCTION_NAME}.mcfunction"
+    library_path = function_dir / f"{LIBRARY_FUNCTION_NAME}.mcfunction"
     function_dir.mkdir(parents=True, exist_ok=True)
     # Устаревшая вспомогательная макро-функция: удаляем, если осталась.
     (function_dir / f"{BEDROOM_FUNCTION_NAME}_clock.mcfunction").unlink(
@@ -1635,7 +2056,11 @@ def write_datapack(
         "\n".join(generate_corridor_type2_commands(seed, face)) + "\n",
         encoding="utf-8",
     )
-    paths += [bedroom_path, corridor_path, corridor2_path]
+    library_path.write_text(
+        "\n".join(generate_library_commands(seed, face, stats)) + "\n",
+        encoding="utf-8",
+    )
+    paths += [bedroom_path, corridor_path, corridor2_path, library_path]
     return paths
 
 
@@ -1650,13 +2075,16 @@ def _format_items(items: dict[str, int], indent: str = "    ") -> list[str]:
 
 
 def _format_chest_stats(stats: dict) -> list[str]:
-    """Строки статистики вещей в спальнях (сундуки и стойки брони)."""
-    lines = ["Статистика вещей в спальнях:"]
+    """Строки статистики вещей в комнатах (спальни и библиотеки)."""
+    lines = ["Статистика вещей в комнатах:"]
     total_chests = 0
     total_chest_items: dict[str, int] = {}
     total_stands = 0
     total_armor_items: dict[str, int] = {}
-    for source in ("maze", "bedroom"):
+    total_libraries = 0
+    total_chiseled_shelves = 0
+    total_library_items: dict[str, int] = {}
+    for source in ("maze", "bedroom", LIBRARY_FUNCTION_NAME):
         entry = stats.get(source)
         if not entry:
             continue
@@ -1666,15 +2094,31 @@ def _format_chest_stats(stats: dict) -> list[str]:
         total_stands += entry["armor_stands"]
         for item, count in entry["armor_items"].items():
             total_armor_items[item] = total_armor_items.get(item, 0) + count
+        total_libraries += entry["libraries"]
+        total_chiseled_shelves += entry["chiseled_shelves"]
+        for item, count in entry["library_items"].items():
+            total_library_items[item] = total_library_items.get(item, 0) + count
         lines.append(f"  {source}:")
-        lines.append(f"    сундуки (шт. {entry['chests']}):")
-        lines += _format_items(entry["chest_items"], "      ")
-        lines.append(f"    стойки брони (шт. {entry['armor_stands']}):")
-        lines += _format_items(entry["armor_items"], "      ")
+        if entry["chests"] or entry["armor_stands"]:
+            lines.append(f"    сундуки (шт. {entry['chests']}):")
+            lines += _format_items(entry["chest_items"], "      ")
+            lines.append(f"    стойки брони (шт. {entry['armor_stands']}):")
+            lines += _format_items(entry["armor_items"], "      ")
+        if entry["libraries"]:
+            lines.append(f"    библиотеки (шт. {entry['libraries']}):")
+            lines.append(
+                f"      резные полки (шт. {entry['chiseled_shelves']}):"
+            )
+            lines += _format_items(entry["library_items"], "        ")
     lines.append(f"  Всего в сундуках спален (шт. {total_chests}):")
     lines += _format_items(total_chest_items, "    ")
     lines.append(f"  Всего на стойках брони спален (шт. {total_stands}):")
     lines += _format_items(total_armor_items, "    ")
+    lines.append(
+        f"  Всего в библиотеках (шт. {total_libraries}, "
+        f"резных полок шт. {total_chiseled_shelves}):"
+    )
+    lines += _format_items(total_library_items, "    ")
     return lines
 
 
@@ -1705,9 +2149,9 @@ def main() -> None:
         choices=FACE_NAMES,
         default="east",
         help=(
-            "базовое направление для bedroom, corridor_type1, corridor_type2 "
-            "и канонического плана maze (сам maze в игре ориентируется по "
-            "взгляду игрока; по умолчанию east)"
+            "базовое направление для bedroom, corridor_type1, corridor_type2, "
+            "library и канонического плана maze (сам maze в игре "
+            "ориентируется по взгляду игрока; по умолчанию east)"
         ),
     )
     parser.add_argument(
@@ -1726,9 +2170,8 @@ def main() -> None:
     if args.rooms is not None and args.rooms < MAZE_MIN_ROOMS:
         parser.error(
             f"--rooms должно быть не меньше {MAZE_MIN_ROOMS} "
-            "(по одной комнате каждого типа: спальня, коридор типа 1, "
-            "коридор типа 2); входной и выходной коридоры типа 1 "
-            "добавляются отдельно"
+            f"(по одной комнате каждого типа: {MAZE_ROOM_TYPES_TEXT}); "
+            "входной и выходной коридоры типа 1 добавляются отдельно"
         )
     datapack_dir = args.datapack or DEFAULT_DATAPACK_DIR
 
@@ -1761,8 +2204,9 @@ def main() -> None:
         f"В игре: /reload, затем /function {NAMESPACE}:{FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{DEMAZE_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{BEDROOM_FUNCTION_NAME}, "
-        f"/function {NAMESPACE}:{CORRIDOR_FUNCTION_NAME} "
-        f"или /function {NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}"
+        f"/function {NAMESPACE}:{CORRIDOR_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{CORRIDOR2_FUNCTION_NAME} "
+        f"или /function {NAMESPACE}:{LIBRARY_FUNCTION_NAME}"
     )
 
 
