@@ -70,9 +70,11 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import os
 import random
 import sys
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
@@ -3937,6 +3939,25 @@ def _maze_square_score(placements: list[dict]) -> tuple[int, int]:
     return (side * side, width * height)
 
 
+def _try_plan_maze_worker(
+    task: tuple[int, int, str, str | None],
+) -> list[dict] | None:
+    """Обёртка для параллельного запуска _try_plan_maze в процессе-воркере."""
+    attempt_seed, rooms_count, face, flag_color = task
+    return _try_plan_maze(
+        rooms_count, face, random.Random(attempt_seed), flag_color
+    )
+
+
+def _maze_worker_count() -> int:
+    """Число процессов генерации: все доступные ядра процессора минус одно."""
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cores = os.cpu_count() or 1
+    return max(1, cores - 1)
+
+
 def _plan_maze(
     rooms_count: int,
     face: str,
@@ -3951,15 +3972,45 @@ def _plan_maze(
             f"(не считая коридоров; по одной каждого типа: {MAZE_ROOM_TYPES_TEXT}); "
             "коридоры добавляются сверх этого числа"
         )
+    # Сеем каждую попытку отдельно от базового rng, чтобы результат был
+    # детерминирован при заданном --seed независимо от числа ядер.
+    attempt_seeds = [rng.getrandbits(64) for _ in range(attempts)]
     # Делаем несколько попыток планирования и выбираем план с минимальной
     # площадью описывающего квадрата (при равенстве — с меньшей площадью
-    # габарита).
+    # габарита); при равенстве выбирается более ранняя попытка.
     best_placements: list[dict] | None = None
     best_score: tuple[int, int] | None = None
+    done = 0
+    results: dict[int, list[dict] | None] = {}
+
+    workers = _maze_worker_count()
+    if workers > 1 and attempts > 1:
+        tasks = [
+            (attempt_seed, rooms_count, face, flag_color)
+            for attempt_seed in attempt_seeds
+        ]
+        with ProcessPoolExecutor(max_workers=min(workers, attempts)) as pool:
+            futures = {
+                pool.submit(_try_plan_maze_worker, task): attempt
+                for attempt, task in enumerate(tasks, start=1)
+            }
+            for future in as_completed(futures):
+                attempt = futures[future]
+                results[attempt] = future.result()
+                done += 1
+                if progress is not None:
+                    progress(done, attempts)
+    else:
+        for attempt, attempt_seed in enumerate(attempt_seeds, start=1):
+            results[attempt] = _try_plan_maze(
+                rooms_count, face, random.Random(attempt_seed), flag_color
+            )
+            done += 1
+            if progress is not None:
+                progress(done, attempts)
+
     for attempt in range(1, attempts + 1):
-        placements = _try_plan_maze(rooms_count, face, rng, flag_color)
-        if progress is not None:
-            progress(attempt, attempts)
+        placements = results[attempt]
         if placements is None:
             continue
         score = _maze_square_score(placements)
