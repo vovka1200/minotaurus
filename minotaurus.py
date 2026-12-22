@@ -15,6 +15,7 @@
     dist/minotaurus/data/minotaurus/function/living_room.mcfunction
     dist/minotaurus/data/minotaurus/function/warehouse.mcfunction
     dist/minotaurus/data/minotaurus/function/kitchen.mcfunction
+    dist/minotaurus/data/minotaurus/function/armory.mcfunction
     dist/minotaurus/data/minotaurus/function/demaze.mcfunction
 
 Папку dist/minotaurus/ можно скопировать в saves/<мир>/datapacks.
@@ -23,11 +24,13 @@
 /function minotaurus:corridor_type2, /function minotaurus:corridor_type3,
 /function minotaurus:corridor_type4, /function minotaurus:corridor_type5,
 /function minotaurus:library, /function minotaurus:living_room,
-/function minotaurus:warehouse или /function minotaurus:kitchen.
+/function minotaurus:warehouse, /function minotaurus:kitchen
+или /function minotaurus:armory.
 
 Функция minotaurus:maze строит связный лабиринт: входной коридор типа 1,
-затем --rooms комнат (по умолчанию минимально необходимых — 5,
-по одной каждого типа: спальня, библиотека, склад, кухня, гостиная) и соединяющие их
+затем --rooms комнат (по умолчанию минимально необходимых — 6,
+по одной каждого типа: спальня, библиотека, склад, кухня, гостиная,
+оружейная) и соединяющие их
 коридоры, затем выходной коридор типа 1.
 --rooms считает только комнаты, не коридоры: коридоры (по одному каждого
 типа и дополнительные при необходимости) и входной/выходной коридоры типа 1
@@ -64,6 +67,11 @@
 потолка и сундуками рядом, 2 блока гладкого камня по середине (нажимная
 плита и возможно рамка с едой), бочки на высоте окна+1 между печками
 (иногда со свечами) и фонарь по центру потолка.
+Функция minotaurus:armory строит оружейную 5x5x3: железная дверь без
+кнопки снаружи (кнопка внутри), у стен сундуки в основном со стрелами
+(минимум полсундука), снежками и деревянными кнопками, стойки с полным
+комплектом случайной брони, полки на стенах с мечами и копьями и блок
+берёзовых досок с фонарём в случайном углу.
 
 Использование:
     python3 minotaurus.py                  # собрать датапак в папку dist/minotaurus/
@@ -101,6 +109,7 @@ LIBRARY_FUNCTION_NAME = "library"  # /function minotaurus:library
 LIVING_ROOM_FUNCTION_NAME = "living_room"  # /function minotaurus:living_room
 WAREHOUSE_FUNCTION_NAME = "warehouse"  # /function minotaurus:warehouse
 KITCHEN_FUNCTION_NAME = "kitchen"  # /function minotaurus:kitchen
+ARMORY_FUNCTION_NAME = "armory"  # /function minotaurus:armory
 DEMAZE_FUNCTION_NAME = "demaze"    # /function minotaurus:demaze
 MAZE_ENTITY_TAG = "minotaurus_maze"  # тег сущностей, созданных maze
 CORRIDOR_MIN_LENGTH = 3
@@ -148,6 +157,43 @@ KITCHEN_DISH_ITEMS = (
     ("bucket", 8),
     ("cauldron", 2),
 )
+# Оружейная: интерьер 5x5x3, железная дверь без кнопки снаружи.
+ARMORY_WIDTH = 5
+ARMORY_LENGTH = 5
+ARMORY_HEIGHT = 3
+ARMORY_CHEST_MIN = 3
+ARMORY_CHEST_MAX = 5
+ARMORY_STAND_MIN = 2
+ARMORY_STAND_MAX = 3
+# В сундуках оружейной: больше всего стрел (занято минимум полсундука —
+# 14 из 27 слотов), снежки и немного деревянных кнопок.
+ARMORY_ARROW_STACK_MIN = 14
+ARMORY_ARROW_STACK_MAX = 64
+ARMORY_SNOWBALL_STACK_MIN = 1
+ARMORY_SNOWBALL_STACK_MAX = 3
+ARMORY_SNOWBALL_COUNT_MAX = 16
+ARMORY_BUTTON_STACK_MIN = 1
+ARMORY_BUTTON_STACK_MAX = 2
+ARMORY_BUTTON_COUNT_MAX = 8
+# На полках оружейной — мечи и копья (случайные материалы).
+ARMORY_SWORDS = (
+    "wooden_sword",
+    "stone_sword",
+    "iron_sword",
+    "golden_sword",
+    "diamond_sword",
+    "netherite_sword",
+)
+ARMORY_SPEARS = (
+    "wooden_spear",
+    "stone_spear",
+    "copper_spear",
+    "iron_spear",
+    "golden_spear",
+    "diamond_spear",
+    "netherite_spear",
+)
+ARMORY_SHELF_BLOCK = "minecraft:oak_shelf"
 # Гостиная: интерьер от 10x10x5; ширина и длина чётные, чтобы двойные
 # двери и окна 2x3 стояли ровно посередине стены.
 LIVING_ROOM_MIN_SIZE = 10
@@ -330,9 +376,16 @@ MAZE_ROOM_TYPES = (
     "warehouse",
     "kitchen",
     "living_room",
+    "armory",
 )
-MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, склад, кухня, гостиная"
-MAZE_DEAD_END_TYPES = ("bedroom", "library", "warehouse", "kitchen")
+MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, склад, кухня, гостиная, оружейная"
+MAZE_DEAD_END_TYPES = (
+    "bedroom",
+    "library",
+    "warehouse",
+    "kitchen",
+    "armory",
+)
 MAZE_DOUBLE_DOOR_ROOM_TYPES = ("living_room",)
 MAZE_CORRIDOR_ROOM_TYPES = (
     "corridor_type1",
@@ -477,6 +530,21 @@ ARMOR_SETS = (
     ("diamond_helmet", "diamond_chestplate", "diamond_leggings", "diamond_boots"),
     ("netherite_helmet", "netherite_chestplate", "netherite_leggings", "netherite_boots"),
 )
+# Веса комплектов брони: чем лучше комплект, тем реже он выпадает
+# (leather → netherite, строго убывающие веса).
+ARMOR_SET_WEIGHTS = (10, 6, 4, 3, 2, 1)
+# Развёрнутый список комплектов по весам — для случайного выбора в игре
+# командой random value (индекс 1..sum(ARMOR_SET_WEIGHTS)).
+ARMOR_SETS_WEIGHTED = tuple(
+    armor
+    for armor, weight in zip(ARMOR_SETS, ARMOR_SET_WEIGHTS)
+    for _ in range(weight)
+)
+
+
+def roll_armor_set(rng: random.Random) -> tuple[str, ...]:
+    """Случайный комплект брони с учётом редкости (лучше — реже)."""
+    return rng.choices(ARMOR_SETS, weights=ARMOR_SET_WEIGHTS, k=1)[0]
 
 # Оружие для сундуков спален.
 CHEST_WEAPONS = (
@@ -593,6 +661,51 @@ def roll_kitchen_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
     return [(item, rng.randint(1, max_count)) for item, max_count in chosen]
 
 
+def roll_armory_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
+    """Содержимое сундука оружейной: в основном стрелы (минимум полсундука),
+    снежки и немного деревянных кнопок."""
+    snow_stacks = rng.randint(
+        ARMORY_SNOWBALL_STACK_MIN, ARMORY_SNOWBALL_STACK_MAX
+    )
+    button_stacks = rng.randint(
+        ARMORY_BUTTON_STACK_MIN, ARMORY_BUTTON_STACK_MAX
+    )
+    arrow_stacks = rng.randint(
+        ARMORY_ARROW_STACK_MIN, 27 - snow_stacks - button_stacks
+    )
+    items = [
+        ("arrow", rng.randint(1, ARMORY_ARROW_STACK_MAX))
+        for _ in range(arrow_stacks)
+    ]
+    items += [
+        ("snowball", rng.randint(1, ARMORY_SNOWBALL_COUNT_MAX))
+        for _ in range(snow_stacks)
+    ]
+    items += [
+        ("oak_button", rng.randint(1, ARMORY_BUTTON_COUNT_MAX))
+        for _ in range(button_stacks)
+    ]
+    return items
+
+
+def roll_armory_shelf_items(rng: random.Random) -> list[tuple[str, int]]:
+    """Предметы на полке оружейной: мечи и копья (2–3 стека)."""
+    count = rng.randint(2, 3)
+    items = [
+        (rng.choice(ARMORY_SWORDS), 1),
+        (rng.choice(ARMORY_SPEARS), 1),
+    ]
+    for _ in range(count - 2):
+        items.append((rng.choice(ARMORY_SWORDS + ARMORY_SPEARS), 1))
+    rng.shuffle(items)
+    return items
+
+
+def roll_armory_armor_loot(rng: random.Random) -> tuple[tuple[str, ...], int]:
+    """Случайный полный комплект брони для стойки оружейной (лучше — реже)."""
+    return roll_armor_set(rng), 15
+
+
 def roll_chest_loot(rng: random.Random) -> tuple[str, str, int]:
     """Случайный набор для сундука спальни: (оружие, еда, количество еды)."""
     weapon = rng.choice(CHEST_WEAPONS)
@@ -627,6 +740,13 @@ def _stats_entry(stats: dict | None, source: str) -> dict:
             "warehouses": 0,
             "warehouse_chests": 0,
             "warehouse_items": {},
+            "armories": 0,
+            "armory_chests": 0,
+            "armory_chest_items": {},
+            "armory_armor_stands": 0,
+            "armory_armor_items": {},
+            "armory_shelves": 0,
+            "armory_shelf_items": {},
         },
     )
 
@@ -645,8 +765,9 @@ def _record_chest_stats(
 
 
 def roll_armor_loot(rng: random.Random) -> tuple[tuple[str, ...], int]:
-    """Случайный набор для стойки брони: (комплект, битовая маска слотов)."""
-    return rng.choice(ARMOR_SETS), rng.randint(1, 15)
+    """Случайный полный комплект брони для стойки: (комплект, маска слотов).
+    Как в оружейной: полный комплект, чем лучше — тем реже."""
+    return roll_armor_set(rng), 15
 
 
 def armor_loot_items(
@@ -707,6 +828,34 @@ def _record_library_stats(
         entry["library_items"]["enchanted_book"] = (
             entry["library_items"].get("enchanted_book", 0) + books
         )
+
+
+def _record_armory_stats(
+    stats: dict | None, source: str, layout: dict
+) -> None:
+    """Учитывает сундуки, стойки и полки оружейной в статистике."""
+    if stats is None:
+        return
+    entry = _stats_entry(stats, source)
+    entry["armories"] += 1
+    for chest in layout["chests"]:
+        entry["armory_chests"] += 1
+        for item, count in chest["items"]:
+            entry["armory_chest_items"][item] = (
+                entry["armory_chest_items"].get(item, 0) + count
+            )
+    for stand in layout["armor_stands"]:
+        entry["armory_armor_stands"] += 1
+        for item, count in armor_loot_items(stand["loot"]):
+            entry["armory_armor_items"][item] = (
+                entry["armory_armor_items"].get(item, 0) + count
+            )
+    for shelf in layout["shelves"]:
+        entry["armory_shelves"] += 1
+        for item, count in shelf["items"]:
+            entry["armory_shelf_items"][item] = (
+                entry["armory_shelf_items"].get(item, 0) + count
+            )
 
 
 def snbt_string(text: str) -> str:
@@ -972,7 +1121,9 @@ def bedroom_armor_commands(
     entity_tag: str | None = None,
     loot: tuple[tuple[str, ...], int] | None = None,
 ) -> list[str]:
-    """Ставит стойку для брони в углу справа от входа со случайной бронёй.
+    """Ставит стойку для брони в углу справа от входа с полным комплектом
+    случайной брони (чем лучше комплект, тем реже он выбирается — как в
+    оружейной).
 
     loot — (комплект, битовая маска слотов), выбранный при сборке.
     Если loot не задан, а rng задан — выбирает при сборке; иначе
@@ -988,26 +1139,26 @@ def bedroom_armor_commands(
             loot = roll_armor_loot(rng)
         armor, bits = loot
         return [
-            "# Стойка со случайной бронёй в углу справа от входа",
+            "# Стойка с полным комплектом случайной брони в углу справа от входа",
             f"{summon} {armor_stand_nbt(armor, bits, yaw, entity_tag)}",
         ]
     storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
+    # Полный комплект, комплекты по весам: лучше — реже
+    # (индекс armor_set 1..sum весов).
     commands = [
-        "# Стойка со случайной бронёй в углу справа от входа",
+        "# Стойка с полным комплектом случайной брони в углу справа от входа "
+        "(лучшие комплекты реже)",
         f"execute store result storage {storage} armor_set int 1 "
-        f"run random value 1..{len(ARMOR_SETS)} {NAMESPACE}:bedroom_armor_set",
-        f"execute store result storage {storage} armor_bits int 1 "
-        f"run random value 1..15 {NAMESPACE}:bedroom_armor_bits",
+        f"run random value 1..{len(ARMOR_SETS_WEIGHTED)} "
+        f"{NAMESPACE}:bedroom_armor_set",
     ]
-    for set_index, armor in enumerate(ARMOR_SETS, start=1):
-        for bits in range(1, 16):
-            nbt = armor_stand_nbt(armor, bits, yaw, entity_tag)
-            commands.append(
-                f"execute align xyz positioned {pos} "
-                f"if data storage {storage} "
-                f"{{armor_set:{set_index},armor_bits:{bits}}} "
-                f"run summon minecraft:armor_stand ~ ~ ~ {nbt}"
-            )
+    for set_index, armor in enumerate(ARMOR_SETS_WEIGHTED, start=1):
+        nbt = armor_stand_nbt(armor, 15, yaw, entity_tag)
+        commands.append(
+            f"execute align xyz positioned {pos} "
+            f"if data storage {storage} {{armor_set:{set_index}}} "
+            f"run summon minecraft:armor_stand ~ ~ ~ {nbt}"
+        )
     return commands
 
 
@@ -2886,6 +3037,237 @@ def generate_kitchen_commands(
     return commands
 
 
+def armory_r_extents(width: int = ARMORY_WIDTH) -> tuple[int, int]:
+    """Границы интерьера оружейной по оси right (дверь — в клетке right=0)."""
+    rmin = -(width // 2)
+    return rmin, rmin + width - 1
+
+
+def _armory_wall_facing(
+    face: str,
+    f: int,
+    r: int,
+    length: int = ARMORY_LENGTH,
+    width: int = ARMORY_WIDTH,
+) -> str:
+    """Направление сундука/полки у стены — внутрь оружейной."""
+    rmin, rmax = armory_r_extents(width)
+    outer_far = length + 2
+    if f == 2:
+        return face
+    if f == outer_far - 1:
+        return OPPOSITE_DIRECTIONS[face]
+    if r == rmin:
+        return RIGHT_DIRECTIONS[face]
+    return LEFT_DIRECTIONS[face]
+
+
+def roll_armory_layout(rng: random.Random) -> dict:
+    """Планирует сундуки, стойки брони, полки и угол с фонарём."""
+    length, width = ARMORY_LENGTH, ARMORY_WIDTH
+    rmin, rmax = armory_r_extents(width)
+    outer_far = length + 2
+
+    # Случайный угол для блока берёзовых досок с фонарём.
+    corners = [
+        (2, rmin),
+        (2, rmax),
+        (outer_far - 1, rmin),
+        (outer_far - 1, rmax),
+    ]
+    corner = rng.choice(corners)
+
+    # Клетки пола вдоль стен, кроме прохода от двери, угла с фонарём и
+    # места под кнопкой внутри справа от двери.
+    wall_cells = [
+        (f, r)
+        for f in (2, outer_far - 1)
+        for r in range(rmin, rmax + 1)
+    ] + [
+        (f, r)
+        for f in range(3, outer_far - 1)
+        for r in (rmin, rmax)
+    ]
+    reserved = {corner, (2, 0), (2, 1)}
+    candidates = sorted(
+        cell for cell in set(wall_cells) if cell not in reserved
+    )
+    rng.shuffle(candidates)
+    chest_count = rng.randint(ARMORY_CHEST_MIN, ARMORY_CHEST_MAX)
+    stand_count = rng.randint(ARMORY_STAND_MIN, ARMORY_STAND_MAX)
+    chest_cells = candidates[:chest_count]
+    stand_cells = candidates[chest_count:chest_count + stand_count]
+    shelf_cells = candidates[chest_count + stand_count:]
+
+    chests = [
+        {
+            "f": f,
+            "r": r,
+            "items": roll_armory_chest_loot(rng),
+        }
+        for f, r in sorted(chest_cells)
+    ]
+    armor_stands = [
+        {
+            "f": f,
+            "r": r,
+            "loot": roll_armory_armor_loot(rng),
+        }
+        for f, r in sorted(stand_cells)
+    ]
+    shelves = [
+        {
+            "f": f,
+            "r": r,
+            "items": roll_armory_shelf_items(rng),
+        }
+        for f, r in sorted(shelf_cells)
+    ]
+    return {
+        "width": width,
+        "length": length,
+        "corner": corner,
+        "chests": chests,
+        "armor_stands": armor_stands,
+        "shelves": shelves,
+    }
+
+
+def armory_structure_commands(
+    face: str,
+    origin: tuple[int, int],
+    layout: dict,
+    entity_tag: str | None = None,
+) -> list[str]:
+    """Строит оружейную по готовому плану layout в направлении face.
+
+    Интерьер 5x5x3: пол из дубовых досок, стены, потолок, основание и
+    подпол из каменного кирпича. Железная дверь посередине ближней
+    стены, кнопка только внутри (снаружи кнопки нет). У стен сундуки
+    в основном со стрелами (минимум полсундука), снежками и деревянными
+    кнопками; стойки с полным комплектом случайной брони; на стенах
+    полки с мечами и копьями; в случайном углу блок берёзовых досок
+    с фонарём.
+    """
+    length, width = ARMORY_LENGTH, ARMORY_WIDTH
+    rmin, rmax = armory_r_extents(width)
+    rw_min, rw_max = rmin - 1, rmax + 1
+    outer_far = length + 2
+    door_facing = rotate_facing(face, "east")
+    p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
+
+    commands = [
+        f"# Оружейная в направлении {face}: интерьер {width}x{length}, "
+        f"высота {ARMORY_HEIGHT}",
+        "# Подпол, основание, стены (каменный кирпич), деревянный пол, потолок",
+        f"fill {p(1, -2, rw_min)} {p(outer_far, -2, rw_max)} minecraft:stone_bricks",
+        f"fill {p(1, -1, rw_min)} {p(outer_far, -1, rw_max)} minecraft:stone_bricks",
+        f"fill {p(2, -1, rmin)} {p(outer_far - 1, -1, rmax)} minecraft:oak_planks",
+        f"fill {p(1, 0, rw_min)} {p(outer_far, ARMORY_HEIGHT - 1, rw_max)} "
+        "minecraft:stone_bricks",
+        f"fill {p(2, 0, rmin)} {p(outer_far - 1, ARMORY_HEIGHT - 1, rmax)} "
+        "minecraft:air",
+        f"fill {p(1, ARMORY_HEIGHT, rw_min)} "
+        f"{p(outer_far, ARMORY_HEIGHT, rw_max)} minecraft:stone_bricks",
+        "# Железная дверь посередине ближней стены (снаружи кнопки нет)",
+        f"setblock {p(1, 0, 0)} minecraft:iron_door[half=lower,facing={door_facing},hinge=left,open=false,powered=false]",
+        f"setblock {p(1, 1, 0)} minecraft:iron_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
+        "# Деревянная кнопка внутри справа от двери",
+        f"setblock {p(2, 1, 1)} "
+        f"minecraft:oak_button[face=wall,facing={face},powered=false]",
+    ]
+
+    # В случайном углу — блок берёзовых досок с фонарём.
+    corner_f, corner_r = layout["corner"]
+    commands += [
+        "# В случайном углу — блок берёзовых досок с фонарём",
+        f"setblock {p(corner_f, 0, corner_r)} minecraft:birch_planks",
+        f"setblock {p(corner_f, 1, corner_r)} "
+        "minecraft:lantern[hanging=false,waterlogged=false]",
+    ]
+
+    # Сундуки у стен: стрелы, снежки и деревянные кнопки.
+    commands.append(
+        f"# Сундуки у стен ({len(layout['chests'])} шт., "
+        f"{ARMORY_CHEST_MIN}–{ARMORY_CHEST_MAX})"
+    )
+    for chest in layout["chests"]:
+        f, r = chest["f"], chest["r"]
+        facing = _armory_wall_facing(face, f, r, length, width)
+        items = chest["items"]
+        summary = (
+            f"стрел {sum(c for i, c in items if i == 'arrow')} "
+            f"({sum(1 for i, _ in items if i == 'arrow')} стек.), "
+            f"снежков {sum(c for i, c in items if i == 'snowball')}, "
+            f"кнопок {sum(c for i, c in items if i == 'oak_button')}"
+        )
+        commands.append(f"# Сундук: {summary}")
+        commands.append(
+            f"setblock {p(f, 0, r)} "
+            f"minecraft:chest[facing={facing},type=single,waterlogged=false]"
+            f"{warehouse_chest_items_snbt(items)}"
+        )
+
+    # Стойки с полным комплектом случайной брони.
+    commands.append(
+        f"# Стойки с полным комплектом случайной брони "
+        f"({len(layout['armor_stands'])} шт., "
+        f"{ARMORY_STAND_MIN}–{ARMORY_STAND_MAX})"
+    )
+    yaw = ARMOR_STAND_YAWS[face]
+    for stand in layout["armor_stands"]:
+        f, r = stand["f"], stand["r"]
+        armor, bits = stand["loot"]
+        pos = rel_centered(face, f, 0, r, origin)
+        nbt = armor_stand_nbt(armor, bits, yaw, entity_tag)
+        commands.append(f"# Комплект: {armor[0].rsplit('_', 1)[0]}")
+        commands.append(
+            f"execute align xyz positioned {pos} run "
+            f"summon minecraft:armor_stand ~ ~ ~ {nbt}"
+        )
+
+    # Полки на стенах с мечами и копьями.
+    commands.append(
+        f"# Полки на стенах с мечами и копьями "
+        f"({len(layout['shelves'])} шт.)"
+    )
+    for shelf in layout["shelves"]:
+        f, r = shelf["f"], shelf["r"]
+        facing = _armory_wall_facing(face, f, r, length, width)
+        items = shelf["items"]
+        items_text = ", ".join(
+            f"{item} x{count}" for item, count in items
+        )
+        commands.append(f"# Полка: {items_text}")
+        commands.append(
+            f"setblock {p(f, 1, r)} "
+            f"{ARMORY_SHELF_BLOCK}[facing={facing}]"
+            f"{warehouse_chest_items_snbt(items)}"
+        )
+    return commands
+
+
+def generate_armory_commands(
+    seed: int | None = None,
+    face: str = "east",
+    stats: dict | None = None,
+) -> list[str]:
+    """Возвращает строки функции minotaurus:armory."""
+    rng = random.Random(seed) if seed is not None else random.Random()
+    layout = roll_armory_layout(rng)
+    _record_armory_stats(stats, ARMORY_FUNCTION_NAME, layout)
+    commands = [
+        f"# Оружейная {NAMESPACE}:{ARMORY_FUNCTION_NAME}, "
+        f"версия генератора {VERSION}",
+        f"# Face: {face}",
+        f"# Размер интерьера: {ARMORY_WIDTH}x{ARMORY_LENGTH}x{ARMORY_HEIGHT}",
+    ]
+    if seed is not None:
+        commands.append(f"# Seed: {seed}")
+    commands += armory_structure_commands(face, (0, 0), layout)
+    return commands
+
+
 def living_room_r_extents(width: int) -> tuple[int, int]:
     """Границы интерьера гостиной по оси right (двойная дверь — у right=0)."""
     rmin = -(width // 2)
@@ -3439,6 +3821,11 @@ def _room_geometry(
         length, width = KITCHEN_LENGTH, KITCHEN_WIDTH
         outer_far = length + 2
         rmin, rmax = kitchen_r_extents(width)
+        rw_min, rw_max = rmin - 1, rmax + 1
+    elif room_type == "armory":
+        length, width = ARMORY_LENGTH, ARMORY_WIDTH
+        outer_far = length + 2
+        rmin, rmax = armory_r_extents(width)
         rw_min, rw_max = rmin - 1, rmax + 1
     elif room_type == "living_room":
         if living_layout is not None:
@@ -4104,6 +4491,7 @@ def _try_plan_maze(
         "library": 2,
         "bedroom": 3,
         "kitchen": 4,
+        "armory": 5,
     }
     room_types.sort(key=lambda t: room_priority[t])
 
@@ -4194,6 +4582,13 @@ def _try_plan_maze(
             )
             if cand is not None:
                 yield cand, None
+        elif room_type == "armory":
+            cand = _attach_candidate(
+                parent, door_index, "armory", ARMORY_LENGTH, placements,
+                width=ARMORY_WIDTH,
+            )
+            if cand is not None:
+                yield cand, None
         else:  # bedroom
             cand = _attach_candidate(
                 parent, door_index, room_type, None, placements
@@ -4221,6 +4616,8 @@ def _try_plan_maze(
             )
         elif room_type == "kitchen":
             placements[idx]["kitchen"] = roll_kitchen_layout(rng)
+        elif room_type == "armory":
+            placements[idx]["armory"] = roll_armory_layout(rng)
         elif room_type in MAZE_DOUBLE_DOOR_ROOM_TYPES:
             placements[idx]["living_room"] = meta
         return idx
@@ -4531,6 +4928,10 @@ def _room_build_commands(
         return kitchen_structure_commands(
             face, origin, placement["kitchen"], MAZE_ENTITY_TAG
         )
+    if room_type == "armory":
+        return armory_structure_commands(
+            face, origin, placement["armory"], MAZE_ENTITY_TAG
+        )
     if room_type == "living_room":
         return living_room_structure_commands(
             face, origin, placement["living_room"], MAZE_ENTITY_TAG
@@ -4711,6 +5112,7 @@ def _transform_placements(
                 "library": placement.get("library"),
                 "warehouse": placement.get("warehouse"),
                 "kitchen": placement.get("kitchen"),
+                "armory": placement.get("armory"),
                 "living_room": placement.get("living_room"),
             }
         )
@@ -4835,6 +5237,8 @@ def _maze_commands(
             _record_library_stats(stats, "maze", placement["library"])
         elif placement["type"] == "warehouse":
             _record_warehouse_stats(stats, "maze", placement["warehouse"])
+        elif placement["type"] == "armory":
+            _record_armory_stats(stats, "maze", placement["armory"])
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}, версия генератора {VERSION}",
         f"# Базовое направление (--face): {canonical_face}",
@@ -4894,11 +5298,12 @@ def _demaze_commands(
         for placement in variants[direction]:
             xs = [cell[0] for cell in placement["footprint"]]
             zs = [cell[1] for cell in placement["footprint"]]
-            top_y = (
-                5
-                if placement["type"] in ("living_room", "kitchen")
-                else 4
-            )
+            if placement["type"] in ("living_room", "kitchen"):
+                top_y = 5
+            elif placement["type"] == "armory":
+                top_y = ARMORY_HEIGHT
+            else:
+                top_y = 4
             body.append(
                 f"fill ~{min(xs)} ~-2 ~{min(zs)} "
                 f"~{max(xs)} ~{top_y} ~{max(zs)} minecraft:air"
@@ -4995,6 +5400,7 @@ def write_datapack(
     living_room_path = function_dir / f"{LIVING_ROOM_FUNCTION_NAME}.mcfunction"
     warehouse_path = function_dir / f"{WAREHOUSE_FUNCTION_NAME}.mcfunction"
     kitchen_path = function_dir / f"{KITCHEN_FUNCTION_NAME}.mcfunction"
+    armory_path = function_dir / f"{ARMORY_FUNCTION_NAME}.mcfunction"
     function_dir.mkdir(parents=True, exist_ok=True)
     # Устаревшая вспомогательная макро-функция: удаляем, если осталась.
     (function_dir / f"{BEDROOM_FUNCTION_NAME}_clock.mcfunction").unlink(
@@ -5068,6 +5474,10 @@ def write_datapack(
         "\n".join(generate_kitchen_commands(seed, face)) + "\n",
         encoding="utf-8",
     )
+    armory_path.write_text(
+        "\n".join(generate_armory_commands(seed, face, stats)) + "\n",
+        encoding="utf-8",
+    )
     paths += [
         bedroom_path,
         corridor_path,
@@ -5079,6 +5489,7 @@ def write_datapack(
         living_room_path,
         warehouse_path,
         kitchen_path,
+        armory_path,
     ]
     return paths
 
@@ -5106,11 +5517,19 @@ def _format_chest_stats(stats: dict) -> list[str]:
     total_warehouses = 0
     total_warehouse_chests = 0
     total_warehouse_items: dict[str, int] = {}
+    total_armories = 0
+    total_armory_chests = 0
+    total_armory_chest_items: dict[str, int] = {}
+    total_armory_stands = 0
+    total_armory_armor_items: dict[str, int] = {}
+    total_armory_shelves = 0
+    total_armory_shelf_items: dict[str, int] = {}
     for source in (
         "maze",
         "bedroom",
         LIBRARY_FUNCTION_NAME,
         WAREHOUSE_FUNCTION_NAME,
+        ARMORY_FUNCTION_NAME,
     ):
         entry = stats.get(source)
         if not entry:
@@ -5131,6 +5550,22 @@ def _format_chest_stats(stats: dict) -> list[str]:
             total_warehouse_items[item] = (
                 total_warehouse_items.get(item, 0) + count
             )
+        total_armories += entry["armories"]
+        total_armory_chests += entry["armory_chests"]
+        for item, count in entry["armory_chest_items"].items():
+            total_armory_chest_items[item] = (
+                total_armory_chest_items.get(item, 0) + count
+            )
+        total_armory_stands += entry["armory_armor_stands"]
+        for item, count in entry["armory_armor_items"].items():
+            total_armory_armor_items[item] = (
+                total_armory_armor_items.get(item, 0) + count
+            )
+        total_armory_shelves += entry["armory_shelves"]
+        for item, count in entry["armory_shelf_items"].items():
+            total_armory_shelf_items[item] = (
+                total_armory_shelf_items.get(item, 0) + count
+            )
         lines.append(f"  {source}:")
         if entry["chests"] or entry["armor_stands"]:
             lines.append(f"    сундуки (шт. {entry['chests']}):")
@@ -5149,6 +5584,20 @@ def _format_chest_stats(stats: dict) -> list[str]:
                 f"      сундуки (шт. {entry['warehouse_chests']}):"
             )
             lines += _format_items(entry["warehouse_items"], "        ")
+        if entry["armories"]:
+            lines.append(f"    оружейные (шт. {entry['armories']}):")
+            lines.append(
+                f"      сундуки (шт. {entry['armory_chests']}):"
+            )
+            lines += _format_items(entry["armory_chest_items"], "        ")
+            lines.append(
+                f"      стойки брони (шт. {entry['armory_armor_stands']}):"
+            )
+            lines += _format_items(entry["armory_armor_items"], "        ")
+            lines.append(
+                f"      полки (шт. {entry['armory_shelves']}):"
+            )
+            lines += _format_items(entry["armory_shelf_items"], "        ")
     lines.append(f"  Всего в сундуках спален (шт. {total_chests}):")
     lines += _format_items(total_chest_items, "    ")
     lines.append(f"  Всего на стойках брони спален (шт. {total_stands}):")
@@ -5163,6 +5612,18 @@ def _format_chest_stats(stats: dict) -> list[str]:
         f"сундуков шт. {total_warehouse_chests}):"
     )
     lines += _format_items(total_warehouse_items, "    ")
+    lines.append(
+        f"  Всего в оружейных (шт. {total_armories}, "
+        f"сундуков шт. {total_armory_chests}, "
+        f"стоек брони шт. {total_armory_stands}, "
+        f"полок шт. {total_armory_shelves}):"
+    )
+    lines.append("    сундуки:")
+    lines += _format_items(total_armory_chest_items, "      ")
+    lines.append("    стойки брони:")
+    lines += _format_items(total_armory_armor_items, "      ")
+    lines.append("    полки:")
+    lines += _format_items(total_armory_shelf_items, "      ")
     return lines
 
 
@@ -5242,8 +5703,9 @@ def main() -> None:
         help=(
             "базовое направление для bedroom, corridor_type1, corridor_type2, "
             "corridor_type3, corridor_type4, corridor_type5, library, "
-            "living_room, warehouse, kitchen и канонического плана maze "
-            "(сам maze в игре ориентируется по взгляду игрока; по умолчанию east)"
+            "living_room, warehouse, kitchen, armory и канонического плана "
+            "maze (сам maze в игре ориентируется по взгляду игрока; "
+            "по умолчанию east)"
         ),
     )
     parser.add_argument(
@@ -5333,8 +5795,9 @@ def main() -> None:
         f"/function {NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{LIBRARY_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{LIVING_ROOM_FUNCTION_NAME}, "
-        f"/function {NAMESPACE}:{WAREHOUSE_FUNCTION_NAME} "
-        f"или /function {NAMESPACE}:{KITCHEN_FUNCTION_NAME}"
+        f"/function {NAMESPACE}:{WAREHOUSE_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{KITCHEN_FUNCTION_NAME} "
+        f"или /function {NAMESPACE}:{ARMORY_FUNCTION_NAME}"
     )
 
 
