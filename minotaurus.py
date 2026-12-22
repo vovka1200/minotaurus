@@ -112,6 +112,11 @@ DEMAZE_FUNCTION_NAME = "demaze"    # /function minotaurus:demaze
 MAZE_ENTITY_TAG = "minotaurus_maze"  # тег сущностей, созданных maze
 CORRIDOR_MIN_LENGTH = 3
 CORRIDOR_MAX_LENGTH = 15
+LIBRARY_ENCHANTMENTS = (
+    ("sharpness", 5), ("efficiency", 5), ("protection", 4),
+    ("unbreaking", 3), ("fortune", 3), ("power", 5),
+    ("silk_touch", 1), ("mending", 1),
+)
 LIBRARY_MIN_SIZE = 5
 LIBRARY_MAX_SIZE = 10
 # Склад: интерьер от 7x7 до 10x10 (можно прямоугольный), высота 4.
@@ -2207,6 +2212,20 @@ def _library_direction_to_center(
     return LEFT_DIRECTIONS[face]
 
 
+def library_chest_nbt(chest: dict) -> str:
+    """Обычные книги, пустая книга с пером и книги со случайными чарами."""
+    items = [
+        f'{{id:"minecraft:book",count:{chest["books"]},Slot:0b}}',
+        '{id:"minecraft:writable_book",count:1,Slot:1b}',
+    ]
+    for slot, (name, level) in enumerate(chest["enchantments"], start=2):
+        items.append(
+            f'{{id:"minecraft:enchanted_book",count:1,Slot:{slot}b,'
+            f'components:{{"minecraft:stored_enchantments":{{"minecraft:{name}":{level}}}}}}}'
+        )
+    return "{Items:[" + ",".join(items) + "]}"
+
+
 def chiseled_bookshelf_nbt(slots: list[int]) -> str:
     """SNBT резной полки с книгами зачарования в указанных слотах 0–5."""
     items = ",".join(
@@ -2240,13 +2259,13 @@ def roll_library_layout(
     windows = rng.sample(["far", "left", "right"], window_count)
 
     # Книжные шкафы вдоль всех стен до потолка; не загораживают дверь и окна.
-    skip_front = {(2, 0)}
-    if "far" in windows:
-        skip_front.add((outer_far - 1, 0))
-    if "left" in windows:
-        skip_front.add((center_f, rmin))
-    if "right" in windows:
-        skip_front.add((center_f, rmax))
+    window_spots = {
+        "far": (outer_far - 1, 0),
+        "left": (center_f, rmin),
+        "right": (center_f, rmax),
+    }
+    window_cells = [window_spots[wall] for wall in windows]
+    skip_front = {(2, 0), *window_cells}
     shelf_cells: list[tuple[int, int]] = []
     for f in range(2, outer_far):
         for r in range(rmin, rmax + 1):
@@ -2255,29 +2274,27 @@ def roll_library_layout(
                     shelf_cells.append((f, r))
     shelf_set = set(shelf_cells)
 
-    # Паутина в верхних углах между шкафами: 0–5 штук.
-    corners = [
-        (2, rmin),
-        (2, rmax),
-        (outer_far - 1, rmin),
-        (outer_far - 1, rmax),
-    ]
+    # Под потолком вдоль внутреннего края шкафов, вне проёмов и фонаря.
     cobweb_candidates = [
-        (f, y, r) for y in (3, 2) for f, r in corners
+        (f, r)
+        for f in range(3, outer_far - 1)
+        for r in range(rmin + 1, rmax)
+        if (f, r) != center
+        and (f in (3, outer_far - 2) or r in (rmin + 1, rmax - 1))
     ]
-    cobweb_count = rng.randint(0, 5)
-    cobwebs = sorted(rng.sample(cobweb_candidates, cobweb_count))
-    cobweb_cells = {(f, y, r) for f, y, r in cobwebs}
+    cobwebs = []
+    for f, r in rng.sample(cobweb_candidates, rng.randint(0, 5)):
+        cobwebs.append((f, 3, r))
+        if rng.random() < 0.5:
+            cobwebs.append((f, 2, r))
 
     # Резные полки среди книжных шкафов: минимум 1 на комнату.
     # Угловые шкафы исключаем: их лицевую сторону заслоняют соседние шкафы.
-    corner_cells = {(f, r) for f, r in corners}
     all_shelf_blocks = [
         (f, r, y)
         for f, r in shelf_cells
-        if (f, r) not in corner_cells
+        if not (f in (2, outer_far - 1) and r in (rmin, rmax))
         for y in range(4)
-        if (f, y, r) not in cobweb_cells
     ]
     max_chiseled = max(1, min(6, len(all_shelf_blocks) // 12))
     chiseled_count = rng.randint(1, max_chiseled)
@@ -2288,7 +2305,23 @@ def roll_library_layout(
         slots = sorted(rng.sample(range(6), book_count))
         chiseled.append({"f": f, "r": r, "y": y, "slots": slots})
 
-    # Кандидаты на полу: не шкафы, не перед дверью и не центр.
+    # В библиотеке с окнами может стоять один стол картографа.
+    cartography_table = None
+    if window_cells and rng.random() < 0.5:
+        cartography_table = rng.choice(window_cells)
+
+    # Сундук сбоку от входа открывается со свободной клетки (3, 0).
+    chest_cell = (3, rng.choice((-1, 1)))
+    chest = {
+        "cell": chest_cell,
+        "books": rng.randint(1, 5),
+        "enchantments": [
+            (name, rng.randint(1, maximum))
+            for name, maximum in rng.sample(LIBRARY_ENCHANTMENTS, rng.randint(1, 3))
+        ],
+    }
+
+    # Свободные клетки пола для кафедр и свечей.
     floor_cells = [
         (f, r)
         for f in range(2, outer_far)
@@ -2296,6 +2329,8 @@ def roll_library_layout(
         if (f, r) not in shelf_set
         and (f, r) != (2, 0)
         and (f, r) != center
+        and (f, r) != cartography_table
+        and (f, r) not in (chest_cell, (3, 0))
     ]
 
     def distance_to_shelf(cell: tuple[int, int]) -> int:
@@ -2349,6 +2384,8 @@ def roll_library_layout(
         "shelf_cells": shelf_cells,
         "chiseled": chiseled,
         "enchanting_table": rng.random() < 0.5,
+        "chest": chest,
+        "cartography_table": cartography_table,
         "lecterns": lecterns,
         "candles": candles,
         "cobwebs": cobwebs,
@@ -2427,6 +2464,17 @@ def library_structure_commands(
         commands.append(
             f"setblock {p(center_f, 0, center_r)} minecraft:enchanting_table"
         )
+    if layout["cartography_table"] is not None:
+        f, r = layout["cartography_table"]
+        commands.append(f"setblock {p(f, 0, r)} minecraft:cartography_table")
+    chest = layout["chest"]
+    f, r = chest["cell"]
+    facing = RIGHT_DIRECTIONS[face] if r < 0 else LEFT_DIRECTIONS[face]
+    commands.append(
+        f"setblock {p(f, 0, r)} "
+        f"minecraft:chest[facing={facing},type=single,waterlogged=false]"
+        f"{library_chest_nbt(chest)}"
+    )
     # Кафедры около шкафов.
     if layout["lecterns"]:
         commands.append("# Кафедры около книжных шкафов")
@@ -2453,9 +2501,9 @@ def library_structure_commands(
         f"setblock {p(center_f, 3, center_r)} "
         "minecraft:lantern[hanging=true,waterlogged=false]"
     )
-    # Паутина в верхних углах между шкафами.
+    # Паутина под потолком между шкафами.
     if layout["cobwebs"]:
-        commands.append("# Паутина в верхних углах между шкафами")
+        commands.append("# Паутина под потолком между шкафами")
         for f, y, r in layout["cobwebs"]:
             commands.append(f"setblock {p(f, y, r)} minecraft:cobweb")
     return commands
@@ -4660,36 +4708,15 @@ def _try_plan_maze(
             placements[idx]["living_room"] = meta
         return idx
 
-    # Коридор-ответвление, который пристраивается к боковому проходу
-    # corridor_type3: сначала пробуем компактный коридор типа 2 (проёмы у
-    # него на всех четырёх стенах), а если он не помещается — коридор
-    # типа 1 длиной 3–5.
-    branch_specs: list[
-        tuple[str, int | None, int | None, str | None, str | None]
-    ] = [("corridor_type2", None, None, None, None)]
-    for length in range(
-        CORRIDOR_MIN_LENGTH, min(CORRIDOR_MAX_LENGTH, 5) + 1
-    ):
-        branch_specs.append(
-            ("corridor_type1", length, None, None, None)
-        )
-
     def attach_branch(
         parent_index: int,
         door_index: int,
-        spec: tuple[str, int | None, int | None, str | None, str | None],
+        branch_type: str,
+        length: int | None = None,
     ) -> int | None:
-        """Пристраивает коридор-ответвление к боковому проходу corridor_type3."""
-        branch_type, length, width, door_side, turn_side = spec
+        """Пристраивает ответвление к свободному боковому проходу."""
         branch = _attach_candidate(
-            placements[parent_index],
-            door_index,
-            branch_type,
-            length,
-            placements,
-            width=width,
-            door_side=door_side,
-            turn_side=turn_side,
+            placements[parent_index], door_index, branch_type, length, placements
         )
         if branch is None:
             return None
@@ -4713,14 +4740,12 @@ def _try_plan_maze(
     def try_place_branch_room(
         room_type: str, parent_index: int, door_index: int
     ) -> bool:
-        """Коридор в боковой проход corridor_type3, а за ним комната.
-
-        Коридор типа 2 остаётся присоединённым к боковому проходу, даже
-        если комнату за ним сразу разместить не удалось: его свободные
-        проёмы попадают в side_open и могут вести к другим комнатам.
-        Возвращает True, если комната размещена.
-        """
-        idx = attach_branch(parent_index, door_index, branch_specs[0])
+        """Пробует пристроить комнату через перекрёсток или прямой коридор."""
+        # Два перекрёстка подряд запрещены. От типа 2 ведём только
+        # прямые ответвления, каждое из которых заканчивается комнатой.
+        idx = None
+        if placements[parent_index]["type"] == "corridor_type3":
+            idx = attach_branch(parent_index, door_index, "corridor_type2")
         if idx is not None:
             side_open.remove((parent_index, door_index))
             room_doors = [1, 2, 3]
@@ -4741,8 +4766,8 @@ def _try_plan_maze(
                     break
             register_branch_open_doors(idx, skip=placed_door)
             return placed_door is not None
-        for spec in branch_specs[1:]:
-            idx = attach_branch(parent_index, door_index, spec)
+        for length in range(CORRIDOR_MIN_LENGTH, min(CORRIDOR_MAX_LENGTH, 5) + 1):
+            idx = attach_branch(parent_index, door_index, "corridor_type1", length)
             if idx is None:
                 continue
             placed = False
@@ -4768,15 +4793,10 @@ def _try_plan_maze(
             else side_open
         )
         placed = False
-        # Боковой проход corridor_type3 подходит не только для комнат,
-        # но и для коридоров: пристраиваем коридор-ответвление (сначала
-        # типа 2), а к нему — комнату.
+        # У типа 2 оба свободных выхода основной цепочки могут
+        # вести в коридоры, образуя развилку или перекрёсток.
         if room_type in MAZE_DEAD_END_TYPES:
-            branch_slots = [
-                (parent_index, door_index)
-                for parent_index, door_index in side_open
-                if placements[parent_index]["type"] == "corridor_type3"
-            ]
+            branch_slots = list(side_open)
             rng.shuffle(branch_slots)
             for parent_index, door_index in branch_slots:
                 if try_place_branch_room(
@@ -4813,7 +4833,7 @@ def _try_plan_maze(
     for parent_index, door_index in list(side_open):
         if placements[parent_index]["type"] != "corridor_type3":
             continue
-        idx = attach_branch(parent_index, door_index, branch_specs[0])
+        idx = attach_branch(parent_index, door_index, "corridor_type2")
         if idx is not None:
             side_open.remove((parent_index, door_index))
     return placements
