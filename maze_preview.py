@@ -14,6 +14,9 @@ ROOM_STYLES = {
     "armory": ("Оружейная", "#e54737"),
     "barracks": ("Казарма", "#599e3e"),
     "courtyard_type1": ("Двор 1", "#85c43e"),
+    "courtyard_type3": ("Двор 3", "#589d27"),
+    "courtyard_type4": ("Двор 4", "#b2cb42"),
+    "courtyard_type5": ("Двор 5 · Фонтан", "#37c3ed"),
     "courtyard_type2": ("Двор 2", "#2a936b"),
     "corridor_type1": ("Коридор 1", "#199dcc"),
     "corridor_type2": ("Коридор 2", "#5071ac"),
@@ -129,7 +132,8 @@ def visible_faces(blocks):
 
 def block_color(material):
     for name, rgb in (
-        ("grass", (111, 158, 76)), ("glass", (143, 206, 219)),
+        ("water", (49, 139, 224)), ("sea_lantern", (178, 232, 223)),
+        ("leaves", (67, 133, 54)), ("grass", (111, 158, 76)), ("glass", (143, 206, 219)),
         ("iron", (173, 184, 187)), ("stone", (153, 154, 158)),
         ("torch", (255, 190, 65)), ("lantern", (255, 174, 60)),
         ("oak", (186, 142, 83)), ("spruce", (126, 87, 53)),
