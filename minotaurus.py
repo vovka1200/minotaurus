@@ -95,7 +95,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.1"                  # версия генератора (выводится в чат Minecraft)
+VERSION = "0.2"                  # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
