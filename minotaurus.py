@@ -42,9 +42,9 @@
 в том же направлении взгляда, оставляя блок тропинки (dirt_path) на месте.
 Варианты по направлениям взгляда встроены прямо в maze/demaze (отдельных
 функций по сторонам света нет).
-Функция minotaurus:bedroom строит спальню в заданной стороне от игрока
-(по умолчанию восточнее, --face east|south|west|north).
-Функция minotaurus:corridor_type1 строит коридор типа 1 в той же стороне.
+Отдельные комнаты и коридоры также строятся по направлению взгляда игрока.
+Функция minotaurus:bedroom строит спальню.
+Функция minotaurus:corridor_type1 строит коридор типа 1.
 Функция minotaurus:corridor_type2 строит коридор типа 2 (3x3x4, стены с проёмами).
 Функция minotaurus:corridor_type3 строит коридор типа 3 (как тип 1, с
 открытым боковым проходом без двери посередине одной из длинных стен).
@@ -76,7 +76,6 @@
 Использование:
     python3 minotaurus.py                  # собрать датапак в папку dist/minotaurus/
     python3 minotaurus.py --world DIR      # собрать и установить датапак в мир
-    python3 minotaurus.py --face north     # спальня и коридоры севернее игрока
     python3 minotaurus.py --rooms 8        # 8 комнат лабиринта (не считая коридоров)
     python3 minotaurus.py --color red      # цвет флагов в гостиных (иначе случайный)
 """
@@ -322,7 +321,7 @@ BED_TYPES = (
     "black_bed",
 )
 
-# Стороны света для --face и векторы (вперёд, вправо) в координатах мира.
+# Стороны света и векторы (вперёд, вправо) в координатах мира.
 # "восток" по умолчанию: вперёд = +X, вправо = +Z (юг).
 FACE_NAMES = ("east", "south", "west", "north")
 FACE_VECTORS = {
@@ -337,9 +336,9 @@ FACING_ROTATION = {
     "west": {"east": "west", "south": "north", "west": "east", "north": "south"},
     "north": {"east": "north", "south": "east", "west": "south", "north": "west"},
 }
-# Yaw стойки брони лицом к выходу для каждой стороны --face.
+# Yaw стойки брони лицом к выходу для каждой стороны света.
 ARMOR_STAND_YAWS = {"east": 90, "south": 180, "west": 270, "north": 0}
-# Направление «вправо» (в сторону внутренней стороны левой стены) для --face.
+# Направление «вправо» (в сторону внутренней стороны левой стены).
 RIGHT_DIRECTIONS = {"east": "south", "south": "west", "west": "north", "north": "east"}
 DIR_VECTORS = {
     "east": (1, 0),
@@ -354,11 +353,13 @@ DIR_INDEX = {direction: index for index, direction in enumerate(DIR_ORDER)}
 # стена входного коридора стоит вплотную к якорю, без промежутка.
 MAZE_LOOK_OFFSET = 0
 # Диапазоны yaw игрока (yaw 0 — юг, 90 — запад, ±180 — север, -90 — восток).
-MAZE_YAW_RANGES = {
-    "south": ("-45..44.999999",),
-    "west": ("45..134.999999",),
-    "north": ("135..180", "-180..-135"),
-    "east": ("-134.999999..-45.000001",),
+# Границы включительные. Соседние значения float32 исключают двойную
+# постройку на диагоналях после округления углов в игре.
+YAW_RANGES = {
+    "south": "-45..44.999996",
+    "west": "45..134.99998",
+    "north": "135..-135",  # диапазон проходит через ±180°
+    "east": "-134.99998..-45.000004",
 }
 OPPOSITE_DIRECTIONS = {
     "east": "west",
@@ -1746,7 +1747,7 @@ def generate_corridor_type3_commands(
 
 
 def generate_corridor_type4_commands(
-    seed: int | None = None, face: str = "east"
+    seed: int | None = None, face: str = "east", *, build_seed: int | None = None
 ) -> list[str]:
     """Возвращает строки функции minotaurus:corridor_type4.
 
@@ -1758,7 +1759,7 @@ def generate_corridor_type4_commands(
     детерминированно при сборке датапака; без seed длина и сторона двери —
     случайно в игре, картины — при сборке датапака.
     """
-    rng = random.Random(seed) if seed is not None else random.Random()
+    rng = random.Random(seed) if seed is not None else random.Random(build_seed)
     commands = [
         f"# Коридор типа 4 {NAMESPACE}:{CORRIDOR4_FUNCTION_NAME}, "
         f"версия генератора {VERSION}",
@@ -2046,7 +2047,7 @@ def corridor5_decoration_commands(
 
 
 def generate_corridor_type5_commands(
-    seed: int | None = None, face: str = "east"
+    seed: int | None = None, face: str = "east", *, build_seed: int | None = None
 ) -> list[str]:
     """Возвращает строки функции minotaurus:corridor_type5.
 
@@ -2058,7 +2059,7 @@ def generate_corridor_type5_commands(
     украшение угла — случайно в игре, а вазы — при сборке датапака.
     """
     rng = random.Random(seed) if seed is not None else None
-    layout_rng = rng if rng is not None else random.Random()
+    layout_rng = rng if rng is not None else random.Random(build_seed)
     commands = [
         f"# Коридор типа 5 {NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}, "
         f"версия генератора {VERSION}",
@@ -5179,18 +5180,15 @@ def _inline_yaw_commands(variants: dict[str, list[str]]) -> list[str]:
     """Встраивает команды вариантов в одну функцию с выбором по yaw."""
     commands = ["# Выбор варианта по направлению взгляда игрока (yaw)"]
     for direction in DIR_ORDER:
-        body = [
-            cmd for cmd in variants[direction] if not cmd.lstrip().startswith("#")
-        ]
-        for yaw_range in MAZE_YAW_RANGES[direction]:
+        yaw_range = YAW_RANGES[direction]
+        commands.append(f"# Направление {direction}: y_rotation={yaw_range}")
+        for cmd in variants[direction]:
+            if cmd.lstrip().startswith("#"):
+                continue
             commands.append(
-                f"# Направление {direction}: y_rotation={yaw_range}"
+                f"execute if entity @s[y_rotation={yaw_range}] "
+                f"{_anchor_prefix()} run {cmd}"
             )
-            for cmd in body:
-                commands.append(
-                    f"execute if entity @s[y_rotation={yaw_range}] "
-                    f"{_anchor_prefix()} run {cmd}"
-                )
     return commands
 
 
@@ -5241,7 +5239,6 @@ def _maze_commands(
             _record_armory_stats(stats, "maze", placement["armory"])
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}, версия генератора {VERSION}",
-        f"# Базовое направление (--face): {canonical_face}",
         f"# Комнат (не считая коридоров): {planned_rooms} "
         f"(всего размещений, считая коридоры и вход/выход: "
         f"{len(variants[canonical_face])})",
@@ -5279,7 +5276,6 @@ def _demaze_commands(
     commands = [
         f"# Удаление лабиринта {NAMESPACE}:{DEMAZE_FUNCTION_NAME}, "
         f"версия генератора {VERSION}",
-        f"# Базовое направление (--face): {canonical_face}",
         f"# Комнат (не считая коридоров): {planned_rooms}",
     ]
     if seed is not None:
@@ -5330,6 +5326,8 @@ def generate_bedroom_commands(
     seed: int | None = None,
     face: str = "east",
     stats: dict | None = None,
+    *,
+    build_seed: int | None = None,
 ) -> list[str]:
     """Возвращает строки функции minotaurus:bedroom.
 
@@ -5340,16 +5338,17 @@ def generate_bedroom_commands(
     """
     rng = random.Random(seed) if seed is not None else None
     # Содержимое сундука выбирается при сборке, чтобы попасть в статистику.
+    loot_seed = seed if seed is not None else build_seed
     chest_rng = (
-        random.Random(f"{seed}:bedroom_chest_loot")
-        if seed is not None
+        random.Random(f"{loot_seed}:bedroom_chest_loot")
+        if loot_seed is not None
         else random.Random()
     )
     chest_loot = roll_chest_loot(chest_rng)
     _record_chest_stats(stats, "bedroom", chest_loot)
     armor_rng = (
-        random.Random(f"{seed}:bedroom_armor_loot")
-        if seed is not None
+        random.Random(f"{loot_seed}:bedroom_armor_loot")
+        if loot_seed is not None
         else random.Random()
     )
     armor_loot = roll_armor_loot(armor_rng)
@@ -5373,7 +5372,6 @@ def generate_bedroom_commands(
 def write_datapack(
     datapack_dir: Path,
     seed: int | None = None,
-    face: str = "east",
     rooms_count: int | None = None,
     stats: dict | None = None,
     flag_color: str | None = None,
@@ -5390,17 +5388,6 @@ def write_datapack(
     function_dir = datapack_dir / "data" / NAMESPACE / "function"
     maze_path = function_dir / f"{FUNCTION_NAME}.mcfunction"
     demaze_path = function_dir / f"{DEMAZE_FUNCTION_NAME}.mcfunction"
-    bedroom_path = function_dir / f"{BEDROOM_FUNCTION_NAME}.mcfunction"
-    corridor_path = function_dir / f"{CORRIDOR_FUNCTION_NAME}.mcfunction"
-    corridor2_path = function_dir / f"{CORRIDOR2_FUNCTION_NAME}.mcfunction"
-    corridor3_path = function_dir / f"{CORRIDOR3_FUNCTION_NAME}.mcfunction"
-    corridor4_path = function_dir / f"{CORRIDOR4_FUNCTION_NAME}.mcfunction"
-    corridor5_path = function_dir / f"{CORRIDOR5_FUNCTION_NAME}.mcfunction"
-    library_path = function_dir / f"{LIBRARY_FUNCTION_NAME}.mcfunction"
-    living_room_path = function_dir / f"{LIVING_ROOM_FUNCTION_NAME}.mcfunction"
-    warehouse_path = function_dir / f"{WAREHOUSE_FUNCTION_NAME}.mcfunction"
-    kitchen_path = function_dir / f"{KITCHEN_FUNCTION_NAME}.mcfunction"
-    armory_path = function_dir / f"{ARMORY_FUNCTION_NAME}.mcfunction"
     function_dir.mkdir(parents=True, exist_ok=True)
     # Устаревшая вспомогательная макро-функция: удаляем, если осталась.
     (function_dir / f"{BEDROOM_FUNCTION_NAME}_clock.mcfunction").unlink(
@@ -5416,14 +5403,15 @@ def write_datapack(
         pack_mcmeta(f"Minotaurus v{VERSION}"), encoding="utf-8"
     )
     # План строится один раз и используется и для maze, и для demaze.
+    canonical_face = "east"
     built_variants = _build_maze_variants(
-        seed, face, rooms_count, flag_color, progress=progress
+        seed, canonical_face, rooms_count, flag_color, progress=progress
     )
-    maze_commands, planned_rooms = _maze_commands(
-        seed, face, rooms_count, stats, flag_color, built_variants
+    maze_commands, _ = _maze_commands(
+        seed, canonical_face, rooms_count, stats, flag_color, built_variants
     )
     demaze_commands, _ = _demaze_commands(
-        seed, face, rooms_count, flag_color, built_variants
+        seed, canonical_face, rooms_count, flag_color, built_variants
     )
     maze_path.write_text(
         "\n".join(maze_commands) + "\n", encoding="utf-8"
@@ -5432,65 +5420,44 @@ def write_datapack(
         "\n".join(demaze_commands) + "\n", encoding="utf-8"
     )
     paths = [meta_path, maze_path, demaze_path]
-    bedroom_path.write_text(
-        "\n".join(generate_bedroom_commands(seed, face, stats)) + "\n",
-        encoding="utf-8",
-    )
-    corridor_path.write_text(
-        "\n".join(generate_corridor_commands(seed, face)) + "\n",
-        encoding="utf-8",
-    )
-    corridor2_path.write_text(
-        "\n".join(generate_corridor_type2_commands(seed, face)) + "\n",
-        encoding="utf-8",
-    )
-    corridor3_path.write_text(
-        "\n".join(generate_corridor_type3_commands(seed, face)) + "\n",
-        encoding="utf-8",
-    )
-    corridor4_path.write_text(
-        "\n".join(generate_corridor_type4_commands(seed, face)) + "\n",
-        encoding="utf-8",
-    )
-    corridor5_path.write_text(
-        "\n".join(generate_corridor_type5_commands(seed, face)) + "\n",
-        encoding="utf-8",
-    )
-    library_path.write_text(
-        "\n".join(generate_library_commands(seed, face, stats)) + "\n",
-        encoding="utf-8",
-    )
-    living_room_path.write_text(
-        "\n".join(
-            generate_living_room_commands(seed, face, flag_color)
-        ) + "\n",
-        encoding="utf-8",
-    )
-    warehouse_path.write_text(
-        "\n".join(generate_warehouse_commands(seed, face, stats)) + "\n",
-        encoding="utf-8",
-    )
-    kitchen_path.write_text(
-        "\n".join(generate_kitchen_commands(seed, face)) + "\n",
-        encoding="utf-8",
-    )
-    armory_path.write_text(
-        "\n".join(generate_armory_commands(seed, face, stats)) + "\n",
-        encoding="utf-8",
-    )
-    paths += [
-        bedroom_path,
-        corridor_path,
-        corridor2_path,
-        corridor3_path,
-        corridor4_path,
-        corridor5_path,
-        library_path,
-        living_room_path,
-        warehouse_path,
-        kitchen_path,
-        armory_path,
-    ]
+    # Одно зерно для всех поворотов. Для декора, который выбирает сама
+    # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
+    build_seed = seed if seed is not None else random.getrandbits(64)
+    variants: dict[str, dict[str, list[str]]] = {}
+    for face in DIR_ORDER:
+        counts = stats if face == canonical_face else None
+        rooms = {
+            BEDROOM_FUNCTION_NAME: generate_bedroom_commands(
+                seed, face, counts, build_seed=build_seed
+            ),
+            CORRIDOR_FUNCTION_NAME: generate_corridor_commands(seed, face),
+            CORRIDOR2_FUNCTION_NAME: generate_corridor_type2_commands(seed, face),
+            CORRIDOR3_FUNCTION_NAME: generate_corridor_type3_commands(seed, face),
+            CORRIDOR4_FUNCTION_NAME: generate_corridor_type4_commands(
+                seed, face, build_seed=build_seed
+            ),
+            CORRIDOR5_FUNCTION_NAME: generate_corridor_type5_commands(
+                seed, face, build_seed=build_seed
+            ),
+            LIBRARY_FUNCTION_NAME: generate_library_commands(build_seed, face, counts),
+            LIVING_ROOM_FUNCTION_NAME: generate_living_room_commands(
+                build_seed, face, flag_color
+            ),
+            WAREHOUSE_FUNCTION_NAME: generate_warehouse_commands(build_seed, face, counts),
+            KITCHEN_FUNCTION_NAME: generate_kitchen_commands(build_seed, face),
+            ARMORY_FUNCTION_NAME: generate_armory_commands(build_seed, face, counts),
+        }
+        for name, commands in rooms.items():
+            variants.setdefault(name, {})[face] = commands
+
+    for name, directions in variants.items():
+        path = function_dir / f"{name}.mcfunction"
+        commands = [f"# {NAMESPACE}:{name}, версия генератора {VERSION}"]
+        if seed is not None:
+            commands.append(f"# Seed: {seed}")
+        commands += _inline_yaw_commands(directions)
+        path.write_text("\n".join(commands) + "\n", encoding="utf-8")
+        paths.append(path)
     return paths
 
 
@@ -5672,7 +5639,8 @@ class ProgressBar:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Генератор датапака minotaurus для Minecraft 26.4.1"
+        description="Генератор датапака minotaurus для Minecraft 26.4.1. "
+        "Все постройки ориентируются по взгляду игрока."
     )
     parser.add_argument(
         "--world",
@@ -5694,18 +5662,6 @@ def main() -> None:
             "зерно случайности: план лабиринта и случайные элементы комнат "
             "выбираются детерминированно при сборке (без него план лабиринта "
             "случаен при сборке, а декор комнат — случайный в игре)"
-        ),
-    )
-    parser.add_argument(
-        "--face",
-        choices=FACE_NAMES,
-        default="east",
-        help=(
-            "базовое направление для bedroom, corridor_type1, corridor_type2, "
-            "corridor_type3, corridor_type4, corridor_type5, library, "
-            "living_room, warehouse, kitchen, armory и канонического плана "
-            "maze (сам maze в игре ориентируется по взгляду игрока; "
-            "по умолчанию east)"
         ),
     )
     parser.add_argument(
@@ -5749,7 +5705,6 @@ def main() -> None:
     )
     if args.seed is not None:
         print(f"Seed: {args.seed}")
-    print(f"Face: {args.face}")
     if args.color is not None:
         print(f"Цвет флагов: {args.color}")
     rooms_count = args.rooms if args.rooms is not None else MAZE_MIN_ROOMS
@@ -5765,7 +5720,6 @@ def main() -> None:
         paths = write_datapack(
             datapack_dir,
             args.seed,
-            args.face,
             rooms_count,
             stats,
             args.color,
