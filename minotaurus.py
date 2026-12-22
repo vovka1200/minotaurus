@@ -16,6 +16,7 @@
     dist/minotaurus/data/minotaurus/function/warehouse.mcfunction
     dist/minotaurus/data/minotaurus/function/kitchen.mcfunction
     dist/minotaurus/data/minotaurus/function/armory.mcfunction
+    dist/minotaurus/data/minotaurus/function/barracks.mcfunction
     dist/minotaurus/data/minotaurus/function/demaze.mcfunction
 
 Папку dist/minotaurus/ можно скопировать в saves/<мир>/datapacks.
@@ -24,13 +25,13 @@
 /function minotaurus:corridor_type2, /function minotaurus:corridor_type3,
 /function minotaurus:corridor_type4, /function minotaurus:corridor_type5,
 /function minotaurus:library, /function minotaurus:living_room,
-/function minotaurus:warehouse, /function minotaurus:kitchen
-или /function minotaurus:armory.
+/function minotaurus:warehouse, /function minotaurus:kitchen,
+/function minotaurus:armory или /function minotaurus:barracks.
 
 Функция minotaurus:maze строит связный лабиринт: входной коридор типа 1,
-затем --rooms комнат (по умолчанию минимально необходимых — 6,
+затем --rooms комнат (по умолчанию минимально необходимых — 7,
 по одной каждого типа: спальня, библиотека, склад, кухня, гостиная,
-оружейная) и соединяющие их
+оружейная, казарма) и соединяющие их
 коридоры, затем выходной коридор типа 1.
 --rooms считает только комнаты, не коридоры: коридоры (по одному каждого
 типа и дополнительные при необходимости) и входной/выходной коридоры типа 1
@@ -107,6 +108,10 @@ LIBRARY_FUNCTION_NAME = "library"  # /function minotaurus:library
 LIVING_ROOM_FUNCTION_NAME = "living_room"  # /function minotaurus:living_room
 WAREHOUSE_FUNCTION_NAME = "warehouse"  # /function minotaurus:warehouse
 KITCHEN_FUNCTION_NAME = "kitchen"  # /function minotaurus:kitchen
+BARRACKS_FUNCTION_NAME = "barracks"
+BARRACKS_WIDTH = 8
+BARRACKS_WINDOW_CLEARANCE = 7
+BARRACKS_LENGTHS = tuple(2 * beds + 1 for beds in range(4, 11))
 ARMORY_FUNCTION_NAME = "armory"  # /function minotaurus:armory
 DEMAZE_FUNCTION_NAME = "demaze"    # /function minotaurus:demaze
 MAZE_ENTITY_TAG = "minotaurus_maze"  # тег сущностей, созданных maze
@@ -392,14 +397,16 @@ MAZE_ROOM_TYPES = (
     "kitchen",
     "living_room",
     "armory",
+    "barracks",
 )
-MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, склад, кухня, гостиная, оружейная"
+MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, склад, кухня, гостиная, оружейная, казарма"
 MAZE_DEAD_END_TYPES = (
     "bedroom",
     "library",
     "warehouse",
     "kitchen",
     "armory",
+    "barracks",
 )
 MAZE_DOUBLE_DOOR_ROOM_TYPES = ("living_room",)
 MAZE_CORRIDOR_ROOM_TYPES = (
@@ -758,6 +765,9 @@ def _stats_entry(stats: dict | None, source: str) -> dict:
             "warehouses": 0,
             "warehouse_chests": 0,
             "warehouse_items": {},
+            "barracks": 0,
+            "barracks_chests": 0,
+            "barracks_items": {},
             "armories": 0,
             "armory_chests": 0,
             "armory_chest_items": {},
@@ -3123,6 +3133,126 @@ def generate_kitchen_commands(
     return commands
 
 
+def roll_barracks_layout(
+    rng: random.Random, length: int, window_side: int | None = None
+) -> dict:
+    if window_side is None:
+        window_side = rng.choice((-1, 1))
+    beds = []
+    # По одному свободному блоку у обеих коротких стен.
+    for f in range(3, length + 1, 2):
+        for side in (-1, 1):
+            weapon, food, count = roll_chest_loot(rng)
+            items = [
+                (weapon, 1),
+                (rng.choice(roll_armor_set(rng)), 1),
+                (food, count),
+                ("stone", rng.randint(1, 16)),
+                ("paper", rng.randint(1, 8)),
+                ("feather", rng.randint(1, 8)),
+            ]
+            beds.append({"f": f, "side": side, "items": items})
+    return {
+        "length": length, "bed": rng.choice(BED_TYPES),
+        "beds": beds, "window_side": window_side,
+    }
+
+
+def barracks_structure_commands(
+    face: str, origin: tuple[int, int], layout: dict,
+    entity_tag: str | None = None,
+) -> list[str]:
+    length = layout["length"]
+    far = length + 2
+    # Вдоль оси right: кровать, сундук, проход (-1, 0), сундук, кровать.
+    left, right = -BARRACKS_WIDTH // 2, BARRACKS_WIDTH // 2 - 1
+    p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
+    commands = [
+        f"# Казарма {BARRACKS_WIDTH}x{length}x5, направление {face}",
+        f"fill {p(1, -2, left-1)} {p(far, 5, right+1)} minecraft:stone_bricks",
+        f"fill {p(2, -1, left)} {p(far-1, -1, right)} minecraft:oak_planks",
+        f"fill {p(2, 0, left)} {p(far-1, 4, right)} minecraft:air",
+        f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={face}]",
+        f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={face}]",
+    ]
+    # Перевёрнутые ступени обращены высокой стороной к стене.
+    for f1, r1, f2, r2, direction in (
+        (2, left, far-1, left, LEFT_DIRECTIONS[face]),
+        (2, right, far-1, right, RIGHT_DIRECTIONS[face]),
+        (2, left+1, 2, right-1, OPPOSITE_DIRECTIONS[face]),
+        (far-1, left+1, far-1, right-1, face),
+    ):
+        commands.append(
+            f"fill {p(f1, 4, r1)} {p(f2, 4, r2)} "
+            f"minecraft:stone_brick_stairs[half=top,facing={direction}]"
+        )
+
+    for bed in layout["beds"]:
+        f, side = bed["f"], bed["side"]
+        if side == -1:
+            head, facing = left, LEFT_DIRECTIONS[face]
+        else:
+            head, facing = right, RIGHT_DIRECTIONS[face]
+        if side == layout["window_side"]:
+            wall = head + side
+            commands.append(
+                f"fill {p(f, 1, wall)} {p(f, 2, wall)} minecraft:iron_bars"
+            )
+        foot = head - side
+        chest = foot - side
+        block = layout["bed"]
+        commands += [
+            f"setblock {p(f, 0, foot)} minecraft:{block}[part=foot,facing={facing}]",
+            f"setblock {p(f, 0, head)} minecraft:{block}[part=head,facing={facing}]",
+            f"setblock {p(f, 0, chest)} minecraft:chest"
+            f"[facing={OPPOSITE_DIRECTIONS[facing]}]"
+            f"{warehouse_chest_items_snbt(bed['items'])}",
+        ]
+        # Сундуки в каждом ряду стоят на f = 3, 5, 7, ... от входа.
+        chest_number = (f - 1) // 2
+        if chest_number % 3 == 0:
+            commands += [
+                f"setblock {p(f, 4, chest)} minecraft:iron_chain[axis=y,waterlogged=false]",
+                f"setblock {p(f, 3, chest)} minecraft:lantern[hanging=true,waterlogged=false]",
+            ]
+
+    # Картина 2×2 занимает ширину прохода (r = -1, 0) и высоты 1, 2.
+    facing = OPPOSITE_DIRECTIONS[face]
+    center = rel_block_center(
+        face, far - 1, 1, -1, FRAME_CENTER_OFFSETS[facing], origin
+    )
+    tags = f',Tags:["{entity_tag}"]' if entity_tag else ""
+    commands.append(
+        f"execute align xyz positioned {center} run "
+        "summon minecraft:painting ~ ~ ~ "
+        "{block_pos:[I;0,0,0],"
+        f"facing:{PAINTING_FACING_BYTE_IDS[facing]}b,"
+        f'variant:"minecraft:match"{tags}}}'
+    )
+    return commands
+
+
+def _record_barracks_stats(stats: dict | None, source: str, layout: dict) -> None:
+    if stats is None:
+        return
+    entry = _stats_entry(stats, source)
+    entry["barracks"] += 1
+    entry["barracks_chests"] += len(layout["beds"])
+    items = entry["barracks_items"]
+    for bed in layout["beds"]:
+        for item, count in bed["items"]:
+            items[item] = items.get(item, 0) + count
+
+
+def generate_barracks_commands(
+    seed: int | None = None, face: str = "east", stats: dict | None = None
+) -> list[str]:
+    rng = random.Random(seed)
+    layout = roll_barracks_layout(rng, rng.choice(BARRACKS_LENGTHS))
+    _record_barracks_stats(stats, BARRACKS_FUNCTION_NAME, layout)
+    return barracks_structure_commands(face, (0, 0), layout)
+
+
 def armory_r_extents(width: int = ARMORY_WIDTH) -> tuple[int, int]:
     """Границы интерьера оружейной по оси right (дверь — в клетке right=0)."""
     rmin = -(width // 2)
@@ -3343,7 +3473,7 @@ def generate_armory_commands(
     layout = roll_armory_layout(rng)
     _record_armory_stats(stats, ARMORY_FUNCTION_NAME, layout)
     commands = [
-        f"# Оружейная {NAMESPACE}:{ARMORY_FUNCTION_NAME}, "
+        f"# Оружейная {NAMESPACE}:{ARMORY_FUNCTION_NAME} "
         f"версия генератора {VERSION}",
         f"# Face: {face}",
         f"# Размер интерьера: {ARMORY_WIDTH}x{ARMORY_LENGTH}x{ARMORY_HEIGHT}",
@@ -3867,6 +3997,7 @@ def _room_geometry(
     door_side: str | None = None,
     living_layout: dict | None = None,
     turn_side: str | None = None,
+    window_side: int = -1,
 ) -> dict:
     """Геометрия комнаты в мировых координатах (сетка x,z, y не учитывается).
 
@@ -3899,7 +4030,7 @@ def _room_geometry(
         outer_far = length + 2
         rmin, rmax = library_r_extents(width)
         rw_min, rw_max = rmin - 1, rmax + 1
-    elif room_type == "warehouse":
+    elif room_type in ("warehouse", "barracks"):
         outer_far = length + 2
         rmin, rmax = warehouse_r_extents(width)
         rw_min, rw_max = rmin - 1, rmax + 1
@@ -4091,11 +4222,17 @@ def _room_geometry(
             for f in range(2, outer_far)
             for r in range(rmin, rmax + 1)
         }
-    # Клетки стен, которые нельзя перекрывать стенами других комнат:
-    # окно спальни на дальней стене, центры стен библиотеки (возможные окна).
+    # Защищаем окна и свободное пространство за ними от других построек.
     protected: set[tuple[int, int]] = set()
     if room_type == "bedroom":
         protected.add(cell(5, 0))
+    elif room_type == "barracks":
+        wall = rw_min if window_side == -1 else rw_max
+        protected.update(
+            cell(f, wall + window_side * distance)
+            for f in range(3, length + 1, 2)
+            for distance in range(BARRACKS_WINDOW_CLEARANCE + 1)
+        )
     elif room_type == "library":
         center_f, _ = library_center(length, width)
         protected.update(
@@ -4164,16 +4301,12 @@ def _can_place_room(
             return False
         if new_room["footprint"] & room["interior"]:
             return False
-        overlap = new_room["footprint"] & room["footprint"]
+        # Защищённые клетки могут лежать и за пределами стен комнаты.
+        blocked = room["protected"] & new_room["footprint"]
         if room is parent:
-            # Допустимо совпадение стен, но не защищённых клеток (окно).
-            if overlap & room["protected"] - shared_door["wall"]:
-                return False
-        else:
-            # Стены соседних комнат могут совпадать (общие углы/стены),
-            # но не перекрывать окна и другие защищённые клетки.
-            if overlap & room["protected"]:
-                return False
+            blocked -= shared_door["wall"]
+        if blocked:
+            return False
     # Новые стены не должны закрывать чужие дверные проёмы (кроме общего).
     for door_cell in existing_door_cells:
         if door_cell not in shared_cells and door_cell in new_room["footprint"]:
@@ -4186,7 +4319,7 @@ def _can_place_room(
                 and door_cell in existing_footprint
             ):
                 return False
-    # Окно новой спальни не должно оказаться в стене другой комнаты.
+    # Проверяем также окна новой комнаты и пространство за ними.
     if new_room["protected"] & existing_footprint:
         return False
     return True
@@ -4202,6 +4335,7 @@ def _attach_candidate(
     door_side: str | None = None,
     living_layout: dict | None = None,
     turn_side: str | None = None,
+    window_side: int = -1,
 ) -> dict | None:
     """Пытается построить комнату снаружи от двери parent[door_index]."""
     door = parent["doors"][door_index]
@@ -4231,6 +4365,7 @@ def _attach_candidate(
         door_side,
         living_layout=living_layout,
         turn_side=turn_side,
+        window_side=window_side,
     )
     if set(_door_cells(new_room["doors"][0])) != set(parent_cells):
         return None
@@ -4367,6 +4502,10 @@ def _try_plan_maze(
             # Типы 2 и 4 не могут стоять рядом (см. _arrange_corridor_chain):
             # между ними нужны коридоры типа 1/3/5.
             type2_count + type4_count - 3,
+            # Тип 5 не может соседствовать с типом 2. При единственном
+            # коридоре типа 4 он не разделяет пару 4–4, поэтому для
+            # разделения всех коридоров 2 и 4 остаются только 1 и 3.
+            type2_count - 1,
         )
         total = 2 + type2_count + type3_count + type4_count
         if best_total is None or total < best_total:
@@ -4568,11 +4707,12 @@ def _try_plan_maze(
             elif room["type"] in ("corridor_type2", "corridor_type3"):
                 side_open.append((i, d))
     # Сначала ставим самые стеснённые комнаты: гостиные (только за
-    # двойными дверями, размер 10–12), затем склады (7–10), затем
+    # двойными дверями, размер 10–12), затем казармы (8×9–21), склады (7–10), затем
     # библиотеки (5–10), затем спальни (3x3) и кухни (5x5).
     rng.shuffle(room_types)
     room_priority = {
-        "living_room": 0,
+        "living_room": -1,
+        "barracks": 0,
         "warehouse": 1,
         "library": 2,
         "bedroom": 3,
@@ -4605,6 +4745,18 @@ def _try_plan_maze(
                 )
                 if cand is not None:
                     yield cand, layout
+        elif room_type == "barracks":
+            lengths = list(BARRACKS_LENGTHS)
+            rng.shuffle(lengths)
+            first_side = rng.choice((-1, 1))
+            for length in lengths:
+                for side in (first_side, -first_side):
+                    cand = _attach_candidate(
+                        parent, door_index, room_type, length, placements,
+                        BARRACKS_WIDTH, window_side=side,
+                    )
+                    if cand is not None:
+                        yield cand, (length, side)
         elif room_type == "warehouse":
             if compact:
                 # Для ветви через corridor_type3 достаточно компактных
@@ -4704,6 +4856,9 @@ def _try_plan_maze(
             placements[idx]["kitchen"] = roll_kitchen_layout(rng)
         elif room_type == "armory":
             placements[idx]["armory"] = roll_armory_layout(rng)
+        elif room_type == "barracks":
+            length, side = meta
+            placements[idx]["barracks"] = roll_barracks_layout(rng, length, side)
         elif room_type in MAZE_DOUBLE_DOOR_ROOM_TYPES:
             placements[idx]["living_room"] = meta
         return idx
@@ -4986,6 +5141,10 @@ def _room_build_commands(
         return kitchen_structure_commands(
             face, origin, placement["kitchen"], MAZE_ENTITY_TAG
         )
+    if room_type == "barracks":
+        return barracks_structure_commands(
+            face, origin, placement["barracks"], MAZE_ENTITY_TAG
+        )
     if room_type == "armory":
         return armory_structure_commands(
             face, origin, placement["armory"], MAZE_ENTITY_TAG
@@ -5170,6 +5329,7 @@ def _transform_placements(
                 "library": placement.get("library"),
                 "warehouse": placement.get("warehouse"),
                 "kitchen": placement.get("kitchen"),
+                "barracks": placement.get("barracks"),
                 "armory": placement.get("armory"),
                 "living_room": placement.get("living_room"),
             }
@@ -5294,6 +5454,8 @@ def _maze_commands(
             _record_warehouse_stats(stats, "maze", placement["warehouse"])
         elif placement["type"] == "armory":
             _record_armory_stats(stats, "maze", placement["armory"])
+        elif placement["type"] == "barracks":
+            _record_barracks_stats(stats, "maze", placement["barracks"])
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}, версия генератора {VERSION}",
         f"# Комнат (не считая коридоров): {planned_rooms} "
@@ -5347,11 +5509,11 @@ def _demaze_commands(
     ]
     variant_commands: dict[str, list[str]] = {}
     for direction in DIR_ORDER:
-        body = ["# Очищаем объём каждой комнаты лабиринта (y=-2..4, гостиные y=5)"]
+        body = ["# Очищаем объём каждой комнаты лабиринта (y=-2..4, гостиные, кухни и казармы y=5)"]
         for placement in variants[direction]:
             xs = [cell[0] for cell in placement["footprint"]]
             zs = [cell[1] for cell in placement["footprint"]]
-            if placement["type"] in ("living_room", "kitchen"):
+            if placement["type"] in ("living_room", "kitchen", "barracks"):
                 top_y = 5
             elif placement["type"] == "armory":
                 top_y = ARMORY_HEIGHT
@@ -5502,6 +5664,7 @@ def write_datapack(
             ),
             WAREHOUSE_FUNCTION_NAME: generate_warehouse_commands(build_seed, face, counts),
             KITCHEN_FUNCTION_NAME: generate_kitchen_commands(build_seed, face),
+            BARRACKS_FUNCTION_NAME: generate_barracks_commands(build_seed, face, counts),
             ARMORY_FUNCTION_NAME: generate_armory_commands(build_seed, face, counts),
         }
         for name, commands in rooms.items():
@@ -5541,6 +5704,9 @@ def _format_chest_stats(stats: dict) -> list[str]:
     total_warehouses = 0
     total_warehouse_chests = 0
     total_warehouse_items: dict[str, int] = {}
+    total_barracks = 0
+    total_barracks_chests = 0
+    total_barracks_items: dict[str, int] = {}
     total_armories = 0
     total_armory_chests = 0
     total_armory_chest_items: dict[str, int] = {}
@@ -5554,6 +5720,7 @@ def _format_chest_stats(stats: dict) -> list[str]:
         LIBRARY_FUNCTION_NAME,
         WAREHOUSE_FUNCTION_NAME,
         ARMORY_FUNCTION_NAME,
+        BARRACKS_FUNCTION_NAME,
     ):
         entry = stats.get(source)
         if not entry:
@@ -5574,6 +5741,10 @@ def _format_chest_stats(stats: dict) -> list[str]:
             total_warehouse_items[item] = (
                 total_warehouse_items.get(item, 0) + count
             )
+        total_barracks += entry["barracks"]
+        total_barracks_chests += entry["barracks_chests"]
+        for item, count in entry["barracks_items"].items():
+            total_barracks_items[item] = total_barracks_items.get(item, 0) + count
         total_armories += entry["armories"]
         total_armory_chests += entry["armory_chests"]
         for item, count in entry["armory_chest_items"].items():
@@ -5608,6 +5779,11 @@ def _format_chest_stats(stats: dict) -> list[str]:
                 f"      сундуки (шт. {entry['warehouse_chests']}):"
             )
             lines += _format_items(entry["warehouse_items"], "        ")
+        if entry["barracks"]:
+            lines.append(
+                f"    казармы (шт. {entry['barracks']}, сундуков {entry['barracks_chests']}):"
+            )
+            lines += _format_items(entry["barracks_items"], "      ")
         if entry["armories"]:
             lines.append(f"    оружейные (шт. {entry['armories']}):")
             lines.append(
@@ -5636,6 +5812,11 @@ def _format_chest_stats(stats: dict) -> list[str]:
         f"сундуков шт. {total_warehouse_chests}):"
     )
     lines += _format_items(total_warehouse_items, "    ")
+    lines.append(
+        f"  Всего в казармах (шт. {total_barracks}, "
+        f"сундуков шт. {total_barracks_chests}):"
+    )
+    lines += _format_items(total_barracks_items, "    ")
     lines.append(
         f"  Всего в оружейных (шт. {total_armories}, "
         f"сундуков шт. {total_armory_chests}, "
@@ -5807,8 +5988,9 @@ def main() -> None:
         f"/function {NAMESPACE}:{LIBRARY_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{LIVING_ROOM_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{WAREHOUSE_FUNCTION_NAME}, "
-        f"/function {NAMESPACE}:{KITCHEN_FUNCTION_NAME} "
-        f"или /function {NAMESPACE}:{ARMORY_FUNCTION_NAME}"
+        f"/function {NAMESPACE}:{KITCHEN_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{ARMORY_FUNCTION_NAME} "
+        f"или /function {NAMESPACE}:{BARRACKS_FUNCTION_NAME}"
     )
 
 
