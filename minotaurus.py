@@ -51,11 +51,10 @@
 Функция minotaurus:corridor_type3 строит коридор типа 3 (как тип 1, с
 открытым боковым проходом без двери посередине одной из длинных стен).
 Функция minotaurus:corridor_type4 строит коридор типа 4 (ширина 5, длина
-6/8/10, двойная дверь на длинной стене, фонари в углах и картины на стене
+6/8/10, двойная дверь на длинной стене, картины на стене
 напротив двери).
 Функция minotaurus:corridor_type5 строит Г-образный коридор типа 5 (ширина
-3..5, длина каждой части 6..9 до угла, вход и выход — проёмы 1 блок,
-в углу длинных стен — фонарь, свечи на берёзовой доске или факел).
+3..5, длина каждой части 6..9 до угла, вход и выход — проёмы 1 блок).
 Функция minotaurus:library строит библиотеку размером 5..10 x 5..10 x 4.
 Функция minotaurus:living_room строит гостиную от 10x10x5 с двойной дверью,
 столом, фонарями на цепях, флагами у окон и большими картинами на стенах
@@ -69,9 +68,9 @@
 плита и возможно рамка с едой), бочки на высоте окна+1 между печками
 (иногда со свечами) и фонарь по центру потолка.
 Функция minotaurus:armory строит оружейную 5x5x3: железная дверь без
-кнопки снаружи (кнопка внутри), у стен сундуки в основном со стрелами
-(минимум полсундука), снежками и деревянными кнопками, стойки с полным
-комплектом случайной брони, полки на стенах с мечами и копьями и блок
+кнопки снаружи (кнопка внутри), у стен сундуки со стрелами,
+снежками и одной дубовой кнопкой, стойки с полным
+комплектом случайной брони, полки на стенах с мечами, копьями, луками и арбалетами и блок
 берёзовых досок с фонарём в случайном углу.
 
 Использование:
@@ -151,7 +150,7 @@ WAREHOUSE_CHEST_MAX = 15
 WAREHOUSE_SHELF_MIN = 3
 WAREHOUSE_SHELF_MAX = 10
 WAREHOUSE_TOOLS = (
-    "iron_pickaxe", "iron_axe", "iron_shovel", "iron_hoe",
+    "iron_axe", "iron_shovel", "iron_hoe",
     "shears", "fishing_rod", "flint_and_steel", "brush",
 )
 WAREHOUSE_VASE_MIN = 5
@@ -218,17 +217,11 @@ ARMORY_CHEST_MIN = 3
 ARMORY_CHEST_MAX = 5
 ARMORY_STAND_MIN = 2
 ARMORY_STAND_MAX = 3
-# В сундуках оружейной: больше всего стрел (занято минимум полсундука —
-# 14 из 27 слотов), снежки и немного деревянных кнопок.
-ARMORY_ARROW_STACK_MIN = 14
-ARMORY_ARROW_STACK_MAX = 64
+ARROWS_PER_FLOOR = 64
 ARMORY_SNOWBALL_STACK_MIN = 1
 ARMORY_SNOWBALL_STACK_MAX = 3
 ARMORY_SNOWBALL_COUNT_MAX = 16
-ARMORY_BUTTON_STACK_MIN = 1
-ARMORY_BUTTON_STACK_MAX = 2
-ARMORY_BUTTON_COUNT_MAX = 8
-# На полках оружейной — мечи и копья (случайные материалы).
+# На полках оружейной — мечи, копья, луки и арбалеты.
 ARMORY_SWORDS = (
     "wooden_sword",
     "stone_sword",
@@ -468,12 +461,6 @@ CORRIDOR4_PAINTING_GAP = 2  # блоков между картинами
 CORRIDOR5_WIDTHS = (3, 4, 5)  # внутренняя ширина Г-образного коридора типа 5
 CORRIDOR5_LENGTHS = (6, 7, 8, 9)  # длина каждой части до угла
 CORRIDOR5_TURN_SIDES = ("left", "right")  # сторона поворота
-CORRIDOR5_DECOR_VARIANTS = (
-    "lantern",          # висячий фонарь в углу длинных стен
-    "birch_candles",    # берёзовая доска со свечками
-    "wall_torch_high",  # настенный факел на высоте 3
-    "birch_torch",      # факел на берёзовой доске
-)
 # Вазы под стенами в коридорах шире 3 блоков без двойных дверей
 # (Г-образный коридор типа 5): 0–10 штук.
 CORRIDOR_VASE_MIN = 0
@@ -668,7 +655,6 @@ WAREHOUSE_CHEST_ITEMS = (
     ("paper", 24),
     ("book", 8),
     ("torch", 32),
-    ("arrow", 32),
     ("gunpowder", 12),
     ("flint", 12),
     ("clay_ball", 16),
@@ -724,41 +710,48 @@ def roll_kitchen_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
     return [(item, rng.randint(1, max_count)) for item, max_count in chosen]
 
 
+def distribute_floor_supplies(rooms: list[dict]) -> None:
+    """На каждом этаже есть оружейная, склад или торцевая библиотека."""
+    for kind in ("armory", "warehouse", "library"):
+        chests = []
+        for room in rooms:
+            if room["type"] != kind:
+                continue
+            if kind == "library":
+                chests.append(room[kind]["chest"])
+            else:
+                chests.extend(room[kind]["chests"])
+        if chests:
+            count, remainder = divmod(ARROWS_PER_FLOOR, len(chests))
+            for index, chest in enumerate(chests[:ARROWS_PER_FLOOR]):
+                chest["items"].append(("arrow", count + (index < remainder)))
+            chests[0]["items"].append(("oak_button", 1))
+            return
+    raise ValueError("На этаже нет сундуков для стрел и кнопки")
+
+
 def roll_armory_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
-    """Содержимое сундука оружейной: в основном стрелы (минимум полсундука),
-    снежки и немного деревянных кнопок."""
+    """Стрелы и кнопка распределяются отдельно между сундуками этажа."""
     snow_stacks = rng.randint(
         ARMORY_SNOWBALL_STACK_MIN, ARMORY_SNOWBALL_STACK_MAX
     )
-    button_stacks = rng.randint(
-        ARMORY_BUTTON_STACK_MIN, ARMORY_BUTTON_STACK_MAX
-    )
-    arrow_stacks = rng.randint(
-        ARMORY_ARROW_STACK_MIN, 27 - snow_stacks - button_stacks
-    )
-    items = [
-        ("arrow", rng.randint(1, ARMORY_ARROW_STACK_MAX))
-        for _ in range(arrow_stacks)
-    ]
-    items += [
+    return [
         ("snowball", rng.randint(1, ARMORY_SNOWBALL_COUNT_MAX))
         for _ in range(snow_stacks)
     ]
-    items += [
-        ("oak_button", rng.randint(1, ARMORY_BUTTON_COUNT_MAX))
-        for _ in range(button_stacks)
-    ]
-    return items
 
 
-def roll_armory_shelf_items(rng: random.Random) -> list[tuple[str, int]]:
-    """Предметы на полке оружейной: мечи и копья (2–3 стека)."""
-    count = rng.randint(2, 3)
+def roll_armory_shelf_items(
+    rng: random.Random, ranged_weapon: str | None = None,
+) -> list[tuple[str, int]]:
+    """На полке всегда есть меч и копьё, третий слот необязателен."""
     items = [
         (rng.choice(ARMORY_SWORDS), 1),
         (rng.choice(ARMORY_SPEARS), 1),
     ]
-    for _ in range(count - 2):
+    if ranged_weapon:
+        items.append((ranged_weapon, 1))
+    elif rng.choice((True, False)):
         items.append((rng.choice(ARMORY_SWORDS + ARMORY_SPEARS), 1))
     rng.shuffle(items)
     return items
@@ -888,9 +881,12 @@ def _record_library_stats(
         return
     entry = _stats_entry(stats, source)
     entry["libraries"] += 1
+    for item, count in layout["chest"]["items"]:
+        items = entry["library_items"]
+        items[item] = items.get(item, 0) + count
     for shelf in layout["chiseled"]:
         entry["chiseled_shelves"] += 1
-        books = len(shelf["slots"])
+        books = len(shelf["books"])
         entry["library_items"]["enchanted_book"] = (
             entry["library_items"].get("enchanted_book", 0) + books
         )
@@ -1378,11 +1374,38 @@ def corridor_door_forward(length: int) -> int:
     return 2 + (length - 1) // 2
 
 
+def corridor_torch_commands(
+    rng: random.Random | None, entrance: str, exit_: str,
+) -> list[str]:
+    """Один бросок на коридор. Без факелов 85%, один 13%, оба 2%."""
+    def torches(roll: int) -> list[str]:
+        if roll <= 2:
+            return [entrance, exit_]
+        if roll <= 15:
+            return [entrance if roll % 2 else exit_]
+        return []
+
+    if rng is not None:
+        return torches(rng.randint(1, 100))
+
+    storage = f"{NAMESPACE}:corridor_light"
+    return [
+        f"execute store result storage {storage} roll int 1 "
+        f"run random value 1..100 {storage}",
+        *(
+            f"execute if data storage {storage} {{roll:{roll}}} run {cmd}"
+            for roll in range(1, 101)
+            for cmd in torches(roll)
+        ),
+    ]
+
+
 def corridor_shell_commands(
     face: str,
     length: int,
     origin: tuple[int, int] = (0, 0),
     half_width: int = 1,
+    rng: random.Random | None = None,
 ) -> list[str]:
     """Строит оболочку коридора: подпол, пол, стены, потолок, проёмы и факелы.
 
@@ -1390,14 +1413,12 @@ def corridor_shell_commands(
     5 блоков при half_width=2), длина внутри length блоков, высота 4.
     Внутри коридора forward=2..length+1, right=-half_width..half_width,
     высота y=0..3. Вход и выход — проёмы по центру узких стен (1 блок
-    шириной, 2 высотой) с факелами внутри над ними.
+    шириной, 2 высотой).
     """
     end = length + 1
     outer_far = length + 2
     r_in = half_width
     r_out = half_width + 1
-    enter_torch_facing = rotate_facing(face, "east")
-    exit_torch_facing = rotate_facing(face, "west")
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
     return [
         f"fill {p(1, -2, -r_out)} {p(outer_far, -2, r_out)} minecraft:stone_bricks",
@@ -1410,10 +1431,15 @@ def corridor_shell_commands(
         f"setblock {p(1, 1, 0)} minecraft:air",
         f"setblock {p(outer_far, 0, 0)} minecraft:air",
         f"setblock {p(outer_far, 1, 0)} minecraft:air",
-        "# Факелы внутри над проёмами (на стенах над проёмами)",
-        f"setblock {p(2, 2, 0)} minecraft:wall_torch[facing={enter_torch_facing}]",
-        f"setblock {p(end, 2, 0)} minecraft:wall_torch[facing={exit_torch_facing}]",
-    ]
+    ] + straight_corridor_torches(rng, face, origin, end)
+
+
+def straight_corridor_torches(rng, face, origin, end):
+    return corridor_torch_commands(
+        rng,
+        f"setblock {rel(face, 2, 2, 0, origin)} minecraft:wall_torch[facing={face}]",
+        f"setblock {rel(face, end, 2, 0, origin)} minecraft:wall_torch[facing={OPPOSITE_DIRECTIONS[face]}]",
+    )
 
 
 def corridor_structure_commands(
@@ -1421,6 +1447,7 @@ def corridor_structure_commands(
     length: int,
     origin: tuple[int, int] = (0, 0),
     door_side: str | None = None,
+    rng: random.Random | None = None,
 ) -> list[str]:
     """Строит коридор типа 1 (или типа 3 при заданной door_side).
 
@@ -1435,7 +1462,7 @@ def corridor_structure_commands(
     шириной, 2 высотой) — коридор типа 3.
     """
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
-    commands = corridor_shell_commands(face, length, origin, half_width=1)
+    commands = corridor_shell_commands(face, length, origin, half_width=1, rng=rng)
     if door_side is not None:
         door_r = 2 if door_side == "right" else -2
         door_f = corridor_door_forward(length)
@@ -1478,31 +1505,21 @@ def corridor_type4_structure_commands(
     length: int,
     origin: tuple[int, int] = (0, 0),
     door_side: str = "right",
+    rng: random.Random | None = None,
 ) -> list[str]:
-    """Строит коридор типа 4: ширина 5, высота 4, двойная дверь, фонари.
+    """Строит коридор типа 4: ширина 5, высота 4, двойная дверь.
 
     Двери — по центру одной из длинных стен (2 блока шириной, 2 высотой).
-    В четырёх верхних углах интерьера (y=3) свисают фонари.
     """
     half_width = CORRIDOR4_WIDTH // 2
     door_r = half_width + 1 if door_side == "right" else -(half_width + 1)
-    end = length + 1
     door_f1, door_f2 = corridor_type4_door_forwards(length)
     door_facing = corridor_type4_door_facing(face, door_side)
     hinge1, hinge2 = corridor_type4_door_hinges(face, door_side)
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
     commands = corridor_shell_commands(
-        face, length, origin, half_width=half_width
+        face, length, origin, half_width=half_width, rng=rng
     )
-    commands += [
-        "# Фонари свисают в четырёх верхних углах",
-    ]
-    for f in (2, end):
-        for r in (-half_width, half_width):
-            commands.append(
-                f"setblock {p(f, 3, r)} "
-                "minecraft:lantern[hanging=true,waterlogged=false]"
-            )
     commands += [
         f"# Двойная дверь посередине "
         f"{'правой' if door_side == 'right' else 'левой'} длинной стены",
@@ -1646,7 +1663,7 @@ def corridor5_vase_candidates(
 
     Вазы ставятся только в коридорах шире 3 блоков и без двойных дверей
     (Г-образный коридор типа 5); клетки у входного и выходного проёмов и
-    у украшения угла длинных стен исключаются.
+    в дальнем углу исключаются.
     """
     if width <= CORRIDOR_VASE_MIN_WIDTH_EXCLUSIVE:
         return []
@@ -1697,7 +1714,7 @@ def generate_corridor_commands(
         commands.append(f"# Seed: {seed}")
         length = rng.randint(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH)
         commands.append(f"# Длина внутри: {length}")
-        commands += corridor_structure_commands(face, length)
+        commands += corridor_structure_commands(face, length, rng=rng)
         commands += corridor_cobweb_commands(face, length, rng)
         return commands
     storage = f"{NAMESPACE}:{CORRIDOR_FUNCTION_NAME}"
@@ -1726,7 +1743,8 @@ CORRIDOR2_SIZES = range(3, 8)
 
 
 def corridor_type2_structure_commands(
-    face: str = "east", origin: tuple[int, int] = (0, 0), size: int = 3
+    face: str = "east", origin: tuple[int, int] = (0, 0), size: int = 3,
+    rng: random.Random | None = None,
 ) -> list[str]:
     """Квадратный перекрёсток с четырьмя проёмами 1×2."""
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
@@ -1742,7 +1760,7 @@ def corridor_type2_structure_commands(
     for f, r in ((1, 0), (far, 0), (mid, lo-1), (mid, hi+1)):
         for y in (0, 1):
             commands.append(f"setblock {p(f, y, r)} minecraft:air")
-    return commands
+    return commands + straight_corridor_torches(rng, face, origin, far - 1)
 
 
 def corridor_type2_cobweb_commands(
@@ -1751,7 +1769,7 @@ def corridor_type2_cobweb_commands(
     origin: tuple[int, int] = (0, 0),
     size: int = 3,
 ) -> list[str]:
-    """Паутина на потолке вне клетки фонаря."""
+    """Паутина на потолке вне центра."""
     storage = f"{NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}"
     lo, hi = library_r_extents(size)
     cells = [
@@ -1798,35 +1816,6 @@ def corridor_type2_cobweb_commands(
     return commands
 
 
-def corridor_type2_lantern_commands(
-    rng: random.Random | None = None,
-    face: str = "east",
-    origin: tuple[int, int] = (0, 0),
-    size: int = 3,
-) -> list[str]:
-    """Вешает фонарь по середине потолка с вероятностью 0.5."""
-    storage = f"{NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}"
-    pos = rel(face, corridor_door_forward(size), 3, 0, origin)
-    lantern = (
-        f"setblock {pos} "
-        "minecraft:lantern[hanging=true,waterlogged=false]"
-    )
-    commands = ["# Фонарь по середине потолка (вероятность 0.5)"]
-    if rng is not None:
-        if rng.random() < 0.5:
-            commands.append(lantern)
-        else:
-            commands.append("# (seed: фонарь не ставится)")
-        return commands
-    commands += [
-        f"execute store result storage {storage} lantern int 1 "
-        f"run random value 1..2 {NAMESPACE}:corridor_type2_lantern",
-        "# Вероятность 0.5: фонарь ставится при lantern = 1",
-        f"execute if data storage {storage} {{lantern:1}} run {lantern}",
-    ]
-    return commands
-
-
 def generate_corridor_type3_commands(
     seed: int | None = None, face: str = "east"
 ) -> list[str]:
@@ -1851,7 +1840,7 @@ def generate_corridor_type3_commands(
             f"# Длина внутри: {length}, боковой проход: {door_side}"
         )
         commands += corridor_structure_commands(
-            face, length, door_side=door_side
+            face, length, door_side=door_side, rng=rng
         )
         commands += corridor_cobweb_commands(
             face,
@@ -1903,7 +1892,7 @@ def generate_corridor_type4_commands(
     """Возвращает строки функции minotaurus:corridor_type4.
 
     Ширина внутри 5 блоков, длина 6, 8 или 10 блоков. На одной из длинных
-    стен — двойная дверь, в углах свисают фонари, на стене напротив двери —
+    стен — двойная дверь, на стене напротив двери —
     картины на высоте 2 (высотой 1 или 2 блока, не ближе 1 блока к углу и
     с 2 блоками между картинами). Вазы не ставятся: в коридоре двойная
     дверь. С seed длина, сторона двери и картины выбираются
@@ -1924,7 +1913,7 @@ def generate_corridor_type4_commands(
             f"# Длина внутри: {length}, двойная дверь: {door_side}"
         )
         commands += corridor_type4_structure_commands(
-            face, length, door_side=door_side
+            face, length, door_side=door_side, rng=rng
         )
         commands += corridor_type4_painting_commands(
             face,
@@ -2037,13 +2026,14 @@ def corridor5_structure_commands(
     origin: tuple[int, int] = (0, 0),
     width: int = 3,
     turn_side: str = "right",
+    rng: random.Random | None = None,
 ) -> list[str]:
     """Строит оболочку Г-образного коридора типа 5.
 
     Пол и потолок — из каменного кирпича/дубовых досок, как у остальных
     коридоров: подпол и основание из каменного кирпича, пол из дубовых
     досок, стены и потолок из каменного кирпича, высота интерьера 4.
-    Вход и выход — проёмы 1 блок шириной и 2 высотой с факелами над ними.
+    Вход и выход — проёмы 1 блок шириной и 2 высотой.
     """
     g = corridor5_geometry(width, length, turn_side)
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
@@ -2085,116 +2075,13 @@ def corridor5_structure_commands(
         f"setblock {p(1, 1, 0)} minecraft:air",
         f"setblock {p(exit_f, 0, exit_r)} minecraft:air",
         f"setblock {p(exit_f, 1, exit_r)} minecraft:air",
-        "# Факелы внутри над проёмами входа и выхода",
+    ]
+    return commands + corridor_torch_commands(
+        rng,
         f"setblock {p(2, 2, 0)} minecraft:wall_torch[facing={enter_torch_facing}]",
         f"setblock {p(exit_f, 2, g['b_far_r'])} "
         f"minecraft:wall_torch[facing={exit_torch_facing}]",
-    ]
-    return commands
-
-
-def corridor5_random_decor_setup_commands() -> list[str]:
-    """Команды выбора случайного украшения угла длинных стен (без --seed)."""
-    storage = f"{NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}"
-    return [
-        "# Случайное украшение угла длинных стен: фонарь, свечи на берёзовой доске или факел",
-        f"execute store result storage {storage} decor int 1 "
-        f"run random value 1..{len(CORRIDOR5_DECOR_VARIANTS)} "
-        f"{NAMESPACE}:corridor_type5_decor",
-        f"execute store result storage {storage} candle_color int 1 "
-        f"run random value 1..{len(CANDLE_TYPES)} "
-        f"{NAMESPACE}:corridor_type5_candle_color",
-        f"execute store result storage {storage} candle_count int 1 "
-        f"run random value 1..4 {NAMESPACE}:corridor_type5_candle_count",
-    ]
-
-
-def corridor5_decoration_commands(
-    face: str,
-    length: int,
-    origin: tuple[int, int] = (0, 0),
-    width: int = 3,
-    turn_side: str = "right",
-    rng: random.Random | None = None,
-) -> list[str]:
-    """Украшение угла длинных стен (внешнего угла поворота) коридора типа 5.
-
-    Украшение ставится в клетке у внешнего угла поворота, где сходятся
-    две длинные стены (дальняя стена f=outer_far и боковая длинная стена
-    соответствующей стороны): при повороте направо это клетка
-    (f_far, rmin), при повороте налево — (f_far, rmax). Варианты:
-    висячий фонарь, берёзовая доска со свечками, настенный факел на
-    высоте 3 (крепёж — на дальнюю длинную стену) или факел на берёзовой
-    доске. С rng вариант выбирается при сборке; без rng — командами
-    random value в игре (подготовку storage выполняет
-    corridor5_random_decor_setup_commands).
-    """
-    g = corridor5_geometry(width, length, turn_side)
-    cf, cr = g["long_walls_corner"]
-    p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
-    storage = f"{NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}"
-    lantern = (
-        f"setblock {p(cf, 3, cr)} "
-        "minecraft:lantern[hanging=true,waterlogged=false]"
     )
-    birch = f"setblock {p(cf, 0, cr)} minecraft:birch_planks"
-    high_torch = (
-        f"setblock {p(cf, 3, cr)} "
-        f"minecraft:wall_torch[facing={OPPOSITE_DIRECTIONS[face]}]"
-    )
-    birch_torch = f"setblock {p(cf, 1, cr)} minecraft:torch"
-    if rng is not None:
-        variant = rng.choice(CORRIDOR5_DECOR_VARIANTS)
-        if variant == "lantern":
-            return ["# В углу длинных стен свисает фонарь", lantern]
-        if variant == "birch_candles":
-            candle = rng.choice(CANDLE_TYPES)
-            count = rng.randint(1, 4)
-            return [
-                "# В углу длинных стен берёзовая доска со свечками "
-                f"({candle}, {count} шт.)",
-                birch,
-                f"setblock {p(cf, 1, cr)} "
-                f"minecraft:{candle}[candles={count},lit=true]",
-            ]
-        if variant == "wall_torch_high":
-            return [
-                "# В углу длинных стен настенный факел на высоте 3",
-                high_torch,
-            ]
-        return [
-            "# В углу длинных стен факел на берёзовой доске",
-            birch,
-            birch_torch,
-        ]
-
-    commands = [
-        "# Украшение угла длинных стен (вариант выбран случайно в игре)"
-    ]
-    commands.append(
-        f"execute if data storage {storage} {{decor:1}} run {lantern}"
-    )
-    commands.append(
-        f"execute if data storage {storage} {{decor:2}} run {birch}"
-    )
-    for color_index, candle in enumerate(CANDLE_TYPES, start=1):
-        for count in range(1, 5):
-            commands.append(
-                f"execute if data storage {storage} "
-                f"{{decor:2,candle_color:{color_index},"
-                f"candle_count:{count}}} run setblock {p(cf, 1, cr)} "
-                f"minecraft:{candle}[candles={count},lit=true]"
-            )
-    commands.append(
-        f"execute if data storage {storage} {{decor:3}} run {high_torch}"
-    )
-    commands.append(
-        f"execute if data storage {storage} {{decor:4}} run {birch}"
-    )
-    commands.append(
-        f"execute if data storage {storage} {{decor:4}} run {birch_torch}"
-    )
-    return commands
 
 
 def generate_corridor_type5_commands(
@@ -2205,9 +2092,9 @@ def generate_corridor_type5_commands(
     Г-образный коридор: ширина 3..5, длина каждой части до угла 6..9,
     поворот налево или направо. Вход и выход — проёмы 1 блок. При ширине
     больше 3 блоков под стенами на полу — 0–10 ваз (decorated_pot).
-    С seed размеры, поворот, украшение угла и вазы выбираются
+    С seed размеры, поворот, факелы и вазы выбираются
     детерминированно при сборке датапака; без seed размеры, поворот и
-    украшение угла — случайно в игре, а вазы — при сборке датапака.
+    факелы — случайно в игре, а вазы — при сборке датапака.
     """
     rng = random.Random(seed) if seed is not None else None
     layout_rng = rng if rng is not None else random.Random(build_seed)
@@ -2226,9 +2113,6 @@ def generate_corridor_type5_commands(
             f"поворот: {turn_side}"
         )
         commands += corridor5_structure_commands(
-            face, length, width=width, turn_side=turn_side
-        )
-        commands += corridor5_decoration_commands(
             face, length, width=width, turn_side=turn_side, rng=rng
         )
         commands += corridor_vase_commands(
@@ -2254,7 +2138,6 @@ def generate_corridor_type5_commands(
         f"run random value 1..{len(CORRIDOR5_TURN_SIDES)} "
         f"{NAMESPACE}:corridor_type5_turn_side",
     ]
-    commands += corridor5_random_decor_setup_commands()
     for width in CORRIDOR5_WIDTHS:
         for length in CORRIDOR5_LENGTHS:
             for side_index, turn_side in enumerate(
@@ -2268,8 +2151,6 @@ def generate_corridor_type5_commands(
                     f"# Ширина {width}, длина {length}, поворот: {turn_side}"
                 )
                 body = corridor5_structure_commands(
-                    face, length, width=width, turn_side=turn_side
-                ) + corridor5_decoration_commands(
                     face, length, width=width, turn_side=turn_side
                 ) + corridor_vase_commands(
                     face,
@@ -2335,6 +2216,9 @@ def _library_shelf_facing(
         return face
     if f == outer_far - 1:
         return OPPOSITE_DIRECTIONS[face]
+    if rmin < r < rmax:
+        # Внутренние шкафы обращены к центральному проходу.
+        return LEFT_DIRECTIONS[face] if width >= 8 else OPPOSITE_DIRECTIONS[face]
     if r == rmin:
         return RIGHT_DIRECTIONS[face]
     return LEFT_DIRECTIONS[face]
@@ -2354,6 +2238,13 @@ def _library_direction_to_center(
     return LEFT_DIRECTIONS[face]
 
 
+def enchanted_book_nbt(slot: int, name: str, level: int) -> str:
+    return (
+        f'{{id:"minecraft:enchanted_book",count:1,Slot:{slot}b,'
+        f'components:{{"minecraft:stored_enchantments":{{"minecraft:{name}":{level}}}}}}}'
+    )
+
+
 def library_chest_nbt(chest: dict) -> str:
     """Обычные книги, пустая книга с пером и книги со случайными чарами."""
     items = [
@@ -2361,18 +2252,17 @@ def library_chest_nbt(chest: dict) -> str:
         '{id:"minecraft:writable_book",count:1,Slot:1b}',
     ]
     for slot, (name, level) in enumerate(chest["enchantments"], start=2):
-        items.append(
-            f'{{id:"minecraft:enchanted_book",count:1,Slot:{slot}b,'
-            f'components:{{"minecraft:stored_enchantments":{{"minecraft:{name}":{level}}}}}}}'
-        )
+        items.append(enchanted_book_nbt(slot, name, level))
+    for item, count in chest["items"]:
+        items.append(f'{{id:"minecraft:{item}",count:{count},Slot:{len(items)}b}}')
     return "{Items:[" + ",".join(items) + "]}"
 
 
-def chiseled_bookshelf_nbt(slots: list[int]) -> str:
-    """SNBT резной полки с книгами зачарования в указанных слотах 0–5."""
+def chiseled_bookshelf_nbt(books: dict[int, tuple[str, int]]) -> str:
+    """Каждый занятый слот содержит книгу с одним зачарованием."""
     items = ",".join(
-        f'{{id:"minecraft:enchanted_book",count:1,Slot:{slot}b}}'
-        for slot in slots
+        enchanted_book_nbt(slot, name, level)
+        for slot, (name, level) in books.items()
     )
     return f"{{Items:[{items}]}}"
 
@@ -2414,7 +2304,23 @@ def roll_library_layout(
             if f in (2, outer_far - 1) or r in (rmin, rmax):
                 if (f, r) not in skip_front:
                     shelf_cells.append((f, r))
+    # Отдельная стенка с проходом по периметру и свободным входом.
+    partition = []
+    if width >= 8 and length >= 7:
+        partition = [(f, rmax - 2) for f in range(4, outer_far - 2)]
+    elif length >= 8 and width >= 7:
+        partition = [(outer_far - 3, r) for r in range(rmin + 2, rmax - 1)]
+    shelf_cells.extend(partition)
     shelf_set = set(shelf_cells)
+    aisles = set()
+    if partition:
+        aisles = {
+            (f + df, r + dr)
+            for f, r in partition
+            for df in (-1, 0, 1)
+            for dr in (-1, 0, 1)
+        }
+        aisles.update((f, 0) for f in range(3, center_f + 1))
 
     # Под потолком вдоль внутреннего края шкафов, вне проёмов и фонаря.
     cobweb_candidates = [
@@ -2445,7 +2351,12 @@ def roll_library_layout(
     for f, r, y in chiseled_cells:
         book_count = rng.randint(1, 5)
         slots = sorted(rng.sample(range(6), book_count))
-        chiseled.append({"f": f, "r": r, "y": y, "slots": slots})
+        enchantments = rng.sample(LIBRARY_ENCHANTMENTS, book_count)
+        books = {
+            slot: (name, rng.randint(1, maximum))
+            for slot, (name, maximum) in zip(slots, enchantments)
+        }
+        chiseled.append({"f": f, "r": r, "y": y, "books": books})
 
     # В библиотеке с окнами может стоять один стол картографа.
     cartography_table = None
@@ -2453,9 +2364,10 @@ def roll_library_layout(
         cartography_table = rng.choice(window_cells)
 
     # Сундук сбоку от входа открывается со свободной клетки (3, 0).
-    chest_cell = (3, rng.choice((-1, 1)))
+    chest_cell = (3, -1 if (3, 1) in aisles else rng.choice((-1, 1)))
     chest = {
         "cell": chest_cell,
+        "items": [],
         "books": rng.randint(1, 5),
         "enchantments": [
             (name, rng.randint(1, maximum))
@@ -2469,6 +2381,7 @@ def roll_library_layout(
         for f in range(2, outer_far)
         for r in range(rmin, rmax + 1)
         if (f, r) not in shelf_set
+        and (f, r) not in aisles
         and (f, r) != (2, 0)
         and (f, r) != center
         and (f, r) != cartography_table
@@ -2582,8 +2495,7 @@ def library_structure_commands(
                 f"setblock {p(f, 2, r)} minecraft:iron_bars[waterlogged=false]"
             )
 
-    # Книжные шкафы до потолка вдоль стен.
-    commands.append("# Книжные шкафы вдоль стен до потолка")
+    commands.append("# Книжные шкафы до потолка")
     for f, r in layout["shelf_cells"]:
         commands.append(
             f"fill {p(f, 0, r)} {p(f, 3, r)} minecraft:bookshelf"
@@ -2594,8 +2506,8 @@ def library_structure_commands(
         for shelf in layout["chiseled"]:
             f, r, y = shelf["f"], shelf["r"], shelf["y"]
             facing = _library_shelf_facing(face, f, r, length, width)
-            nbt = chiseled_bookshelf_nbt(shelf["slots"])
-            states = chiseled_bookshelf_states(shelf["slots"])
+            nbt = chiseled_bookshelf_nbt(shelf["books"])
+            states = chiseled_bookshelf_states(list(shelf["books"]))
             commands.append(
                 f"setblock {p(f, y, r)} "
                 f"minecraft:chiseled_bookshelf[facing={facing},{states}]{nbt}"
@@ -3545,11 +3457,13 @@ def roll_armory_layout(rng: random.Random) -> dict:
         }
         for f, r in sorted(stand_cells)
     ]
+    bow_cell, crossbow_cell = rng.sample(shelf_cells, 2)
+    ranged = {bow_cell: "bow", crossbow_cell: "crossbow"}
     shelves = [
         {
             "f": f,
             "r": r,
-            "items": roll_armory_shelf_items(rng),
+            "items": roll_armory_shelf_items(rng, ranged.get((f, r))),
         }
         for f, r in sorted(shelf_cells)
     ]
@@ -3574,9 +3488,9 @@ def armory_structure_commands(
     Интерьер 5x5x3: пол из дубовых досок, стены, потолок, основание и
     подпол из каменного кирпича. Железная дверь посередине ближней
     стены, кнопка только внутри (снаружи кнопки нет). У стен сундуки
-    в основном со стрелами (минимум полсундука), снежками и деревянными
-    кнопками; стойки с полным комплектом случайной брони; на стенах
-    полки с мечами и копьями; в случайном углу блок берёзовых досок
+    со стрелами, снежками и одной дубовой
+    кнопкой; стойки с полным комплектом случайной брони; на стенах
+    полки с мечами, копьями, луками и арбалетами; в случайном углу блок берёзовых досок
     с фонарём.
     """
     length, width = ARMORY_LENGTH, ARMORY_WIDTH
@@ -3656,9 +3570,9 @@ def armory_structure_commands(
             f"summon minecraft:armor_stand ~ ~ ~ {nbt}"
         )
 
-    # Полки на стенах с мечами и копьями.
+    # Полки на стенах с мечами, копьями, луками и арбалетами.
     commands.append(
-        f"# Полки на стенах с мечами и копьями "
+        f"# Полки на стенах с мечами, копьями, луками и арбалетами "
         f"({len(layout['shelves'])} шт.)"
     )
     for shelf in layout["shelves"]:
@@ -3685,6 +3599,7 @@ def generate_armory_commands(
     """Возвращает строки функции minotaurus:armory."""
     rng = random.Random(seed) if seed is not None else random.Random()
     layout = roll_armory_layout(rng)
+    distribute_floor_supplies([{"type": "armory", "armory": layout}])
     _record_armory_stats(stats, ARMORY_FUNCTION_NAME, layout)
     commands = [
         f"# Оружейная {NAMESPACE}:{ARMORY_FUNCTION_NAME} "
@@ -5626,12 +5541,12 @@ def _room_build_commands(
     if room_type == "corridor_type1":
         length = placement["length"]
         return corridor_structure_commands(
-            face, length, origin
+            face, length, origin, rng=rng
         ) + corridor_cobweb_commands(face, length, rng, origin)
     if room_type == "corridor_type3":
         length = placement["length"]
         return corridor_structure_commands(
-            face, length, origin, placement.get("door_side")
+            face, length, origin, placement.get("door_side"), rng=rng
         ) + corridor_cobweb_commands(
             face,
             length,
@@ -5645,7 +5560,7 @@ def _room_build_commands(
         door_side = placement.get("door_side") or "right"
         layout_rng = rng if rng is not None else random.Random()
         return corridor_type4_structure_commands(
-            face, length, origin, door_side
+            face, length, origin, door_side, rng=rng
         ) + corridor_type4_painting_commands(
             face,
             door_side,
@@ -5657,20 +5572,10 @@ def _room_build_commands(
         length = placement["length"]
         width = placement["width"]
         turn_side = placement.get("turn_side") or "right"
-        decor = corridor5_decoration_commands(
-            face,
-            length,
-            origin,
-            width=width,
-            turn_side=turn_side,
-            rng=rng,
-        )
-        if rng is None:
-            decor = corridor5_random_decor_setup_commands() + decor
         layout_rng = rng if rng is not None else random.Random()
         return corridor5_structure_commands(
-            face, length, origin, width=width, turn_side=turn_side
-        ) + decor + corridor_vase_commands(
+            face, length, origin, width=width, turn_side=turn_side, rng=rng
+        ) + corridor_vase_commands(
             face,
             roll_corridor_vases(
                 layout_rng,
@@ -5683,9 +5588,8 @@ def _room_build_commands(
 
 def _corridor2_commands(rng, face, origin, size):
     return (
-        corridor_type2_structure_commands(face, origin, size)
+        corridor_type2_structure_commands(face, origin, size, rng=rng)
         + corridor_type2_cobweb_commands(rng, face, origin, size)
-        + corridor_type2_lantern_commands(rng, face, origin, size)
     )
 
 
@@ -5693,25 +5597,26 @@ def _cell_coord(cell: tuple[int, int]) -> str:
     return f"~{cell[0]} ~0 ~{cell[1]}"
 
 
-END_ROOM_TYPES = ("library", "warehouse")
+MAX_LIBRARIES_PER_FLOOR = 3
 
 
 def _total_rooms(rooms_count: int, floors: int) -> int:
-    """Обязательные библиотека и склад уже занимают два торца."""
-    other_required = MAZE_MIN_ROOMS - len(END_ROOM_TYPES)
-    return max(rooms_count, other_required + 2 * (floors - 1))
+    """На этаж нужна библиотека, остальные торцы занимают склады."""
+    ends = 2 * (floors - 1)
+    return max(rooms_count, MAZE_MIN_ROOMS - 2 + max(ends, floors + 1))
 
 
 def _floor_rooms(rooms_count: int, floors: int, rng: random.Random) -> list[FloorRooms]:
     """Распределяет комнаты многоэтажного лабиринта с учётом всех торцов."""
     total = _total_rooms(rooms_count, floors)
-    ends = list(END_ROOM_TYPES) if floors > 1 else []
-    while len(ends) < 2 * (floors - 1):
-        ends.append(rng.choice(END_ROOM_TYPES))
-    branches = [kind for kind in MAZE_ROOM_TYPES if kind not in ends]
-    while len(branches) + len(ends) < total:
+    ends = 2 * (floors - 1)
+    branches = list(MAZE_ROOM_TYPES)
+    if floors > 1:
+        branches.remove("library")
+    if floors > 2:
+        branches.remove("warehouse")
+    while len(branches) + ends < total:
         branches.append(rng.choice(MAZE_ROOM_TYPES))
-    rng.shuffle(ends)
     rng.shuffle(branches)
     # Первую комнату берём с конца списка. К ней нужна одинарная дверь.
     first = next(i for i, kind in enumerate(branches) if kind in MAZE_DEAD_END_TYPES)
@@ -5719,11 +5624,22 @@ def _floor_rooms(rooms_count: int, floors: int, rng: random.Random) -> list[Floo
     per_floor, remainder = divmod(total, floors)
     result = []
     for level in range(floors):
-        exit_room = ends.pop() if level < floors - 1 else None
-        entrance_room = ends.pop() if level > 0 else None
+        exit_room = "library" if level < floors - 1 else None
+        entrance_room = "library" if level > 0 else None
+        if entrance_room and exit_room:
+            entrance_room, exit_room = rng.sample(("library", "warehouse"), 2)
         stair_count = int(level > 0) + int(level < floors - 1)
         count = per_floor + int(level < remainder) - stair_count
-        rooms = [branches.pop() for _ in range(count)]
+        rooms = []
+        libraries = int(floors > 1)
+        for _ in range(count):
+            kind = branches.pop()
+            if kind == "library":
+                if libraries >= MAX_LIBRARIES_PER_FLOOR:
+                    kind = "warehouse"
+                else:
+                    libraries += 1
+            rooms.append(kind)
         rooms.extend([STAIRCASE_FUNCTION_NAME] * stair_count)
         result.append(FloorRooms(tuple(rooms), entrance_room, exit_room))
     return result
@@ -5835,6 +5751,10 @@ def _plan_maze_for_build(
             require_turn=level > 0 and transitions[level - 1] == STAIRCASE2_FUNCTION_NAME,
         )
         previous_layouts.add(_corridor_layout(plan))
+        libraries = [room["library"] for room in plan if room["type"] == "library"]
+        if not any(lib["enchanting_table"] for lib in libraries):
+            layout_rng.choice(libraries)["enchanting_table"] = True
+        distribute_floor_supplies(plan)
         plans.append(plan)
     placements = _stack_floors(plans, transitions)
     required = {*MAZE_ROOM_TYPES, *MAZE_CORRIDOR_ROOM_TYPES, *transitions}
@@ -6932,7 +6852,7 @@ def main() -> None:
             "минимальное число комнат на всех этажах, не считая коридоров (по умолчанию "
             f"минимально необходимое — {MAZE_MIN_ROOMS}: по одной каждого "
             f"типа — {MAZE_ROOM_TYPES_TEXT}); каждый тип комнаты встречается "
-            "хотя бы раз. Для заполнения торцов добавляются библиотеки и склады сверх --rooms"
+            "хотя бы раз. Для библиотек и заполнения торцов число комнат может превышать --rooms"
         ),
     )
     args = parser.parse_args()
@@ -6963,7 +6883,7 @@ def main() -> None:
     total = _total_rooms(rooms_count, args.floors)
     print(f"Этажей: {args.floors}, всего комнат без коридоров и лестниц: {total}")
     if total > rooms_count:
-        print(f"Дополнительных комнат в торцах сверх --rooms: {total - rooms_count}")
+        print(f"Дополнительных комнат сверх --rooms: {total - rooms_count}")
     stats: dict = {}
     progress = ProgressBar(
         f"Генерация лабиринта ({args.floors} эт., {total} комнат всего)"

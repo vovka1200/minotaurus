@@ -7,6 +7,77 @@ from collections import Counter
 import minotaurus as maze
 
 
+class LibraryTests(unittest.TestCase):
+    def test_shelf_books_have_enchantments(self):
+        limits = dict(maze.LIBRARY_ENCHANTMENTS)
+        for seed in range(10):
+            shelves = [cmd for cmd in maze.generate_library_commands(seed)
+                       if "minecraft:chiseled_bookshelf[" in cmd]
+            self.assertTrue(shelves)
+            for cmd in shelves:
+                books = re.findall(
+                    r'Slot:(\d)b,components:\{"minecraft:stored_enchantments":'
+                    r'\{"minecraft:(\w+)":(\d+)\}', cmd
+                )
+                self.assertEqual(len(books), cmd.count('id:"minecraft:enchanted_book"'))
+                self.assertTrue(1 <= len(books) <= 5)
+                self.assertEqual(len({name for _, name, _ in books}), len(books))
+                for slot, name, level in books:
+                    self.assertIn(f"slot_{slot}_occupied=true", cmd)
+                    self.assertTrue(1 <= int(level) <= limits[name])
+
+    def test_interior_bookshelf_wall_and_aisles(self):
+        rng = random.Random(42)
+        for width in range(5, 11):
+            lo, hi = maze.library_r_extents(width)
+            for length in range(5, 11):
+                for _ in range(10):
+                    layout = maze.roll_library_layout(rng, width, length)
+                    wall = {(f, r) for f, r in layout["shelf_cells"]
+                            if 2 < f < length + 1 and lo < r < hi}
+                    if min(width, length) < 7 or max(width, length) < 8:
+                        self.assertFalse(wall)
+                        continue
+                    self.assertGreaterEqual(len(wall), 3)
+                    self.assertTrue(any(len(set(axis)) == 1 for axis in zip(*wall)))
+                    obstacles = set(layout["shelf_cells"]) - wall
+                    obstacles.update(layout["lecterns"])
+                    obstacles.update((c["f"], c["r"]) for c in layout["candles"])
+                    obstacles.add(layout["chest"]["cell"])
+                    obstacles.add(maze.library_center(length, width))
+                    obstacles.add(layout["cartography_table"])
+                    for f, r in wall:
+                        self.assertFalse(any((f + df, r + dr) in obstacles
+                                             for df in (-1, 0, 1)
+                                             for dr in (-1, 0, 1)))
+
+
+class CorridorLightTests(unittest.TestCase):
+    def test_torch_distribution(self):
+        rng = Mock()
+        rng.randint.side_effect = range(1, 101)
+        counts = Counter(len(maze.corridor_torch_commands(rng, "a", "b"))
+                         for _ in range(100))
+        self.assertEqual(counts, {0: 85, 1: 13, 2: 2})
+
+    def test_all_corridor_types(self):
+        for generate in (
+            maze.generate_corridor_commands, maze.generate_corridor_type2_commands,
+            maze.generate_corridor_type3_commands, maze.generate_corridor_type4_commands,
+            maze.generate_corridor_type5_commands,
+        ):
+            for seed in (None, 42):
+                commands = generate(seed)
+                self.assertFalse(any("minecraft:lantern" in c or "candle[" in c
+                                     for c in commands))
+                torches = [c for c in commands if "minecraft:wall_torch" in c]
+                if seed is None:
+                    self.assertTrue(torches)
+                    self.assertTrue(all("corridor_light {roll:" in c for c in torches))
+                else:
+                    self.assertLessEqual(len(torches), 2)
+
+
 class LaboratoryTests(unittest.TestCase):
     def test_optional_candles(self):
         sizes = set()
@@ -50,6 +121,20 @@ class LaboratoryTests(unittest.TestCase):
                 self.assertEqual(len(chests), 4)
                 for item in ("glass_bottle", "potion_contents", "nether_wart", "red_dye"):
                     self.assertEqual(sum(item in cmd for cmd in chests), 1)
+
+
+class ArmoryTests(unittest.TestCase):
+    def test_bow_and_crossbow_on_separate_shelves(self):
+        for seed in range(100):
+            shelves = maze.roll_armory_layout(random.Random(seed))["shelves"]
+            ranged = []
+            for shelf in shelves:
+                items = [name for name, count in shelf["items"]]
+                self.assertLessEqual(len(items), 3)
+                self.assertTrue(set(items).intersection(maze.ARMORY_SWORDS))
+                self.assertTrue(set(items).intersection(maze.ARMORY_SPEARS))
+                ranged.extend(name for name in items if name in ("bow", "crossbow"))
+            self.assertCountEqual(ranged, ["bow", "crossbow"])
 
 
 class PreviewTests(unittest.TestCase):
@@ -411,6 +496,13 @@ class FloorTests(unittest.TestCase):
             self.assertNotIn(opening(1, 0, 1, 1), turned)
             self.assertEqual(set(straight) - set(turned), {opening(1, 0, 1, 1)})
 
+    def test_library_limit_with_extra_rooms(self):
+        for floors in range(1, 7):
+            for seed in range(20):
+                for floor in maze._floor_rooms(150, floors, random.Random(seed)):
+                    kinds = (*floor.branches, floor.entrance, floor.exit)
+                    self.assertTrue(1 <= kinds.count("library") <= 3)
+
     def test_rooms_at_corridor_ends(self):
         rng = random.Random(42)
         for total, floors in ((8, 2), (8, 3), (10, 3)):
@@ -440,9 +532,20 @@ class FloorTests(unittest.TestCase):
         for floors in (1, 2, 3, 4):
             with patch.object(maze, "_maze_worker_count", return_value=1):
                 total, variants = maze._build_maze_variants(40 + floors, "east", 8, floors=floors)
-            self.assertEqual(total, max(8, 6 + 2 * (floors - 1)))
+            self.assertEqual(total, {1: 8, 2: 9, 3: 10, 4: 12}[floors])
             stats = {}
             maze._maze_commands(40 + floors, "east", 8, stats, built=(total, variants))
+            arrows = Counter()
+            buttons = Counter()
+            for room in variants["east"]:
+                if room["type"] in ("armory", "warehouse", "library"):
+                    for cmd in maze._room_build_commands(room, random.Random(42)):
+                        for count in re.findall(r'minecraft:arrow",count:(\d+)', cmd):
+                            arrows[room["floor_y"]] += int(count)
+                        for count in re.findall(r'minecraft:oak_button",count:(\d+)', cmd):
+                            buttons[room["floor_y"]] += int(count)
+            self.assertEqual(buttons, {i * maze.FLOOR_HEIGHT: 1 for i in range(floors)})
+            self.assertEqual(arrows, {i * maze.FLOOR_HEIGHT: 64 for i in range(floors)})
             markers = stats["maze"]["markers"]
             self.assertEqual(set(markers), {"entrance", "exit"})
             self.assertEqual(markers["entrance"][1], 0.5)
@@ -496,7 +599,14 @@ class FloorTests(unittest.TestCase):
                     self.assertEqual(len(layouts), floors)
                     kinds = Counter(r["type"] for r in rooms if r["type"] in maze.MAZE_ROOM_TYPES)
                     self.assertEqual(set(kinds), set(maze.MAZE_ROOM_TYPES))
-                    self.assertEqual(kinds["library"] + kinds["warehouse"], max(2, 2 * (floors - 1)))
+                    self.assertEqual(kinds["library"] + kinds["warehouse"], total - (maze.MAZE_MIN_ROOMS - 2))
+                    for level in range(floors):
+                        libraries = [r for r in rooms if r["type"] == "library"
+                                     and r["floor_y"] == level * maze.FLOOR_HEIGHT]
+                        self.assertTrue(1 <= len(libraries) <= 3)
+                        self.assertTrue(any("minecraft:enchanting_table" in cmd
+                                            for r in libraries
+                                            for cmd in maze._room_build_commands(r, None)))
                     counts = Counter(
                         r["floor_y"] for r in rooms if r["type"] in maze.MAZE_ROOM_TYPES
                     )
