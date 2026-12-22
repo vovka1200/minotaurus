@@ -60,10 +60,9 @@
 без окон; вместо одного окна может быть двойная дверь.
 Функция minotaurus:warehouse строит склад размером 7..10 x 7..10 x 4
 без окон: одна дверь, у стен сундуки со случайными вещами (3–15), вазы
-(5–10) и 1–5 блоков берёзовых досок со свечками.
-Функция minotaurus:kitchen строит кухню 5x5x5: одна железная дверь
-с решёткой, 1–3 окна из решёток 1x1, верстаки под окнами (иначе берёзовые
-доски со свечками), 1–4 печи по углам с каменным забором от печи до
+(5–10), 3–10 полок с инструментами и 1–5 блоков берёзовых досок со свечками.
+Функция minotaurus:kitchen строит кухню 5x5x5: одна дубовая дверь, 1–2 окна из решёток 1x1, верстаки под окнами (иначе берёзовые
+доски со свечками), 2–4 печи по углам с каменным забором от печи до
 потолка и сундуками рядом, 2 блока гладкого камня по середине (нажимная
 плита и возможно рамка с едой), бочки на высоте окна+1 между печками
 (иногда со свечами) и фонарь по центру потолка.
@@ -121,6 +120,12 @@ WAREHOUSE_MAX_SIZE = 10
 WAREHOUSE_HEIGHT = 4
 WAREHOUSE_CHEST_MIN = 3
 WAREHOUSE_CHEST_MAX = 15
+WAREHOUSE_SHELF_MIN = 3
+WAREHOUSE_SHELF_MAX = 10
+WAREHOUSE_TOOLS = (
+    "iron_pickaxe", "iron_axe", "iron_shovel", "iron_hoe",
+    "shears", "fishing_rod", "flint_and_steel", "brush",
+)
 WAREHOUSE_VASE_MIN = 5
 WAREHOUSE_VASE_MAX = 10
 WAREHOUSE_CANDLE_PLANK_MIN = 1
@@ -132,13 +137,17 @@ KITCHEN_LENGTH = 5
 KITCHEN_HEIGHT = 5
 KITCHEN_WALLS = ("far", "left", "right")
 KITCHEN_WINDOW_MIN = 1
-KITCHEN_WINDOW_MAX = 3
+KITCHEN_WINDOW_MAX = len(KITCHEN_WALLS) - 1
 KITCHEN_WINDOW_Y = 1
-KITCHEN_FURNACE_MIN = 1
+KITCHEN_FURNACE_MIN = 2
 KITCHEN_FURNACE_MAX = 4
 KITCHEN_BARREL_Y = KITCHEN_WINDOW_Y + 1
 KITCHEN_BARREL_CANDLE_CHANCE = 0.5
 KITCHEN_FOOD_FRAME_CHANCE = 0.5
+KITCHEN_INGREDIENTS = (
+    "wheat", "sugar", "egg", "potato", "beef", "chicken", "porkchop",
+    "brown_mushroom", "red_mushroom", "cocoa_beans",
+)
 KITCHEN_BARREL_FOOD_STACK_MIN = 1
 KITCHEN_BARREL_FOOD_STACK_MAX = 2
 # В сундуках кухни — одно из трёх: много угля, много поленьев или посуда.
@@ -192,7 +201,7 @@ ARMORY_SPEARS = (
     "diamond_spear",
     "netherite_spear",
 )
-ARMORY_SHELF_BLOCK = "minecraft:oak_shelf"
+SHELF_BLOCK = "minecraft:oak_shelf"
 # Гостиная: интерьер от 10x10x5; ширина и длина чётные, чтобы двойные
 # двери и окна 2x3 стояли ровно посередине стены.
 LIVING_ROOM_MIN_SIZE = 10
@@ -636,10 +645,13 @@ def warehouse_chest_items_snbt(items: list[tuple[str, int]]) -> str:
 def roll_kitchen_food_loot(
     rng: random.Random, min_stacks: int, max_stacks: int
 ) -> list[tuple[str, int]]:
-    """Случайная еда для бочки кухни: стеки разных продуктов."""
+    """В каждой бочке есть ингредиент и готовая к употреблению еда."""
     stack_count = rng.randint(min_stacks, max_stacks)
     chosen = rng.sample(CHEST_FOODS, stack_count)
-    return [(item, rng.randint(1, max_count)) for item, max_count in chosen]
+    ingredient = rng.choice(KITCHEN_INGREDIENTS)
+    return [(ingredient, rng.randint(1, 8))] + [
+        (item, rng.randint(1, max_count)) for item, max_count in chosen
+    ]
 
 
 def roll_kitchen_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
@@ -2530,19 +2542,35 @@ def roll_warehouse_layout(
         }
         for f, r in sorted(plank_cells)
     ]
+    # На высоте 2 полки не мешают открывать сундуки и не задевают свечи.
+    # Вне углов перед каждой полкой есть свободный блок.
+    shelf_cells = [
+        (f, r) for f, r in candidates
+        if not (f in (2, outer_far - 1) and r in (rmin, rmax))
+    ]
+    shelf_count = rng.randint(WAREHOUSE_SHELF_MIN, WAREHOUSE_SHELF_MAX)
+    shelves = [
+        {
+            "f": f,
+            "r": r,
+            "items": [(tool, 1) for tool in rng.sample(WAREHOUSE_TOOLS, rng.randint(1, 3))],
+        }
+        for f, r in sorted(rng.sample(shelf_cells, shelf_count))
+    ]
     return {
         "width": width,
         "length": length,
         "chests": chests,
         "vases": sorted(vase_cells),
+        "shelves": shelves,
         "candle_planks": planks,
     }
 
 
-def _warehouse_chest_facing(
+def _warehouse_wall_facing(
     face: str, f: int, r: int, length: int, width: int
 ) -> str:
-    """Направление сундука у стены — внутрь склада."""
+    """Направление сундука или полки у стены — внутрь склада."""
     rmin, rmax = warehouse_r_extents(width)
     outer_far = length + 2
     if f == 2:
@@ -2564,7 +2592,7 @@ def warehouse_structure_commands(
     Интерьер width x length x 4: пол из дубовых досок, стены, потолок,
     основание и подпол из каменного кирпича. Одна дверь посередине
     ближней стены, окон нет. У стен стоят сундуки со случайными вещами,
-    вазы и блоки берёзовых досок со свечками.
+    вазы и блоки берёзовых досок со свечками. Выше — полки с инструментами.
     """
     width = layout["width"]
     length = layout["length"]
@@ -2599,7 +2627,7 @@ def warehouse_structure_commands(
     )
     for chest in chests:
         f, r = chest["f"], chest["r"]
-        facing = _warehouse_chest_facing(face, f, r, length, width)
+        facing = _warehouse_wall_facing(face, f, r, length, width)
         items_text = ", ".join(
             f"{item} x{count}" for item, count in chest["items"]
         )
@@ -2631,6 +2659,14 @@ def warehouse_structure_commands(
         commands.append(
             f"setblock {p(f, 1, r)} minecraft:{plank['type']}"
             f"[candles={plank['count']},lit=true]"
+        )
+    commands.append("# Полки с инструментами")
+    for shelf in layout["shelves"]:
+        f, r = shelf["f"], shelf["r"]
+        facing = _warehouse_wall_facing(face, f, r, length, width)
+        commands.append(
+            f"setblock {p(f, 2, r)} {SHELF_BLOCK}[facing={facing}]"
+            f"{warehouse_chest_items_snbt(shelf['items'])}"
         )
     return commands
 
@@ -2717,21 +2753,22 @@ def roll_kitchen_layout(rng: random.Random) -> dict:
     outer_far = length + 2
     center_f, center_r = kitchen_center(length, width)
 
-    # Окна из решёток: 1–3, по одному в центре выбранной стены (кроме
+    # Окна из решёток: 1–2, по одному в центре выбранной стены (кроме
     # стены с дверью).
     window_count = rng.randint(KITCHEN_WINDOW_MIN, KITCHEN_WINDOW_MAX)
     windows = rng.sample(list(KITCHEN_WALLS), window_count)
 
-    # Печи по углам: 1–4 штуки. Одна из них обязательно стоит в углу
-    # стены напротив двери (дальней стены).
-    far_corners = [(outer_far - 1, rmin), (outer_far - 1, rmax)]
-    near_corners = [(2, rmin), (2, rmax)]
-    furnace_count = rng.randint(KITCHEN_FURNACE_MIN, KITCHEN_FURNACE_MAX)
-    furnaces = [rng.choice(far_corners)]
-    rest = [corner for corner in far_corners + near_corners if corner not in furnaces]
-    if furnace_count > 1:
-        furnaces += rng.sample(rest, furnace_count - 1)
-    furnaces = sorted(furnaces)
+    # На обоих концах каждой глухой стены ставим печи.
+    # У смежных стен одна печь общая.
+    corners = {
+        "far": ((outer_far - 1, rmin), (outer_far - 1, rmax)),
+        "left": ((2, rmin), (outer_far - 1, rmin)),
+        "right": ((2, rmax), (outer_far - 1, rmax)),
+    }
+    furnaces = sorted({
+        cell for wall, cells in corners.items() if wall not in windows
+        for cell in cells
+    })
 
     # Около каждой печи — сундук у той же стены: много угля, много
     # поленьев или посуда.
@@ -2842,15 +2879,15 @@ def kitchen_structure_commands(
     """Строит кухню по готовому плану layout в направлении face.
 
     Интерьер 5x5x5: пол из дубовых досок, стены, потолок, основание и
-    подпол из каменного кирпича. Одна железная дверь (с решёткой)
-    посередине ближней стены. 1–3 окна из решёток 1x1, под окнами
-    верстаки (без окна — берёзовые доски со свечками). В углах 1–4 печи
-    (одна обязательно в углу стены напротив двери) с каменным забором от
+    подпол из каменного кирпича. Одна дубовая дверь
+    посередине ближней стены. 1–2 окна из решёток 1x1, под окнами
+    верстаки (без окна — берёзовые доски со свечками). В углах 2–4 печи
+    (по краям глухих стен) с каменным забором от
     печи до потолка, около печей сундуки (много угля, много поленьев или
     посуда).
     По середине 2 блока гладкого камня с нажимной плитой и возможной
     рамкой с едой, на высоте окна+1 между печками — лежащие бочки
-    со случайной едой (1–2 стека, иногда со свечами), по центру
+    с ингредиентами и едой (иногда со свечами), по центру
     потолка — фонарь.
     """
     length, width = KITCHEN_LENGTH, KITCHEN_WIDTH
@@ -2874,9 +2911,9 @@ def kitchen_structure_commands(
         "minecraft:air",
         f"fill {p(1, KITCHEN_HEIGHT, rw_min)} "
         f"{p(outer_far, KITCHEN_HEIGHT, rw_max)} minecraft:stone_bricks",
-        "# Железная дверь (с решёткой) посередине ближней стены",
-        f"setblock {p(1, 0, 0)} minecraft:iron_door[half=lower,facing={door_facing},hinge=left,open=false,powered=false]",
-        f"setblock {p(1, 1, 0)} minecraft:iron_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
+        "# Дубовая дверь посередине ближней стены",
+        f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={door_facing},hinge=left,open=false,powered=false]",
+        f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
     ]
 
     # Окна из решёток 1x1 в центре выбранных стен.
@@ -3242,7 +3279,7 @@ def armory_structure_commands(
         commands.append(f"# Полка: {items_text}")
         commands.append(
             f"setblock {p(f, 1, r)} "
-            f"{ARMORY_SHELF_BLOCK}[facing={facing}]"
+            f"{SHELF_BLOCK}[facing={facing}]"
             f"{warehouse_chest_items_snbt(items)}"
         )
     return commands
