@@ -6731,6 +6731,16 @@ def run_gui() -> None:
             show(f"Ошибка установки: {error}")
         else:
             show(f"Датапак установлен в {target}")
+            dialog = Gtk.MessageDialog(
+                transient_for=root, modal=True, destroy_with_parent=True,
+                message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK,
+                text="Датапак успешно установлен",
+            )
+            dialog.format_secondary_text(
+                f"Папка датапака\n{target}\n\nВ Minecraft выполните команду /reload."
+            )
+            dialog.connect("response", lambda window, response: window.destroy())
+            dialog.show_all()
 
     def check_result(job, updates):
         finished = job.done()
