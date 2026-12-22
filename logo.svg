@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 400 400" width="1600" height="1600">
+<defs>
+ <g id="blade">
+  <path fill="white" stroke="black" stroke-width="6" stroke-linejoin="round" d="M119 49 A171 171 0 0 0 104 342 Q72 270 146 228 L153 153 Q78 142 119 49Z"/>
+  <path d="M100 71 C20 138 18 257 94 322 C25 251 27 144 100 71Z"/>
+ </g>
+ <g id="half">
+  <path d="M211 60 C202 60 185 54 176 66 H92 L129 92 Q132 94 141 94 L154 95 L151 103 Q126 90 101 107 Q114 138 148 125 C141 156 168 160 171 185 Q162 211 181 218 Q185 231 199 230 H211Z"/>
+  <path fill="white" d="M162 118 Q175 124 185 134 Q168 139 162 118 M182 192 C187 198 198 202 195 207 C191 212 179 205 182 192"/>
+ </g>
+</defs>
+<use xlink:href="#blade"/><use xlink:href="#blade" transform="translate(400 0) scale(-1 1)"/>
+<g transform="translate(200 204) scale(1.19) translate(-210 -144)">
+<use xlink:href="#half"/><use xlink:href="#half" transform="translate(420 0) scale(-1 1)"/>
+</g></svg>

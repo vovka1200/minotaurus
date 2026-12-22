@@ -1,0 +1,412 @@
+"""Orthographic preview of the static blocks in a generated maze."""
+
+import math
+from collections import defaultdict
+
+
+ROOM_STYLES = {
+    "bedroom": ("Спальня", "#e95283"),
+    "library": ("Библиотека", "#4988ee"),
+    "warehouse": ("Склад", "#e4a126"),
+    "kitchen": ("Кухня", "#12b59f"),
+    "living_room": ("Гостиная", "#a46bef"),
+    "armory": ("Оружейная", "#e54737"),
+    "barracks": ("Казарма", "#599e3e"),
+    "courtyard_type1": ("Двор 1", "#85c43e"),
+    "courtyard_type2": ("Двор 2", "#2a936b"),
+    "corridor_type1": ("Коридор 1", "#199dcc"),
+    "corridor_type2": ("Коридор 2", "#5071ac"),
+    "corridor_type3": ("Коридор 3", "#20c8dc"),
+    "corridor_type4": ("Коридор 4", "#6260ef"),
+    "corridor_type5": ("Коридор 5", "#af49b6"),
+    "staircase_type1": ("Лестница 1", "#f47725"),
+    "staircase_type2": ("Лестница 2", "#b46536"),
+    "staircase_type3": ("Лестница 3", "#e9c834"),
+}
+
+
+def add_highlight_controls(preview, view):
+    from gi.repository import Gtk
+
+    bar = Gtk.Box(spacing=10)
+    preview.pack_start(bar, False, False, 0)
+    menu = Gtk.MenuButton(label="Выделить помещения ▾")
+    bar.pack_start(menu, False, False, 0)
+    legend = Gtk.Label(xalign=0, wrap=True)
+    bar.pack_start(legend, True, True, 0)
+    clear = Gtk.Button(label="Снять выделение")
+    bar.pack_end(clear, False, False, 0)
+    popup = Gtk.Popover.new(menu)
+    menu.set_popover(popup)
+    grid = Gtk.Grid(column_spacing=16, row_spacing=4, border_width=12)
+    popup.add(grid)
+    checks = {}
+
+    def label(kind):
+        name, color = ROOM_STYLES[kind]
+        return f'<span foreground="{color}">●</span> {name}'
+
+    def refresh(*_):
+        active = [k for k, check in checks.items() if check.get_active()]
+        legend.set_markup("   ".join(map(label, active)))
+        clear.set_sensitive(bool(active))
+        view.highlight(active)
+
+    for index, kind in enumerate(ROOM_STYLES):
+        check = Gtk.CheckButton()
+        check.add(Gtk.Label(use_markup=True, label=label(kind)))
+        check.connect("toggled", refresh)
+        grid.attach(check, index // 9, index % 9, 1, 1)
+        checks[kind] = check
+    grid.show_all()
+
+    def deselect(*_):
+        for check in checks.values():
+            check.set_active(False)
+
+    def update(counts):
+        menu.set_sensitive(bool(counts))
+        for kind, check in checks.items():
+            check.set_sensitive(bool(counts.get(kind, 0)))
+            check.get_child().set_markup(f"{label(kind)}  ({counts.get(kind, 0)})")
+            if not counts.get(kind, 0):
+                check.set_active(False)
+        refresh()
+
+    clear.connect("clicked", deselect)
+    update({})
+    return update
+
+
+def surface_blocks(commands, prefix, regions=(), groups=None):
+    blocks = {}
+    for line in commands:
+        if not line.startswith(prefix):
+            continue
+        command = line[len(prefix):]
+        height = 0
+        if command.startswith("execute positioned ~ ~"):
+            position, _, command = command.partition(" run ")
+            height = int(position.split()[3][1:] or 0)
+        if not command.startswith(("fill ", "setblock ")):
+            continue
+        parts = command.split()
+        end = 7 if parts[0] == "fill" else 4
+        coords = [int(token[1:] or 0) for token in parts[1:end]]
+        x, y, z = coords[:3]
+        u, v, w = coords[-3:]
+        material = parts[end].split("[")[0].split("{")[0].removeprefix("minecraft:")
+        for i in range(min(x, u), max(x, u) + 1):
+            for j in range(min(y, v) + height, max(y, v) + height + 1):
+                for k in range(min(z, w), max(z, w) + 1):
+                    key = (i, j, k)
+                    if material == "air":
+                        blocks.pop(key, None)
+                    else:
+                        blocks[key] = material
+
+    if groups is not None:
+        # A wall hidden by the neighbouring room becomes visible when highlighted.
+        for kind, bottom, top, cells in regions:
+            occupied = {
+                (x, y, z) for x, z in cells for y in range(bottom, top + 1)
+                if (x, y, z) in blocks
+            }
+            groups.setdefault(kind, []).extend(visible_faces(occupied))
+    return [(*face, blocks[face[:3]]) for face in visible_faces(blocks)]
+
+
+def visible_faces(blocks):
+    # Store only faces that can be seen from above or from the sides.
+    for x, y, z in blocks:
+        mask = ((x + 1, y, z) not in blocks) | (((x - 1, y, z) not in blocks) << 1)
+        mask |= (((x, y, z + 1) not in blocks) << 2) | (((x, y, z - 1) not in blocks) << 3)
+        mask |= ((x, y + 1, z) not in blocks) << 4
+        if mask:
+            yield x, y, z, mask
+
+
+def block_color(material):
+    for name, rgb in (
+        ("grass", (111, 158, 76)), ("glass", (143, 206, 219)),
+        ("iron", (173, 184, 187)), ("stone", (153, 154, 158)),
+        ("torch", (255, 190, 65)), ("lantern", (255, 174, 60)),
+        ("oak", (186, 142, 83)), ("spruce", (126, 87, 53)),
+        ("brick", (162, 100, 79)), ("dirt", (143, 107, 69)),
+    ):
+        if name in material:
+            return rgb
+    return (164, 129, 90)
+
+
+class MazeView:
+    gl_area = None
+    renderer = None
+    labels = None
+
+    def __init__(self, area):
+        self.area = area
+        self.groups = defaultdict(list)
+        self.selected = []
+        self.blocks = []
+        self.reset()
+        area.connect("draw", self.draw)
+        self.bind_events(area)
+
+    def bind_events(self, area):
+        from gi.repository import Gdk
+        area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
+                        Gdk.EventMask.BUTTON1_MOTION_MASK |
+                        Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
+        area.connect("button-press-event", self.press)
+        area.connect("button-release-event", self.release)
+        area.connect("motion-notify-event", self.drag)
+        area.connect("scroll-event", self.scroll)
+
+    def attach(self, overlay):
+        from gi.repository import Gtk
+        import os
+        if os.getenv("MINOTAURUS_SOFTWARE") == "1" or not hasattr(Gtk, "GLArea"):
+            overlay.add(self.area)
+            return
+        stack = Gtk.Stack()
+        overlay.add(stack)
+        gl_area = self.gl_area = Gtk.GLArea()
+        gl_area.set_required_version(3, 3)
+        gl_area.set_has_alpha(True)
+        gl_area.set_has_depth_buffer(True)
+        self.bind_events(gl_area)
+        gl_area.connect("realize", self.init_gl)
+        gl_area.connect("render", self.render_gl)
+        gl_area.connect("unrealize", self.release_gl)
+        stack.add(gl_area)
+        stack.add(self.area)
+        self.labels = Gtk.DrawingArea()
+        self.labels.set_has_window(False)
+        self.labels.connect("draw", self.draw_labels)
+        overlay.add_overlay(self.labels)
+        overlay.set_overlay_pass_through(self.labels, True)
+
+    def fallback(self, error):
+        import sys
+        from gi.repository import GLib
+        print(f"3D-превью переключено на Cairo ({error})", file=sys.stderr)
+        self.gl_area = None
+        def switch():
+            stack = self.area.get_parent()
+            if stack:
+                stack.set_visible_child(self.area)
+                self.labels.hide()
+            return False
+        GLib.idle_add(switch)
+
+    def init_gl(self, area):
+        if not self.gl_area:
+            return
+        area.make_current()
+        if area.get_error():
+            self.fallback(area.get_error())
+            return
+        try:
+            from maze_gl import Renderer
+            self.renderer = Renderer()
+        except Exception as error:
+            self.fallback(error)
+
+    def render_gl(self, area, context):
+        if self.renderer and self.gl_area:
+            try:
+                self.renderer.render(area, self)
+            except Exception as error:
+                self.fallback(error)
+        return True
+
+    def release_gl(self, area):
+        if self.renderer:
+            area.make_current()
+            if not area.get_error():
+                self.renderer.close()
+            self.renderer = None
+
+    def redraw(self, area=None):
+        if self.gl_area:
+            self.gl_area.queue_render()
+            self.labels.queue_draw()
+        else:
+            (area if area is not None else self.area).queue_draw()
+
+    def scale(self, width, height):
+        return self.zoom * 0.92 * min(width, height) / self.diameter
+
+    def reset(self, *_):
+        self.yaw, self.pitch, self.zoom = 0.65, 0.52, 1
+        self.origin = None
+        self.redraw()
+
+    def highlight(self, kinds):
+        self.selected = [block for kind in kinds for block in self.groups[kind]]
+        self.redraw()
+
+    def set_blocks(self, blocks, markers=None, groups=None):
+        def shaded(x, y, z, mask, rgb):
+            light = (0.94 + ((x * 37 ^ y * 17 ^ z * 73) % 13) / 100) / 255
+            return x, y, z, mask, tuple(c * light for c in rgb)
+
+        self.groups.clear()
+        self.selected = []
+        self.markers = markers or {}
+        self.blocks = [shaded(x, y, z, mask, block_color(material))
+                       for x, y, z, mask, material in blocks]
+        if self.blocks:
+            # Fit the rotation sphere once, independently of the camera angles.
+            def midpoint(axis):
+                values = [block[axis] for block in self.blocks]
+                return (min(values) + max(values)) / 2
+
+            self.center = tuple(midpoint(axis) for axis in range(3))
+            radius = max(math.dist(block[:3], self.center) for block in self.blocks)
+            self.diameter = 2 * radius + math.sqrt(3)
+        for kind, faces in (groups or {}).items():
+            color = ROOM_STYLES[kind][1]
+            rgb = tuple(int(color[i:i+2], 16) for i in (1, 3, 5))
+            self.groups[kind] = [shaded(*face, rgb) for face in faces]
+        self.reset()
+
+    def press(self, area, event):
+        if event.button == 1:
+            # Keep the grabbed edge moving with the pointer throughout this drag.
+            direction = 1 if event.y < area.get_allocated_height() / 2 else -1
+            self.origin = event.x, event.y, self.yaw, self.pitch, direction
+
+    def release(self, area, event):
+        if event.button == 1:
+            self.origin = None
+
+    def drag(self, area, event):
+        if self.origin:
+            x, y, yaw, pitch, direction = self.origin
+            self.yaw = yaw + direction * (event.x - x) * 0.009
+            self.pitch = min(1.54, max(0.04, pitch + (event.y - y) * 0.008))
+            self.redraw(area)
+
+    def scroll(self, area, event):
+        from gi.repository import Gdk
+        delta = event.delta_y if event.direction == Gdk.ScrollDirection.SMOOTH else (
+            -1 if event.direction == Gdk.ScrollDirection.UP else 1)
+        self.zoom = min(6, max(0.25, self.zoom * 1.15 ** -delta))
+        self.redraw(area)
+        return True
+
+    def draw(self, area, cr):
+        if not self.blocks:
+            return
+        width, height = area.get_allocated_width(), area.get_allocated_height()
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+        sx, sz = (1 if s >= 0 else -1), (1 if c >= 0 else -1)
+        # Project unit edges and sort voxel centres from back to front.
+        dx, dz = (sx*c, sx*s*sp), (-sz*s, sz*c*sp)
+        dy = (0, -cp)
+        faces = []
+        for bit, normal, a, b, shade in (
+            (1 if sx > 0 else 2, dx, dy, dz, 0.64),
+            (4 if sz > 0 else 8, dz, dx, dy, 0.81),
+            (16, dy, dx, dz, 1.0),
+        ):
+            left = (normal[0] - a[0] - b[0]) / 2
+            top = (normal[1] - a[1] - b[1]) / 2
+            faces.append((bit, left, top, a, b, shade))
+        def project(blocks):
+            for x, y, z, mask, color in blocks:
+                depth = x*s + z*c
+                yield depth*cp + y*sp, x*c - z*s, depth*sp - y*cp, mask, color
+
+        projected = sorted(project(self.blocks))
+        scale = self.scale(width, height)
+        x, y, z = self.center
+        cr.save()
+        cr.translate(width/2, height/2)
+        cr.scale(scale, scale)
+        cr.translate(z*s - x*c, y*cp - (x*s + z*c)*sp)
+        cr.set_line_width(0.55 / scale)
+        def paint(layer):
+            for _, u, v, mask, (r, g, b) in layer:
+                for bit, left, top, edge, side, shade in faces:
+                    if mask & bit:
+                        cr.move_to(u + left, v + top)
+                        cr.rel_line_to(*edge)
+                        cr.rel_line_to(*side)
+                        cr.rel_line_to(-edge[0], -edge[1])
+                        cr.close_path()
+                        cr.set_source_rgb(r*shade, g*shade, b*shade)
+                        cr.fill_preserve()
+                        cr.stroke()
+
+        if self.selected:
+            cr.push_group()
+            paint(projected)
+            cr.pop_group_to_source()
+            cr.paint_with_alpha(0.32)
+            paint(sorted(project(self.selected)))
+        else:
+            paint(projected)
+
+        cr.restore()
+        self.draw_labels(area, cr)
+
+    def draw_labels(self, area, cr):
+        if not self.blocks or not self.markers:
+            return
+        width, height = area.get_allocated_width(), area.get_allocated_height()
+        scale = self.scale(width, height)
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+        cx, cy, cz = self.center
+        for role, (x, y, z) in self.markers.items():
+            x, y, z = x - cx, y - cy, z - cz
+            u = width/2 + scale * (x*c - z*s)
+            v = height/2 + scale * ((x*s + z*c)*sp - y*cp)
+            if 0 <= u <= width and 0 <= v <= height:
+                self.draw_marker(cr, role, u, v, width, height)
+
+    @staticmethod
+    def draw_marker(cr, role, x, y, width, height):
+        entrance = role == "entrance"
+        text = "Вход" if entrance else "Выход"
+        color = (0.02, 0.47, 0.26) if entrance else (0.78, 0.28, 0.04)
+        sign = 1 if entrance else -1
+        cx = min(width - 40, max(40, x - sign * 47))
+        cy = min(height - 18, max(18, y + sign * 57))
+        if abs(cx - x) + abs(cy - y) < 38:
+            cy = y - sign * 57
+        cr.save()
+        cr.translate(x, y)
+        cr.rotate(math.atan2(cy - y, cx - x))
+        length = math.hypot(cx - x, cy - y)
+        cr.move_to(0, 0)
+        for point in [(14, -7), (14, -2.5), (length, -2.5),
+                      (length, 2.5), (14, 2.5), (14, 7)]:
+            cr.line_to(*point)
+        cr.close_path()
+        cr.set_line_width(3)
+        cr.set_source_rgb(1, 1, 1)
+        cr.stroke_preserve()
+        cr.set_source_rgb(*color)
+        cr.fill()
+        cr.restore()
+
+        cr.save()
+        cr.select_font_face("Sans", 0, 1)
+        cr.set_font_size(13)
+        left, top, w, h, _, _ = cr.text_extents(text)
+        cr.arc(cx + w/2, cy, 13, -math.pi/2, math.pi/2)
+        cr.arc(cx - w/2, cy, 13, math.pi/2, 1.5*math.pi)
+        cr.close_path()
+        cr.set_source_rgb(*color)
+        cr.fill_preserve()
+        cr.set_line_width(1.5)
+        cr.set_source_rgb(1, 1, 1)
+        cr.stroke()
+        cr.move_to(cx - w/2 - left, cy - h/2 - top)
+        cr.show_text(text)
+        cr.restore()
