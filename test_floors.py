@@ -1,9 +1,55 @@
 from unittest.mock import Mock, patch
+import re
 import random
 import unittest
 from collections import Counter
 
 import minotaurus as maze
+
+
+class LaboratoryTests(unittest.TestCase):
+    def test_optional_candles(self):
+        sizes = set()
+        for seed in range(30):
+            candles = maze.roll_laboratory_candles(random.Random(seed))
+            sizes.add(len(candles))
+            commands = maze.laboratory_structure_commands("east", (0, 0), candles)
+            self.assertEqual(sum("lit=true" in cmd for cmd in commands), len(candles))
+            for r, (color, count) in candles.items():
+                self.assertIn(count, range(1, 5))
+                self.assertIn(f"setblock ~4 ~0 ~{r} minecraft:birch_planks", commands)
+                self.assertIn(f"setblock ~4 ~1 ~{r} minecraft:{color}[candles={count},lit=true]", commands)
+        self.assertEqual(sizes, {0, 1, 2})
+
+    def test_structure_and_supplies(self):
+        origin = (13, -7)
+        for face in maze.DIR_ORDER:
+            with self.subTest(face=face):
+                room = maze._room_geometry("laboratory", face, origin)
+                self.assertEqual(len(room["interior"]), 25)
+                self.assertEqual(len(room["doors"]), 1)
+                commands = maze._room_build_commands(room, None)
+                text = "\n".join(commands)
+                center = maze.rel(face, 4, 3, 0, origin)
+                self.assertIn(f"setblock {center} minecraft:lantern[hanging=true]", commands)
+                self.assertEqual(text.count("minecraft:lantern"), 1)
+                self.assertNotRegex(text, r"chain|glass_pane|iron_bars")
+                self.assertEqual(text.count("minecraft:oak_door["), 2)
+                self.assertEqual(text.count("minecraft:brewing_stand"), 1)
+                self.assertEqual(text.count("minecraft:birch_planks"), 2)
+                shelves = [cmd for cmd in commands if maze.SHELF_BLOCK in cmd]
+                self.assertEqual(len(shelves), 2)
+                effects = set()
+                for shelf in shelves:
+                    self.assertIn(f"facing={maze.OPPOSITE_DIRECTIONS[face]}", shelf)
+                    self.assertEqual(shelf.count("minecraft:glass_bottle"), 1)
+                    self.assertEqual(shelf.count("minecraft:potion_contents"), 2)
+                    effects.update(re.findall(r'potion:"minecraft:(\w+)"', shelf))
+                self.assertEqual(len(effects), 4)
+                chests = [cmd for cmd in commands if "minecraft:chest[" in cmd]
+                self.assertEqual(len(chests), 4)
+                for item in ("glass_bottle", "potion_contents", "nether_wart", "red_dye"):
+                    self.assertEqual(sum(item in cmd for cmd in chests), 1)
 
 
 class PreviewTests(unittest.TestCase):
@@ -367,7 +413,7 @@ class FloorTests(unittest.TestCase):
 
     def test_rooms_at_corridor_ends(self):
         rng = random.Random(42)
-        for total, floors in ((7, 2), (7, 3), (10, 3)):
+        for total, floors in ((8, 2), (8, 3), (10, 3)):
             distribution = maze._floor_rooms(total, floors, rng)
             self.assertIsNone(distribution[0].entrance)
             self.assertIsNone(distribution[-1].exit)
@@ -393,10 +439,10 @@ class FloorTests(unittest.TestCase):
     def test_connections_and_room_counts(self):
         for floors in (1, 2, 3, 4):
             with patch.object(maze, "_maze_worker_count", return_value=1):
-                total, variants = maze._build_maze_variants(40 + floors, "east", 7, floors=floors)
-            self.assertEqual(total, max(7, 5 + 2 * (floors - 1)))
+                total, variants = maze._build_maze_variants(40 + floors, "east", 8, floors=floors)
+            self.assertEqual(total, max(8, 6 + 2 * (floors - 1)))
             stats = {}
-            maze._maze_commands(40 + floors, "east", 7, stats, built=(total, variants))
+            maze._maze_commands(40 + floors, "east", 8, stats, built=(total, variants))
             markers = stats["maze"]["markers"]
             self.assertEqual(set(markers), {"entrance", "exit"})
             self.assertEqual(markers["entrance"][1], 0.5)

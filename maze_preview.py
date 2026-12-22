@@ -10,6 +10,7 @@ ROOM_STYLES = {
     "warehouse": ("Склад", "#e4a126"),
     "kitchen": ("Кухня", "#12b59f"),
     "living_room": ("Гостиная", "#a46bef"),
+    "laboratory": ("Лаборатория", "#b94fbc"),
     "armory": ("Оружейная", "#e54737"),
     "barracks": ("Казарма", "#599e3e"),
     "courtyard_type1": ("Двор 1", "#85c43e"),

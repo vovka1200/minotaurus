@@ -16,6 +16,7 @@
     dist/minotaurus/data/minotaurus/function/warehouse.mcfunction
     dist/minotaurus/data/minotaurus/function/kitchen.mcfunction
     dist/minotaurus/data/minotaurus/function/armory.mcfunction
+    dist/minotaurus/data/minotaurus/function/laboratory.mcfunction
     dist/minotaurus/data/minotaurus/function/barracks.mcfunction
     dist/minotaurus/data/minotaurus/function/demaze.mcfunction
 
@@ -26,12 +27,12 @@
 /function minotaurus:corridor_type4, /function minotaurus:corridor_type5,
 /function minotaurus:library, /function minotaurus:living_room,
 /function minotaurus:warehouse, /function minotaurus:kitchen,
-/function minotaurus:armory или /function minotaurus:barracks.
+/function minotaurus:armory, /function minotaurus:laboratory или /function minotaurus:barracks.
 
 Функция minotaurus:maze строит связный лабиринт: входной коридор типа 1,
-затем не менее --rooms комнат (по умолчанию 9 на трёх этажах,
+затем не менее --rooms комнат (по умолчанию 10 на трёх этажах,
 хотя бы по одной каждого типа: спальня, библиотека, склад, кухня, гостиная,
-оружейная, казарма) и соединяющие их
+оружейная, лаборатория, казарма) и соединяющие их
 коридоры, затем выходной коридор типа 1.
 --rooms считает только комнаты, не коридоры: коридоры (по одному каждого
 типа и дополнительные при необходимости) и входной/выходной коридоры типа 1
@@ -128,6 +129,7 @@ BARRACKS_FUNCTION_NAME = "barracks"
 BARRACKS_WIDTH = 8
 BARRACKS_WINDOW_CLEARANCE = 7
 BARRACKS_LENGTHS = tuple(2 * beds + 1 for beds in range(4, 11))
+LABORATORY_FUNCTION_NAME = "laboratory"
 ARMORY_FUNCTION_NAME = "armory"  # /function minotaurus:armory
 DEMAZE_FUNCTION_NAME = "demaze"    # /function minotaurus:demaze
 MAZE_ENTITY_TAG = "minotaurus_maze"  # тег сущностей, созданных maze
@@ -430,15 +432,17 @@ MAZE_ROOM_TYPES = (
     "kitchen",
     "living_room",
     "armory",
+    "laboratory",
     "barracks",
 )
-MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, склад, кухня, гостиная, оружейная, казарма"
+MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, склад, кухня, гостиная, оружейная, лаборатория, казарма"
 MAZE_DEAD_END_TYPES = (
     "bedroom",
     "library",
     "warehouse",
     "kitchen",
     "armory",
+    "laboratory",
     "barracks",
 )
 MAZE_DOUBLE_DOOR_ROOM_TYPES = ("living_room", STAIRCASE_FUNCTION_NAME)
@@ -3381,6 +3385,88 @@ def generate_barracks_commands(
     return barracks_structure_commands(face, (0, 0), layout)
 
 
+LABORATORY_POTIONS = ("healing", "swiftness", "strength", "night_vision", "fire_resistance")
+LABORATORY_SHELVES = ((-1, "healing", "swiftness"), (1, "strength", "fire_resistance"))
+LABORATORY_CHESTS = (
+    (3, -2, [("glass_bottle", 16)]),
+    (5, -2, [("potion", 1) for _ in LABORATORY_POTIONS]),
+    (3, 2, [
+        ("nether_wart", 12), ("blaze_powder", 8), ("sugar", 4),
+        ("glistering_melon_slice", 4), ("golden_carrot", 4), ("magma_cream", 4),
+        ("redstone", 4), ("glowstone_dust", 4),
+    ]),
+    (5, 2, [(color + "_dye", 4) for color in ("red", "yellow", "blue", "white", "black")]),
+)
+
+
+def _record_laboratory_stats(stats: dict | None, source: str) -> None:
+    if stats is not None:
+        totals = _stats_entry(stats, source).setdefault("laboratory_items", Counter())
+        for _, _, items in LABORATORY_CHESTS:
+            for item, count in items:
+                totals[item] += count
+        totals["potion"] += 2 * len(LABORATORY_SHELVES)
+        totals["glass_bottle"] += len(LABORATORY_SHELVES)
+
+
+def roll_laboratory_candles(rng: random.Random) -> dict[int, tuple[str, int]]:
+    return {
+        r: (rng.choice(CANDLE_TYPES), rng.randint(1, 4))
+        for r in (-2, 2) if rng.random() < 0.5
+    }
+
+
+def _potion_entry(slot: int, effect: str) -> str:
+    return (
+        f'{{id:"minecraft:potion",count:1,Slot:{slot}b,'
+        f'components:{{"minecraft:potion_contents":{{potion:"minecraft:{effect}"}}}}}}'
+    )
+
+
+def laboratory_structure_commands(
+    face: str, origin: tuple[int, int], candles: dict[int, tuple[str, int]] | None = None,
+) -> list[str]:
+    """Лаборатория с интерьером 5×5×4 и одной дверью."""
+    p = lambda f, u, r: rel(face, f, u, r, origin)
+    commands = [
+        f"fill {p(1, -2, -3)} {p(7, 4, 3)} minecraft:stone_bricks",
+        f"fill {p(2, -1, -2)} {p(6, -1, 2)} minecraft:oak_planks",
+        f"fill {p(2, 0, -2)} {p(6, 3, 2)} minecraft:air",
+        f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={face}]",
+        f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={face}]",
+        f"setblock {p(4, 3, 0)} minecraft:lantern[hanging=true]",
+        f"fill {p(6, 0, -1)} {p(6, 0, 1)} minecraft:dark_oak_planks",
+        f"setblock {p(6, 1, 0)} minecraft:brewing_stand",
+    ]
+    for r in (-2, 2):
+        commands.append(f"setblock {p(4, 0, r)} minecraft:birch_planks")
+        if candles and r in candles:
+            color, count = candles[r]
+            commands.append(f"setblock {p(4, 1, r)} minecraft:{color}[candles={count},lit=true]")
+    for r, left, right in LABORATORY_SHELVES:
+        entries = ",".join((
+            _potion_entry(0, left),
+            '{id:"minecraft:glass_bottle",count:1,Slot:1b}',
+            _potion_entry(2, right),
+        ))
+        commands.append(
+            f"setblock {p(6, 2, r)} {SHELF_BLOCK}[facing={OPPOSITE_DIRECTIONS[face]}]"
+            f"{{Items:[{entries}]}}"
+        )
+    for f, r, items in LABORATORY_CHESTS:
+        facing = RIGHT_DIRECTIONS[face] if r < 0 else LEFT_DIRECTIONS[face]
+        if items[0][0] == "potion":
+            entries = ",".join(
+                _potion_entry(slot, effect)
+                for slot, effect in enumerate(LABORATORY_POTIONS)
+            )
+            nbt = f"{{Items:[{entries}]}}"
+        else:
+            nbt = warehouse_chest_items_snbt(items)
+        commands.append(f"setblock {p(f, 0, r)} minecraft:chest[facing={facing},type=single]{nbt}")
+    return commands
+
+
 def armory_r_extents(width: int = ARMORY_WIDTH) -> tuple[int, int]:
     """Границы интерьера оружейной по оси right (дверь — в клетке right=0)."""
     rmin = -(width // 2)
@@ -4308,6 +4394,11 @@ def _room_geometry(
         outer_far = length + 2
         rmin, rmax = kitchen_r_extents(width)
         rw_min, rw_max = rmin - 1, rmax + 1
+    elif room_type == "laboratory":
+        length = width = 5
+        outer_far = 7
+        rmin, rmax = -2, 2
+        rw_min, rw_max = -3, 3
     elif room_type == "armory":
         length, width = ARMORY_LENGTH, ARMORY_WIDTH
         outer_far = length + 2
@@ -5024,6 +5115,7 @@ def _try_plan_maze(
         "bedroom": 3,
         "kitchen": 4,
         "armory": 5,
+        "laboratory": 5,
     }
     room_types.sort(key=lambda t: room_priority[t])
 
@@ -5137,7 +5229,7 @@ def _try_plan_maze(
             )
             if cand is not None:
                 yield cand, None
-        else:  # bedroom
+        else:  # bedroom, laboratory
             cand = _attach_candidate(
                 parent, door_index, room_type, None, placements
             )
@@ -5521,6 +5613,8 @@ def _room_build_commands(
         return barracks_structure_commands(
             face, origin, placement["barracks"], MAZE_ENTITY_TAG
         )
+    if room_type == "laboratory":
+        return laboratory_structure_commands(face, origin, placement.get("laboratory_candles"))
     if room_type == "armory":
         return armory_structure_commands(
             face, origin, placement["armory"], MAZE_ENTITY_TAG
@@ -5766,6 +5860,8 @@ def _plan_maze_for_build(
         if placement["type"] == "bedroom":
             placement["chest_loot"] = roll_chest_loot(chest_rng)
             placement["armor_loot"] = roll_armor_loot(armor_rng)
+        elif placement["type"] == "laboratory":
+            placement["laboratory_candles"] = roll_laboratory_candles(layout_rng)
     return placements, sum(r["type"] in MAZE_ROOM_TYPES for r in placements)
 
 
@@ -5839,6 +5935,7 @@ def _transform_placements(
                 "kitchen": placement.get("kitchen"),
                 "barracks": placement.get("barracks"),
                 "armory": placement.get("armory"),
+                "laboratory_candles": placement.get("laboratory_candles"),
                 "living_room": placement.get("living_room"),
             }
         )
@@ -6062,6 +6159,8 @@ def _maze_commands(
             _record_library_stats(stats, "maze", placement["library"])
         elif placement["type"] == "warehouse":
             _record_warehouse_stats(stats, "maze", placement["warehouse"])
+        elif placement["type"] == "laboratory":
+            _record_laboratory_stats(stats, "maze")
         elif placement["type"] == "armory":
             _record_armory_stats(stats, "maze", placement["armory"])
         elif placement["type"] == "barracks":
@@ -6251,9 +6350,12 @@ def write_datapack(
     # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
     build_seed = seed if seed is not None else random.getrandbits(64)
     variants: dict[str, dict[str, list[str]]] = {}
+    laboratory_candles = roll_laboratory_candles(random.Random(build_seed))
     for face in DIR_ORDER:
         counts = stats if face == canonical_face else None
+        _record_laboratory_stats(counts, LABORATORY_FUNCTION_NAME)
         rooms = {
+            LABORATORY_FUNCTION_NAME: laboratory_structure_commands(face, (0, 0), laboratory_candles),
             BEDROOM_FUNCTION_NAME: generate_bedroom_commands(
                 seed, face, counts, build_seed=build_seed
             ),
@@ -6304,6 +6406,7 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
         ("warehouse", "Склад", ("warehouse_items",)),
         ("kitchen", "Кухня", ()),
         ("living_room", "Гостиная", ()),
+        ("laboratory", "Лаборатория", ("laboratory_items",)),
         ("armory", "Оружейная", (
             "armory_chest_items", "armory_armor_items", "armory_shelf_items",
         )),
@@ -6924,6 +7027,7 @@ def main() -> None:
         f"/function {NAMESPACE}:{LIVING_ROOM_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{WAREHOUSE_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{KITCHEN_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{LABORATORY_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{ARMORY_FUNCTION_NAME} "
         f"или /function {NAMESPACE}:{BARRACKS_FUNCTION_NAME}"
     )
