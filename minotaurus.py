@@ -108,6 +108,7 @@ LIBRARY_FUNCTION_NAME = "library"  # /function minotaurus:library
 LIVING_ROOM_FUNCTION_NAME = "living_room"  # /function minotaurus:living_room
 WAREHOUSE_FUNCTION_NAME = "warehouse"  # /function minotaurus:warehouse
 KITCHEN_FUNCTION_NAME = "kitchen"  # /function minotaurus:kitchen
+STAIRCASE_FUNCTION_NAME = "staircase_type1"
 BARRACKS_FUNCTION_NAME = "barracks"
 BARRACKS_WIDTH = 8
 BARRACKS_WINDOW_CLEARANCE = 7
@@ -408,7 +409,7 @@ MAZE_DEAD_END_TYPES = (
     "armory",
     "barracks",
 )
-MAZE_DOUBLE_DOOR_ROOM_TYPES = ("living_room",)
+MAZE_DOUBLE_DOOR_ROOM_TYPES = ("living_room", STAIRCASE_FUNCTION_NAME)
 MAZE_CORRIDOR_ROOM_TYPES = (
     "corridor_type1",
     "corridor_type2",
@@ -1249,6 +1250,51 @@ def corridor_cobweb_commands(
                         f"{{cobweb_count:{count},cobweb_pick:{pick_index}}} "
                         f"run setblock {rel(face, fwd, 3, right, origin)} minecraft:cobweb"
                     )
+    return commands
+
+
+def generate_staircase_type1_commands(
+    face: str, origin: tuple[int, int] = (0, 0)
+) -> list[str]:
+    """Полный оборот вокруг опоры 1×2 с подъёмом на 6 блоков."""
+    p = lambda f, y, r: rel(face, f, y, r, origin)  # noqa: E731
+    commands = [
+        f"fill {p(1, -2, -1)} {p(8, 10, 5)} minecraft:stone_bricks",
+        f"fill {p(2, 0, 0)} {p(7, 9, 4)} minecraft:air",
+        f"fill {p(4, 0, 2)} {p(5, 9, 2)} minecraft:stone_bricks",
+        f"fill {p(2, -1, 0)} {p(3, -1, 1)} minecraft:oak_planks",
+    ]
+
+    # Каждый ряд ступеней и каждая площадка опираются на каменное основание.
+    # Координаты прямоугольников заданы парами (вперёд, вправо).
+    for f1, r1, f2, r2, y, direction in (
+        (4, 0, 4, 1, 0, "east"),
+        (5, 0, 5, 1, 1, "east"),
+        (6, 0, 7, 1, 1, None),
+        (6, 2, 7, 2, 2, "south"),
+        (6, 3, 7, 4, 2, None),
+        (5, 3, 5, 4, 3, "west"),
+        (4, 3, 4, 4, 4, "west"),
+        (2, 3, 3, 4, 4, None),
+        (2, 2, 3, 2, 5, "north"),
+        (2, 0, 3, 1, 5, None),
+    ):
+        # Верхняя площадка нависает над входом.
+        if y > 0 and not (y == 5 and direction is None):
+            commands.append(f"fill {p(f1, 0, r1)} {p(f2, y - 1, r2)} minecraft:stone_bricks")
+        block = "oak_planks"
+        if direction:
+            block = f"oak_stairs[facing={rotate_facing(face, direction)},half=bottom]"
+        commands.append(f"fill {p(f1, y, r1)} {p(f2, y, r2)} minecraft:{block}")
+
+    for y in (0, 6):
+        commands.append(f"fill {p(1, y, 0)} {p(1, y + 1, 1)} minecraft:air")
+        commands.append(
+            f"setblock {p(2, y + 2, 0)} minecraft:wall_torch[facing={face}]"
+        )
+    commands.append(
+        f"setblock {p(7, 5, 2)} minecraft:wall_torch[facing={rotate_facing(face, 'west')}]"
+    )
     return commands
 
 
@@ -4044,6 +4090,11 @@ def _room_geometry(
         outer_far = length + 2
         rmin, rmax = armory_r_extents(width)
         rw_min, rw_max = rmin - 1, rmax + 1
+    elif room_type == STAIRCASE_FUNCTION_NAME:
+        length, width = 6, 5
+        outer_far = length + 2
+        rmin, rmax = 0, width - 1
+        rw_min, rw_max = -1, width
     elif room_type == "living_room":
         if living_layout is not None:
             width = living_layout["width"]
@@ -4072,6 +4123,8 @@ def _room_geometry(
     if room_type == "living_room":
         # Вторая створка двойной двери ближней стены.
         near_door["extra_cells"] = [cell(1, -1)]
+    elif room_type == STAIRCASE_FUNCTION_NAME:
+        near_door["extra_cells"] = [cell(1, 1)]
     doors = [near_door]
     if room_type in ("corridor_type1", "corridor_type3", "corridor_type4"):
         doors.append(
@@ -4342,9 +4395,14 @@ def _attach_candidate(
     outward = door["dir"]
     parent_cells = _door_cells(door)
     # Локальные клетки входа новой комнаты относительно её origin.
-    local_cells = (
-        [(1, -1), (1, 0)] if room_type == "living_room" else [(1, 0)]
-    )
+    if room_type == STAIRCASE_FUNCTION_NAME:
+        if parent["type"] != CORRIDOR4_FUNCTION_NAME or len(parent_cells) != 2 or door["used"]:
+            return None
+        local_cells = [(1, 0), (1, 1)]
+    elif room_type == "living_room":
+        local_cells = [(1, -1), (1, 0)]
+    else:
+        local_cells = [(1, 0)]
     fx, fz = DIR_VECTORS[outward]
     rx, rz = DIR_VECTORS[RIGHT_DIRECTIONS[outward]]
     origin_x = (
@@ -4469,29 +4527,24 @@ def _try_plan_maze(
     face: str,
     rng: random.Random,
     flag_color: str | None = None,
+    floor_types: tuple[str, ...] | None = None,
 ) -> list[dict] | None:
-    """Одна попытка сгенерировать связный лабиринт.
-
-    rooms_count — число комнат (не считая коридоров) между входным и
-    выходным коридорами типа 1: спален, библиотек и гостиных. Каждый тип
-    комнаты встречается хотя бы раз. Коридоры добавляются сверх этого
-    числа: по одному каждого типа и дополнительно, если нужно разместить
-    лишние комнаты (тупики — к боковым дверям типа 2/3, гостиные — к
-    двойным дверям типа 4).
-    """
-    room_types = list(MAZE_ROOM_TYPES)
-    for _ in range(rooms_count - len(MAZE_ROOM_TYPES)):
-        room_types.append(rng.choice(MAZE_ROOM_TYPES))
-
-    # Коридоры сверх базовых: по одному типу 4 на каждую гостиную,
+    """Планирует один этаж. В многоэтажном режиме состав этажа задан заранее."""
+    if floor_types is None:
+        room_types = list(MAZE_ROOM_TYPES)
+        for _ in range(rooms_count - len(MAZE_ROOM_TYPES)):
+            room_types.append(rng.choice(MAZE_ROOM_TYPES))
+    else:
+        room_types = list(floor_types)
+    # По одному коридору типа 4 на каждую гостиную и лестницу,
     # боковые двери типов 2 и 3 — на каждую комнату-тупик с запасом одна
     # дверь. Тип 3 длиннее и уже, поэтому дополнительными разделителями
     # между типом 2 и широким типом 4 служат именно коридоры типа 3.
     dead_end_count = sum(room_types.count(t) for t in MAZE_DEAD_END_TYPES)
-    living_room_count = sum(
+    double_door_count = sum(
         room_types.count(t) for t in MAZE_DOUBLE_DOOR_ROOM_TYPES
     )
-    type4_count = max(1, living_room_count)
+    type4_count = max(1, double_door_count)
     side_needed = dead_end_count + 1
     best_counts: tuple[int, int, int] | None = None
     best_total: int | None = None
@@ -4559,7 +4612,8 @@ def _try_plan_maze(
             )
             rng.shuffle(lengths)
             # Длинные коридоры дают больше места для комнат у боковых дверей.
-            lengths.sort(reverse=True)
+            if floor_types is None:
+                lengths.sort(reverse=True)
             for length in lengths:
                 cand = _attach_candidate(
                     parent, door_index, "corridor_type1", length, placements
@@ -4571,7 +4625,8 @@ def _try_plan_maze(
                 range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1)
             )
             rng.shuffle(lengths)
-            lengths.sort(reverse=True)
+            if floor_types is None:
+                lengths.sort(reverse=True)
             sides = list(CORRIDOR3_DOOR_SIDES)
             rng.shuffle(sides)
             for length in lengths:
@@ -4585,7 +4640,8 @@ def _try_plan_maze(
         elif room_type == "corridor_type4":
             lengths = list(CORRIDOR4_LENGTHS)
             rng.shuffle(lengths)
-            lengths.sort(reverse=True)
+            if floor_types is None:
+                lengths.sort(reverse=True)
             sides = list(CORRIDOR4_DOOR_SIDES)
             rng.shuffle(sides)
             for length in lengths:
@@ -4604,7 +4660,8 @@ def _try_plan_maze(
                 for turn_side in CORRIDOR5_TURN_SIDES
             ]
             rng.shuffle(options)
-            options.sort(key=lambda opt: opt[1], reverse=True)
+            if floor_types is None:
+                options.sort(key=lambda opt: opt[1], reverse=True)
             for width, length, turn_side in options:
                 cand = _attach_candidate(
                     parent, door_index, "corridor_type5", length,
@@ -4711,6 +4768,7 @@ def _try_plan_maze(
     # библиотеки (5–10), затем спальни (3x3) и кухни (5x5).
     rng.shuffle(room_types)
     room_priority = {
+        STAIRCASE_FUNCTION_NAME: -1,
         "living_room": -1,
         "barracks": 0,
         "warehouse": 1,
@@ -4728,7 +4786,11 @@ def _try_plan_maze(
         compact: bool = False,
     ):
         parent = placements[parent_index]
-        if room_type in MAZE_DOUBLE_DOOR_ROOM_TYPES:
+        if room_type == STAIRCASE_FUNCTION_NAME:
+            cand = _attach_candidate(parent, door_index, room_type, None, placements)
+            if cand is not None:
+                yield cand, None
+        elif room_type == "living_room":
             sizes = [
                 (width, length)
                 for width in LIVING_ROOM_SIZES
@@ -4859,7 +4921,7 @@ def _try_plan_maze(
         elif room_type == "barracks":
             length, side = meta
             placements[idx]["barracks"] = roll_barracks_layout(rng, length, side)
-        elif room_type in MAZE_DOUBLE_DOOR_ROOM_TYPES:
+        elif room_type == "living_room":
             placements[idx]["living_room"] = meta
         return idx
 
@@ -5024,12 +5086,12 @@ def _maze_square_score(placements: list[dict]) -> tuple[int, int]:
 
 
 def _try_plan_maze_worker(
-    task: tuple[int, int, str, str | None],
+    task: tuple[int, int, str, str | None, tuple[str, ...] | None],
 ) -> list[dict] | None:
     """Обёртка для параллельного запуска _try_plan_maze в процессе-воркере."""
-    attempt_seed, rooms_count, face, flag_color = task
+    attempt_seed, rooms_count, face, flag_color, floor_types = task
     return _try_plan_maze(
-        rooms_count, face, random.Random(attempt_seed), flag_color
+        rooms_count, face, random.Random(attempt_seed), flag_color, floor_types
     )
 
 
@@ -5042,6 +5104,14 @@ def _maze_worker_count() -> int:
     return max(1, cores - 1)
 
 
+def _corridor_layout(plan: list[dict]) -> tuple:
+    """Сравниваем планы до поворота и смещения к лестнице."""
+    return tuple(
+        (r["type"], r["origin"], r["face"], r["length"], r["width"], r["turn_side"])
+        for r in plan if r["type"] in MAZE_CORRIDOR_ROOM_TYPES
+    )
+
+
 def _plan_maze(
     rooms_count: int,
     face: str,
@@ -5049,6 +5119,8 @@ def _plan_maze(
     attempts: int = 1000,
     flag_color: str | None = None,
     progress: Callable[[int, int], None] | None = None,
+    floor_types: tuple[str, ...] | None = None,
+    previous_layouts: set[tuple] | None = None,
 ) -> list[dict]:
     if rooms_count < MAZE_MIN_ROOMS:
         raise ValueError(
@@ -5070,7 +5142,7 @@ def _plan_maze(
     workers = _maze_worker_count()
     if workers > 1 and attempts > 1:
         tasks = [
-            (attempt_seed, rooms_count, face, flag_color)
+            (attempt_seed, rooms_count, face, flag_color, floor_types)
             for attempt_seed in attempt_seeds
         ]
         with ProcessPoolExecutor(max_workers=min(workers, attempts)) as pool:
@@ -5087,7 +5159,7 @@ def _plan_maze(
     else:
         for attempt, attempt_seed in enumerate(attempt_seeds, start=1):
             results[attempt] = _try_plan_maze(
-                rooms_count, face, random.Random(attempt_seed), flag_color
+                rooms_count, face, random.Random(attempt_seed), flag_color, floor_types
             )
             done += 1
             if progress is not None:
@@ -5096,6 +5168,8 @@ def _plan_maze(
     for attempt in range(1, attempts + 1):
         placements = results[attempt]
         if placements is None:
+            continue
+        if previous_layouts and _corridor_layout(placements) in previous_layouts:
             continue
         score = _maze_square_score(placements)
         if best_score is None or score < best_score:
@@ -5116,6 +5190,8 @@ def _room_build_commands(
     room_type = placement["type"]
     face = placement["face"]
     origin = placement["origin"]
+    if room_type == STAIRCASE_FUNCTION_NAME:
+        return generate_staircase_type1_commands(face, origin)
     if room_type == "bedroom":
         return (
             bedroom_structure_commands(
@@ -5225,6 +5301,7 @@ def _plan_maze_for_build(
     rooms_count: int | None,
     flag_color: str | None = None,
     progress: Callable[[int, int], None] | None = None,
+    floors: int = 1,
 ) -> tuple[list[dict], int]:
     """Планирует канонический лабиринт и возвращает (комнаты, число комнат).
 
@@ -5239,13 +5316,37 @@ def _plan_maze_for_build(
         if flag_color is not None
         else layout_rng.choice(BANNER_COLORS)
     )
-    placements = _plan_maze(
-        rooms_count,
-        face,
-        layout_rng,
-        flag_color=resolved_flag_color,
-        progress=progress,
-    )
+    if floors == 1:
+        placements = _plan_maze(
+            rooms_count, face, layout_rng, flag_color=resolved_flag_color, progress=progress
+        )
+    else:
+        types = list(MAZE_ROOM_TYPES)
+        types.extend(layout_rng.choice(MAZE_ROOM_TYPES) for _ in range(rooms_count - len(types)))
+        layout_rng.shuffle(types)
+        plans = []
+        previous_layouts = set()
+        attempts = max(128, 1000 // floors)
+        for level in range(floors):
+            floor_types = types[level::floors]
+            # На промежуточном этаже резервируем два разных лестничных пролёта.
+            if level > 0:
+                floor_types.append(STAIRCASE_FUNCTION_NAME)
+            if level < floors - 1:
+                floor_types.append(STAIRCASE_FUNCTION_NAME)
+
+            def report(done: int, total: int, level=level) -> None:
+                if progress is not None:
+                    progress(level * total + done, floors * total)
+
+            plan = _plan_maze(
+                rooms_count, face, layout_rng, attempts=attempts,
+                flag_color=resolved_flag_color, progress=report, floor_types=tuple(floor_types),
+                previous_layouts=previous_layouts,
+            )
+            previous_layouts.add(_corridor_layout(plan))
+            plans.append(plan)
+        placements = _stack_floors(plans)
     # Содержимое сундуков спален выбирается при сборке, поэтому оно
     # одинаково во всех вариантах по сторонам света и попадает в статистику.
     chest_rng = (
@@ -5313,6 +5414,7 @@ def _transform_placements(
         transformed.append(
             {
                 "type": placement["type"],
+                "y": placement.get("y", 0),
                 "face": _rotate_direction(placement["face"], steps),
                 "origin": tr(placement["origin"]),
                 "length": placement["length"],
@@ -5347,7 +5449,11 @@ def _maze_room_commands(
             f"# Комната {index}: {placement['type']} "
             f"(face {placement['face']}, origin {origin[0]},{origin[1]})"
         )
-        commands += _room_build_commands(placement, decor_rng)
+        y = placement.get("y", 0)
+        for command in _room_build_commands(placement, decor_rng):
+            if y and not command.lstrip().startswith("#"):
+                command = f"execute positioned ~ ~{y} ~ run {command}"
+            commands.append(command)
     # Закладываем неиспользованные проёмы, кроме входа и выхода.
     for placement in placements:
         for door in placement["doors"]:
@@ -5356,7 +5462,7 @@ def _maze_room_commands(
             for cell in [door["cell"], *door.get("extra_cells", [])]:
                 for y in (0, 1):
                     commands.append(
-                        f"setblock ~{cell[0]} ~{y} ~{cell[1]} "
+                        f"setblock ~{cell[0]} ~{placement.get('y', 0) + y} ~{cell[1]} "
                         "minecraft:stone_bricks"
                     )
     return commands
@@ -5409,16 +5515,58 @@ def _inline_yaw_commands(variants: dict[str, list[str]]) -> list[str]:
     return commands
 
 
+FLOOR_HEIGHT = 6
+
+
+def _stack_floors(plans: list[list[dict]]) -> list[dict]:
+    """Совмещает лестничные шахты соседних этажей поворотом и переносом."""
+    levels = []
+    up = None
+    for level, plan in enumerate(plans):
+        if up is not None:
+            # Первая шахта верхнего плана — место выхода предыдущей лестницы.
+            down = next(r for r in plan if r["type"] == STAIRCASE_FUNCTION_NAME)
+            steps = (DIR_INDEX[up["face"]] - DIR_INDEX[down["face"]]) % 4
+            x, z = _rotate_cell(down["origin"], steps)
+            shift = (up["origin"][0] - x, up["origin"][1] - z)
+            plan = _transform_placements(plan, down["face"], up["face"], shift)
+        rooms = []
+        skip_down = level > 0
+        up = None
+        for room in plan:
+            room["y"] = level * FLOOR_HEIGHT
+            if room["type"] == STAIRCASE_FUNCTION_NAME:
+                if skip_down:
+                    skip_down = False
+                else:
+                    up = room
+                continue
+            for door in room["doors"]:
+                if door["role"] == "entrance" and level > 0:
+                    door["role"] = None
+                if door["role"] == "exit" and level < len(plans) - 1:
+                    door["role"] = None
+            rooms.append(room)
+        # Стены обоих коридоров должны быть готовы до прорезания проёмов.
+        if up is not None:
+            rooms.append(up)
+        levels.append(rooms)
+    # Подпол верхнего этажа, включая лестницу, не должен перекрыть
+    # высокие комнаты снизу. Поэтому строим этажи сверху вниз.
+    return [room for rooms in reversed(levels) for room in rooms]
+
+
 def _build_maze_variants(
     seed: int | None,
     canonical_face: str,
     rooms_count: int | None,
     flag_color: str | None = None,
     progress: Callable[[int, int], None] | None = None,
+    floors: int = 1,
 ) -> tuple[int, dict[str, list[dict]]]:
     """Строит размещения комнат для всех 4 направлений взгляда."""
     base_placements, planned_rooms = _plan_maze_for_build(
-        seed, canonical_face, rooms_count, flag_color, progress=progress
+        seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors
     )
     variants: dict[str, list[dict]] = {}
     for target_face in DIR_ORDER:
@@ -5515,13 +5663,16 @@ def _demaze_commands(
             zs = [cell[1] for cell in placement["footprint"]]
             if placement["type"] in ("living_room", "kitchen", "barracks"):
                 top_y = 5
+            elif placement["type"] == STAIRCASE_FUNCTION_NAME:
+                top_y = 10
             elif placement["type"] == "armory":
                 top_y = ARMORY_HEIGHT
             else:
                 top_y = 4
+            y = placement.get("y", 0)
             body.append(
-                f"fill ~{min(xs)} ~-2 ~{min(zs)} "
-                f"~{max(xs)} ~{top_y} ~{max(zs)} minecraft:air"
+                f"fill ~{min(xs)} ~{y - 2} ~{min(zs)} "
+                f"~{max(xs)} ~{y + top_y} ~{max(zs)} minecraft:air"
             )
         variant_commands[direction] = body
     commands += _inline_yaw_commands(variant_commands)
@@ -5595,6 +5746,7 @@ def write_datapack(
     stats: dict | None = None,
     flag_color: str | None = None,
     progress: Callable[[int, int], None] | None = None,
+    floors: int = 1,
 ) -> list[Path]:
     """Создаёт готовый к установке датапак и возвращает пути к его файлам.
 
@@ -5603,6 +5755,8 @@ def write_datapack(
     progress — необязательный обработчик прогресса планирования лабиринта
     (вызывается с (сделано, всего)).
     """
+    if floors < 1:
+        raise ValueError("Количество этажей должно быть положительным")
     meta_path = datapack_dir / "pack.mcmeta"
     function_dir = datapack_dir / "data" / NAMESPACE / "function"
     maze_path = function_dir / f"{FUNCTION_NAME}.mcfunction"
@@ -5624,7 +5778,7 @@ def write_datapack(
     # План строится один раз и используется и для maze, и для demaze.
     canonical_face = "east"
     built_variants = _build_maze_variants(
-        seed, canonical_face, rooms_count, flag_color, progress=progress
+        seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors
     )
     maze_commands, _ = _maze_commands(
         seed, canonical_face, rooms_count, stats, flag_color, built_variants
@@ -5658,6 +5812,7 @@ def write_datapack(
             CORRIDOR5_FUNCTION_NAME: generate_corridor_type5_commands(
                 seed, face, build_seed=build_seed
             ),
+            STAIRCASE_FUNCTION_NAME: generate_staircase_type1_commands(face),
             LIBRARY_FUNCTION_NAME: generate_library_commands(build_seed, face, counts),
             LIVING_ROOM_FUNCTION_NAME: generate_living_room_commands(
                 build_seed, face, flag_color
@@ -5912,18 +6067,24 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--floors", type=int, default=1, metavar="N",
+        help="число этажей лабиринта (по умолчанию 1)",
+    )
+    parser.add_argument(
         "--rooms",
         type=int,
         default=None,
         metavar="N",
         help=(
-            "число комнат лабиринта, не считая коридоров (по умолчанию "
+            "общее число комнат на всех этажах, не считая коридоров (по умолчанию "
             f"минимально необходимое — {MAZE_MIN_ROOMS}: по одной каждого "
             f"типа — {MAZE_ROOM_TYPES_TEXT}); каждый тип комнаты встречается "
             "хотя бы раз; коридоры и вход/выход добавляются сверх этого числа"
         ),
     )
     args = parser.parse_args()
+    if args.floors < 1:
+        parser.error("--floors должно быть не меньше 1")
     if args.rooms is not None and args.rooms < MAZE_MIN_ROOMS:
         parser.error(
             f"--rooms должно быть не меньше {MAZE_MIN_ROOMS} "
@@ -5947,12 +6108,12 @@ def main() -> None:
         print(f"Цвет флагов: {args.color}")
     rooms_count = args.rooms if args.rooms is not None else MAZE_MIN_ROOMS
     print(
-        f"Rooms: {rooms_count} комнат (не считая коридоров; "
+        f"Этажей: {args.floors}, всего {rooms_count} комнат (не считая коридоров; "
         "коридоры и вход/выход добавляются сверх этого числа)"
     )
     stats: dict = {}
     progress = ProgressBar(
-        f"Генерация лабиринта ({rooms_count} комнат)"
+        f"Генерация лабиринта ({args.floors} эт., {rooms_count} комнат всего)"
     )
     try:
         paths = write_datapack(
@@ -5962,6 +6123,7 @@ def main() -> None:
             stats,
             args.color,
             progress=progress.update,
+            floors=args.floors,
         )
     finally:
         progress.close()
@@ -5985,6 +6147,7 @@ def main() -> None:
         f"/function {NAMESPACE}:{CORRIDOR3_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{CORRIDOR4_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{CORRIDOR5_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{STAIRCASE_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{LIBRARY_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{LIVING_ROOM_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{WAREHOUSE_FUNCTION_NAME}, "
