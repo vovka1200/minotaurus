@@ -23,6 +23,7 @@ ROOM_STYLES = {
     "corridor_type3": ("Коридор 3", "#20c8dc"),
     "corridor_type4": ("Коридор 4", "#6260ef"),
     "corridor_type5": ("Коридор 5", "#af49b6"),
+    "bridge_type1": ("Мост 1", "#c68b58"),
     "staircase_type1": ("Лестница 1", "#f47725"),
     "staircase_type2": ("Лестница 2", "#b46536"),
     "staircase_type3": ("Лестница 3", "#e9c834"),
