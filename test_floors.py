@@ -1086,25 +1086,91 @@ class FloorTests(unittest.TestCase):
 
         lower = room(0, (0, 0))
         lower["protected"] = {(0, 0), (1, 0)}
-        near = room(14, (2, 1), (3, 1))
-        far = room(14, (1, 2))
-        higher = room(28, (2, 1))
+        near = room(14, (2, 1), (3, 1), (2, 0), (3, 0))
+        far = room(14, (1, 2), (0, 2), (1, 3), (0, 3))
+        higher = room(28, *near["footprint"])
         placements = [near, far, lower, higher]
         for material in ("stone", "air"):
             self.assertCountEqual(maze._fill_under_commands(placements, material), [
-                f"fill ~1 ~-2 ~2 ~1 ~11 ~2 {material}",
-                f"fill ~2 ~19 ~1 ~2 ~25 ~1 {material}",
+                f"fill ~0 ~-2 ~2 ~1 ~11 ~2 {material}",
+                f"fill ~0 ~-2 ~3 ~1 ~11 ~3 {material}",
+                f"fill ~2 ~19 ~0 ~3 ~25 ~0 {material}",
+                f"fill ~2 ~19 ~1 ~3 ~25 ~1 {material}",
+            ])
+
+    def test_extend_entrance_through_fill(self):
+        for count in (1, 3):
+            start = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
+            start["doors"][0]["role"] = "entrance"
+            upper = []
+            for n in range(count):
+                room = maze._room_geometry("corridor_type2", "west", (1 - 8*n, 0), 7)
+                room["y"] = 7
+                upper.append(room)
+            with patch.object(maze, "_plan_maze_for_build", return_value=(upper + [start], 0)):
+                _, plain = maze._build_maze_variants(42, "east", 0)
+                built = maze._build_maze_variants(42, "east", 0, fill_under=True)
+            self.assertEqual(len(plain["east"]), count + 1)
+            for face, rooms in built[1].items():
+                added = rooms[count+1:]
+                self.assertEqual(len(added), 1 if count == 1 else 2)
+                for previous, part in zip(rooms[count:], added):
+                    self.assertTrue(maze.CORRIDOR_MIN_LENGTH <= part["length"] <= maze.CORRIDOR_MAX_LENGTH)
+                    shared = part["doors"][0]
+                    self.assertTrue(shared["used"])
+                    self.assertTrue(any(d["cell"] == shared["cell"] and d["used"]
+                                        for d in previous["doors"]))
+                entry, = [d for r in rooms for d in r["doors"] if d["role"] == "entrance"]
+                self.assertEqual(entry["cell"], maze.DIR_VECTORS[face])
+                self.assertEqual(entry["dir"], maze.OPPOSITE_DIRECTIONS[face])
+                clear = maze._exit_clear_cells(entry)
+                self.assertTrue(all(clear.isdisjoint(r["footprint"]) for r in rooms))
+            stats = {}
+            functions = maze.maze_functions(42, 0, built, True, stats)
+            self.assertEqual(stats["maze"]["markers"]["entrance"], (1, 0.5, 0))
+            self.assertTrue(any(line.startswith("fill ~1 ~-2 ~-2 ") and line.endswith(" minecraft:air")
+                                for line in functions["demaze"][1]["east"]))
+
+    def test_extend_entrance_turns_around_ground_room(self):
+        start = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
+        start["doors"][0]["role"] = "entrance"
+        obstacle = maze._room_geometry("corridor_type1", "west", (-6, 0), 5)
+        upper = maze._room_geometry("corridor_type2", "west", (1, 0), 5)
+        upper["y"] = 7
+        rooms = maze._extend_entrance([upper, start, obstacle], "east")
+        self.assertEqual([r["type"] for r in rooms[3:]], ["corridor_type2", "corridor_type1"])
+        self.assertTrue(all(r["footprint"].isdisjoint(rooms[2]["footprint"]) for r in rooms[3:]))
+        self.assertEqual(rooms[-1]["doors"][1]["cell"], (1, 0))
+
+    def test_clear_entrance_needs_no_extension(self):
+        start = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
+        start["doors"][0]["role"] = "entrance"
+        upper = maze._room_geometry("corridor_type1", "west", (1, 0), 5)
+        upper["y"] = 7
+        rooms = [upper, start]
+        self.assertIs(maze._extend_entrance(rooms, "east"), rooms)
+
+    def test_fill_under_skips_one_block_strips(self):
+        upper = dict(type="bedroom", y=14, protected=set(), doors=[],
+                     footprint={(x, z) for x in range(2) for z in range(2)}
+                               | {(2, 0), (3, 0), (0, 2), (0, 3), (5, 5)})
+        lower = dict(type="bedroom", y=0, protected=set(), doors=[], footprint={(1, 1)})
+        for material in ("stone", "air"):
+            self.assertEqual(maze._fill_under_commands([upper, lower], material), [
+                f"fill ~0 ~5 ~{z} ~1 ~11 ~{z} {material}" for z in range(2)
             ])
 
     def test_fill_under_leaves_entire_gap_above_courtyard(self):
         for kind in maze.MAZE_COURTYARD_TYPES:
             def level(room_type, y):
-                return dict(type=room_type, y=y, footprint={(0, 0)}, protected=set(), doors=[])
+                return dict(type=room_type, y=y, footprint={(0, 0), (1, 0), (0, 1), (1, 1)}, protected=set(), doors=[])
 
             rooms = [level(kind, 7), level("bedroom", 35), level("bedroom", 49)]
             self.assertEqual(maze._fill_under_commands(rooms, "stone"), [
-                "fill ~0 ~-2 ~0 ~0 ~4 ~0 stone",
-                "fill ~0 ~40 ~0 ~0 ~46 ~0 stone",
+                "fill ~0 ~-2 ~0 ~1 ~4 ~0 stone",
+                "fill ~0 ~-2 ~1 ~1 ~4 ~1 stone",
+                "fill ~0 ~40 ~0 ~1 ~46 ~0 stone",
+                "fill ~0 ~40 ~1 ~1 ~46 ~1 stone",
             ], kind)
 
     def test_square_yards_follow_fill_switch(self):
@@ -1676,12 +1742,14 @@ class FloorTests(unittest.TestCase):
         rooms = [upper, lower]
         self.assertEqual(maze._fill_under_commands(rooms, "minecraft:stone_bricks"), [])
         self.assertEqual(maze._fill_under_commands(rooms, "minecraft:air"), [])
-        # Соседний столбец заполнения доходит до нижней ступени на y=1.
+        # Одиночный столбец отбрасывается и не служит опорой.
         neighbor = dict(type="bedroom", y=7, doors=[], protected=set(), footprint={(8, 1)})
         rooms.append(neighbor)
+        self.assertEqual(maze._fill_under_commands(rooms, "minecraft:stone_bricks"), [])
+        neighbor["footprint"].update({(8, 0), (9, 0), (9, 1)})
         build = maze._fill_under_commands(rooms, "minecraft:stone_bricks")
         self.assertEqual(sum("stone_brick_stairs" in c for c in build), 4)
-        self.assertIn("fill ~8 ~-2 ~1 ~8 ~4 ~1 minecraft:stone_bricks", build)
+        self.assertIn("fill ~8 ~-2 ~1 ~9 ~4 ~1 minecraft:stone_bricks", build)
         self.assertEqual(maze._fill_under_commands(rooms, "minecraft:air"),
                          [c.rsplit(" ", 1)[0] + " minecraft:air" for c in build])
         # Отменённое заполнение соседа опорой не считается.

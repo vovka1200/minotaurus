@@ -6658,12 +6658,8 @@ def _diagonal_supports(placements, gaps, directions, anchors, remove):
     return commands
 
 
-def _fill_under_commands(
-    placements: list[dict], material: str, *, fill_under: bool = True
-) -> list[str]:
-    """Строит подпорки и, по запросу, заполнение под помещениями."""
-    if all(_vertical_bounds(room)[0] <= -2 for room in placements):
-        return []
+def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
+    """Рассчитывает кладку и места для подпорок до выпуска команд."""
     columns = defaultdict(list)
     owners = defaultdict(list)
     windows = defaultdict(list)
@@ -6704,7 +6700,7 @@ def _fill_under_commands(
                 for dz in (-1, 0, 1):
                     windows[x + dx, z + dz].append((y, top, inward.get((x, z))))
         for door in room["doors"]:
-            if door["role"] in ("entrance", "exit"):
+            if door["role"] == "exit" or (reserve_entrance and door["role"] == "entrance"):
                 for cell in _exit_clear_cells(door):
                     columns[cell].append((y, top, False, False))
 
@@ -6753,20 +6749,18 @@ def _fill_under_commands(
 
     # Если кладка мешает окну, оставляем для подпорок только свободные
     # промежутки, примыкающие к подполу.
-    rows = defaultdict(list)
+    fill_ranges = defaultdict(list)
     gaps = defaultdict(dict)
     supports = blocked | supports_only
     for (x, z), low, high, rooms in candidates:
         # Общую стену с коридором заполняем со стороны комнаты:
         # она служит опорой для ступеней на краю свободного пролёта.
         if fill_under and blocked.isdisjoint(rooms) and not supports_only.issuperset(rooms):
-            rows[low, high, z].append(x)
-            anchors[x, z].append((low, high))
+            fill_ranges[low, high].append((x, z))
         else:
             for index in rooms:
                 if index in supports and high == _vertical_bounds(placements[index])[0] - 1:
                     gaps[index][x, z] = low
-    remove = material in ("air", "minecraft:air")
     commands = []
     for index in sorted(square_yards & blocked):
         room = placements[index]
@@ -6781,8 +6775,7 @@ def _fill_under_commands(
         cx, cz = ox + mid * fx, oz + mid * fz
         for (x, z), low in free.items():
             if max(abs(x - cx), abs(z - cz)) <= 1:
-                rows[low, top, z].append(x)
-                anchors[x, z].append((low, top))
+                fill_ranges[low, top].append((x, z))
 
         # Четыре стороны юбки, каждая включает один внешний угол.
         for facing, (dx, dz, rx, rz) in FACE_VECTORS.items():
@@ -6795,6 +6788,37 @@ def _fill_under_commands(
                 stair = "air" if remove else f"stone_brick_stairs[half=top,facing={facing}{shape}]"
                 commands.append(f"setblock ~{x} ~{top} ~{z} minecraft:{stair}")
 
+    # Между границами промежутков сечение кладки постоянно.
+    # Оставляем только клетки, входящие хотя бы в один квадрат 2×2.
+    levels = sorted({y for low, high in fill_ranges for y in (low, high + 1)})
+    rows = defaultdict(list)
+    active = {}
+    for y in levels:
+        layer = {cell for (low, high), cells in fill_ranges.items()
+                 if low <= y <= high for cell in cells}
+        wide = set()
+        for x, z in layer:
+            if (x + 1, z) in layer and (x, z + 1) in layer and (x + 1, z + 1) in layer:
+                wide.update(((x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)))
+        # Объединяем соседние по высоте участки и учитываем их как опору.
+        for x, z in active.keys() - wide:
+            bottom = active.pop((x, z))
+            rows[bottom, y - 1, z].append(x)
+            anchors[x, z].append((bottom, y - 1))
+        for cell in wide:
+            active.setdefault(cell, y)
+
+    return rows, gaps, directions, anchors, commands
+
+
+def _fill_under_commands(
+    placements: list[dict], material: str, *, fill_under: bool = True
+) -> list[str]:
+    """Строит подпорки и, по запросу, заполнение под помещениями."""
+    if all(_vertical_bounds(room)[0] <= -2 for room in placements):
+        return []
+    remove = material in ("air", "minecraft:air")
+    rows, gaps, directions, anchors, commands = _under_layout(placements, fill_under, remove)
     # Соседние столбцы одинаковой высоты объединяем в одну команду fill.
     for (bottom, top, z), xs in sorted(rows.items()):
         xs.sort()
@@ -7303,6 +7327,88 @@ def _add_roof_exit(placements: list[dict]) -> bool:
     return False
 
 
+def _extend_entrance(placements, face):
+    """Выводит вход из-под кладки, сохраняя привязку двери к игроку."""
+    entry = next(((room, i) for room in placements for i, door in enumerate(room["doors"])
+                  if door["role"] == "entrance"), None)
+    if entry is None or all(_vertical_bounds(r)[0] <= -2 for r in placements):
+        return placements
+    start, index = entry
+    door = start["doors"][index]
+    # Проверяем, где оказалась бы кладка без выреза перед старой дверью.
+    rows, *_ = _under_layout(placements, True, False, reserve_entrance=False)
+    masonry = {(x, z) for (low, high, z), xs in rows.items()
+               if low <= 1 and high >= 0 for x in xs}
+
+    def blocked(portal):
+        x, z = portal["cell"]
+        dx, dz = DIR_VECTORS[portal["dir"]]
+        # Учитываем и стену сразу за свободной площадкой.
+        return any((x + n * dx, z + n * dz) in masonry
+                   for n in range(1, MAZE_EXIT_CLEAR_SIZE + 2))
+
+    if not blocked(door):
+        return placements
+    ground = [r for r in placements if _vertical_bounds(r)[0] <= 4 and _vertical_bounds(r)[1] >= -2]
+    occupied = set()
+    for room in ground:
+        occupied.update(room["footprint"], room["protected"])
+        for d in room["doors"]:
+            if d["role"] == "exit":
+                occupied.update(_exit_clear_cells(d))
+
+    def straight(parent, side, chain):
+        # Ищем ближайший свободный торец. Длинный участок разбиваем так,
+        # чтобы у последней секции тоже хватило места для трёх блоков внутри.
+        portal = parent["doors"][side]
+        x, z = portal["cell"]
+        dx, dz = DIR_VECTORS[portal["dir"]]
+        minimum, maximum = CORRIDOR_MIN_LENGTH + 1, CORRIDOR_MAX_LENGTH + 1
+        distance = minimum
+        while True:
+            end = dict(portal, cell=(x + dx * distance, z + dz * distance))
+            if not blocked(end) and occupied.isdisjoint(_exit_clear_cells(end)):
+                break
+            distance += 1
+        while distance:
+            step = distance if distance <= maximum else min(maximum, distance - minimum)
+            part = _attach_candidate(parent, side, "corridor_type1", step - 1, ground + chain)
+            if part is None or (part["footprint"] - portal["wall"]) & occupied:
+                return None
+            chain.append(part)
+            parent, side = part, 1
+            portal = part["doors"][side]
+            distance -= step
+        return chain
+
+    chain = straight(start, index, [])
+    if not chain:
+        # Если прямо стоит нижняя комната, пробуем повернуть на площадке.
+        junction = _attach_candidate(start, index, CORRIDOR2_FUNCTION_NAME, 3, ground)
+        if junction is None or (junction["footprint"] - door["wall"]) & occupied:
+            return placements
+        for side in (2, 3):
+            chain = straight(junction, side, [junction])
+            if chain:
+                junction["doors"][side]["used"] = True
+                break
+        if not chain:
+            return placements
+
+    door.update(role=None, used=True)
+    for part in chain:
+        part.update(y=0, floor_y=0)
+        part["doors"][0]["used"] = True
+        if part["type"] == "corridor_type1":
+            part["doors"][1]["used"] = True
+    outer = chain[-1]["doors"][1]
+    outer.update(role="entrance", used=False)
+    inward = OPPOSITE_DIRECTIONS[outer["dir"]]
+    dx, dz = DIR_VECTORS[face]
+    x, z = _rotate_cell(outer["cell"], DIR_INDEX[face] - DIR_INDEX[inward])
+    return _transform_placements(placements + chain, inward, face, (dx - x, dz - z))
+
+
 def _build_maze_variants(
     seed: int | None,
     canonical_face: str,
@@ -7314,12 +7420,15 @@ def _build_maze_variants(
     stage: StageReporter = _ignore_stage,
     room_plan: RoomPlan | None = None,
     roof_exit: bool = False,
+    fill_under: bool = False,
 ) -> tuple[int, dict[str, list[dict]]]:
     """Строит размещения комнат для всех 4 направлений взгляда."""
     base_placements, planned_rooms = _plan_maze_for_build(
         seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors,
         retry=retry, stage=stage, room_plan=room_plan, roof_exit=roof_exit,
     )
+    if fill_under:
+        base_placements = _extend_entrance(base_placements, canonical_face)
     variants: dict[str, list[dict]] = {}
     stage(72, "Подготовка четырёх направлений")
     for target_face in DIR_ORDER:
@@ -7346,7 +7455,7 @@ def _maze_commands(
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
         built = _build_maze_variants(
-            seed, canonical_face, rooms_count, flag_color
+            seed, canonical_face, rooms_count, flag_color, fill_under=fill_under
         )
     planned_rooms, variants = built
     if stats is not None:
@@ -7435,7 +7544,7 @@ def _demaze_commands(
     """Возвращает (команды demaze.mcfunction, N)."""
     if built is None:
         built = _build_maze_variants(
-            seed, canonical_face, rooms_count, flag_color
+            seed, canonical_face, rooms_count, flag_color, fill_under=fill_under
         )
     planned_rooms, variants = built
     commands = [
@@ -7660,7 +7769,7 @@ def write_datapack(
     canonical_face = "east"
     built_variants = _build_maze_variants(
         seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors,
-        retry=retry, stage=stage, room_plan=room_plan, roof_exit=roof_exit,
+        retry=retry, stage=stage, room_plan=room_plan, roof_exit=roof_exit, fill_under=fill_under,
     )
     # При явном выборе используем для маршей на крыше ту же замену, что и внутри.
     roof_step = "stone_brick_stairs" if stairs == "default" else "oak_stairs"

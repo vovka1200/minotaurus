@@ -130,7 +130,7 @@ def generate(case, fill):
     # Один процесс на сборку, те же попытки и порядок выбора планов, что в GUI.
     maze._maze_worker_count = lambda: 1
     floors, seed, rooms = case
-    built = maze._build_maze_variants(seed, "east", rooms, floors=floors)
+    built = maze._build_maze_variants(seed, "east", rooms, floors=floors, fill_under=fill)
     return built[0], maze.maze_functions(seed, rooms, built, fill)
 
 
