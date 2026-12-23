@@ -9,6 +9,7 @@ ROOM_STYLES = {
     "library": ("Библиотека", "#4988ee"),
     "warehouse": ("Склад", "#e4a126"),
     "kitchen": ("Кухня", "#12b59f"),
+    "balcony_type1": ("Балкон 1", "#d582ce"),
     "living_room": ("Гостиная", "#a46bef"),
     "laboratory": ("Лаборатория", "#b94fbc"),
     "armory": ("Оружейная", "#e54737"),
@@ -74,8 +75,6 @@ def add_highlight_controls(preview, view):
         for kind, check in checks.items():
             check.set_sensitive(bool(counts.get(kind, 0)))
             check.get_child().set_markup(f"{label(kind)}  ({counts.get(kind, 0)})")
-            if not counts.get(kind, 0):
-                check.set_active(False)
         refresh()
 
     clear.connect("clicked", deselect)
@@ -83,7 +82,7 @@ def add_highlight_controls(preview, view):
     return update
 
 
-def surface_blocks(commands, prefix, regions=(), groups=None):
+def surface_blocks(commands, prefix, regions=(), groups=None, *, stage=None):
     blocks = {}
     for line in commands:
         if not line.startswith(prefix):
@@ -99,6 +98,8 @@ def surface_blocks(commands, prefix, regions=(), groups=None):
         end = 7 if parts[0] == "fill" else 4
         coords = [int(token[1:] or 0) for token in parts[1:end]]
         x, y, z = coords[:3]
+        if parts[0] == "setblock" and parts[-1] == "keep" and (x, y + height, z) in blocks:
+            continue
         u, v, w = coords[-3:]
         material = parts[end].split("[")[0].split("{")[0].removeprefix("minecraft:")
         for i in range(min(x, u), max(x, u) + 1):
@@ -111,6 +112,8 @@ def surface_blocks(commands, prefix, regions=(), groups=None):
                         blocks[key] = material
 
     if groups is not None:
+        if stage:
+            stage(94, "Предпросмотр · группировка помещений")
         # A wall hidden by the neighbouring room becomes visible when highlighted.
         for kind, bottom, top, cells in regions:
             occupied = {
@@ -118,6 +121,8 @@ def surface_blocks(commands, prefix, regions=(), groups=None):
                 if (x, y, z) in blocks
             }
             groups.setdefault(kind, []).extend(visible_faces(occupied))
+    if stage:
+        stage(95, "Предпросмотр · видимые грани")
     return [(*face, blocks[face[:3]]) for face in visible_faces(blocks)]
 
 
@@ -131,7 +136,22 @@ def visible_faces(blocks):
             yield x, y, z, mask
 
 
+DYE_COLORS = {
+    "white": (249, 255, 254), "orange": (249, 128, 29),
+    "magenta": (199, 78, 189), "light_blue": (58, 179, 218),
+    "yellow": (254, 216, 61), "lime": (128, 199, 31),
+    "pink": (243, 139, 170), "gray": (71, 79, 82),
+    "light_gray": (157, 157, 151), "cyan": (22, 156, 156),
+    "purple": (137, 50, 184), "blue": (60, 68, 170),
+    "brown": (131, 84, 50), "green": (94, 124, 22),
+    "red": (176, 46, 38), "black": (29, 29, 33),
+}
+
+
 def block_color(material):
+    for suffix in ("_bed", "_wall_banner"):
+        if material.endswith(suffix) and material[:-len(suffix)] in DYE_COLORS:
+            return DYE_COLORS[material[:-len(suffix)]]
     for name, rgb in (
         ("water", (49, 139, 224)), ("sea_lantern", (178, 232, 223)),
         ("leaves", (67, 133, 54)), ("grass", (111, 158, 76)), ("glass", (143, 206, 219)),
@@ -253,30 +273,44 @@ class MazeView:
         self.selected = [block for kind in kinds for block in self.groups[kind]]
         self.redraw()
 
-    def set_blocks(self, blocks, markers=None, groups=None):
+    @staticmethod
+    def prepare_blocks(blocks, groups=None, *, stage=None):
+        """Подготовка модели без обращения к GTK из фонового потока."""
         def shaded(x, y, z, mask, rgb):
             light = (0.94 + ((x * 37 ^ y * 17 ^ z * 73) % 13) / 100) / 255
             return x, y, z, mask, tuple(c * light for c in rgb)
 
-        self.groups.clear()
-        self.selected = []
-        self.markers = markers or {}
-        self.blocks = [shaded(x, y, z, mask, block_color(material))
-                       for x, y, z, mask, material in blocks]
-        if self.blocks:
+        highlights = defaultdict(list)
+        center, diameter = (0, 0, 0), 1
+        model = [shaded(x, y, z, mask, block_color(material))
+                 for x, y, z, mask, material in blocks]
+        if stage:
+            stage(98, "Предпросмотр · размеры модели")
+        if model:
             # Fit the rotation sphere once, independently of the camera angles.
             def midpoint(axis):
-                values = [block[axis] for block in self.blocks]
+                values = [block[axis] for block in model]
                 return (min(values) + max(values)) / 2
 
-            self.center = tuple(midpoint(axis) for axis in range(3))
-            radius = max(math.dist(block[:3], self.center) for block in self.blocks)
-            self.diameter = 2 * radius + math.sqrt(3)
+            center = tuple(midpoint(axis) for axis in range(3))
+            radius = max(math.dist(block[:3], center) for block in model)
+            diameter = 2 * radius + math.sqrt(3)
+        if stage:
+            stage(99, "Предпросмотр · подсветка помещений")
         for kind, faces in (groups or {}).items():
             color = ROOM_STYLES[kind][1]
             rgb = tuple(int(color[i:i+2], 16) for i in (1, 3, 5))
-            self.groups[kind] = [shaded(*face, rgb) for face in faces]
+            highlights[kind] = [shaded(*face, rgb) for face in faces]
+        return model, highlights, center, diameter
+
+    def set_prepared(self, prepared, markers=None):
+        self.blocks, self.groups, self.center, self.diameter = prepared
+        self.selected = []
+        self.markers = markers or {}
         self.reset()
+
+    def set_blocks(self, blocks, markers=None, groups=None):
+        self.set_prepared(self.prepare_blocks(blocks, groups), markers)
 
     def press(self, area, event):
         if event.button == 1:

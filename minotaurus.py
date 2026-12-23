@@ -58,7 +58,7 @@
 Функция minotaurus:library строит библиотеку размером 5..10 x 5..10 x 4.
 Функция minotaurus:living_room строит гостиную от 10x10x5 с двойной дверью,
 столом, фонарями на цепях, флагами у окон и большими картинами на стенах
-без окон; вместо одного окна может быть двойная дверь.
+без окон. Вместо окна возможен выход на балкон с двойной дверью.
 Функция minotaurus:warehouse строит склад размером 7..10 x 7..10 x 4
 без окон: одна дверь, у стен сундуки со случайными вещами (3–15), вазы
 (5–10), 3–10 полок с инструментами и 1–5 блоков берёзовых досок со свечками.
@@ -78,13 +78,14 @@
     python3 minotaurus.py --cli            # собрать датапак в папку dist/minotaurus/
     python3 minotaurus.py --world DIR      # собрать и установить датапак в мир
     python3 minotaurus.py --rooms 10       # 10 комнат лабиринта (не считая коридоров)
-    python3 minotaurus.py --color red      # цвет флагов в гостиных (иначе случайный)
+    python3 minotaurus.py --color red      # цвет флагов, подушек и кроватей (иначе случайный)
 """
 from __future__ import annotations
 
 import argparse
 import copy
 import json
+import math
 import os
 import random
 import sys
@@ -93,10 +94,11 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
+from itertools import combinations
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.4"                  # версия генератора (выводится в чат Minecraft)
+VERSION = "0.5"                  # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -125,6 +127,7 @@ STAIRCASE2_FUNCTION_NAME = "staircase_type2"
 FLOOR_HEIGHT = 7
 COURTYARD_CLEAR_TOP = 5 + FLOOR_HEIGHT + 1  # Над арками ещё больше этажа воздуха.
 STAIRCASE_TOP = FLOOR_HEIGHT + 4
+BALCONY_TYPE1 = "balcony_type1"
 BRIDGE_FUNCTION_NAME = "bridge_type1"
 BRIDGE_MIN_LENGTH = 5
 BRIDGE_MAX_LENGTH = 15
@@ -133,6 +136,7 @@ STAIRCASE3_MIN_LENGTH = 4  # две ступени и по площадке с �
 SPIRAL_STAIRCASE_TYPES = (STAIRCASE_FUNCTION_NAME, STAIRCASE2_FUNCTION_NAME)
 STAIRCASE_TYPES = (*SPIRAL_STAIRCASE_TYPES, STAIRCASE3_FUNCTION_NAME)
 MAZE_DEFAULT_FLOORS = len(SPIRAL_STAIRCASE_TYPES) + 1
+GUI_MAX_ROOMS = 100
 # Для старта на Y=64 оставляем место под расчистку над верхним двором.
 GUI_MAX_FLOORS = 1 + (319 - 64 - COURTYARD_CLEAR_TOP) // FLOOR_HEIGHT
 LIVING_ROOM_WINDOW_CLEARANCE = 7
@@ -262,6 +266,7 @@ LIVING_ROOM_SIZES = tuple(
 LIVING_ROOM_HEIGHT = 5
 LIVING_ROOM_WALLS = ("far", "left", "right")
 LIVING_ROOM_EXTRA_DOOR_CHANCE = 0.5
+LIVING_ROOM_BALCONY_CHANCE = 0.5
 LIVING_ROOM_MUSIC_DISCS = (
     "music_disc_13", "music_disc_cat", "music_disc_blocks", "music_disc_chirp",
     "music_disc_far", "music_disc_mall", "music_disc_mellohi", "music_disc_stal",
@@ -271,7 +276,7 @@ LIVING_ROOM_MUSIC_DISCS = (
 )
 LIVING_ROOM_TABLE_LENGTH = 5
 LIVING_ROOM_TABLE_WIDTH = 3
-# Цвета флагов (штор) в гостиных; один цвет на весь лабиринт.
+# Цвета флагов, подушек и кроватей; один цвет на весь лабиринт.
 BANNER_COLORS = (
     "white",
     "orange",
@@ -342,7 +347,6 @@ KITCHEN_FOODS = LIVING_ROOM_TABLE_FOODS
 TABLE_FRAME_CENTER_OFFSET = (0.5, 0.03125, 0.5)
 TABLE_FRAME_FACING_BYTE = 1  # Direction.UP
 CHAIR_STAIRS = "dark_oak_stairs"
-CHAIR_CUSHION_COLOR = "green"
 # Центр подушки-сущности на сиденье ступени (внутри блока стула, y=0.5).
 CHAIR_CUSHION_CENTER_OFFSET = (0.5, 0.5, 0.5)
 
@@ -365,26 +369,6 @@ CANDLE_TYPES = (
     "green_candle",
     "red_candle",
     "black_candle",
-)
-
-# Цвета кроватей Minecraft.
-BED_TYPES = (
-    "white_bed",
-    "orange_bed",
-    "magenta_bed",
-    "light_blue_bed",
-    "yellow_bed",
-    "lime_bed",
-    "pink_bed",
-    "gray_bed",
-    "light_gray_bed",
-    "cyan_bed",
-    "purple_bed",
-    "blue_bed",
-    "brown_bed",
-    "green_bed",
-    "red_bed",
-    "black_bed",
 )
 
 # Стороны света и векторы (вперёд, вправо) в координатах мира.
@@ -736,7 +720,7 @@ def roll_kitchen_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
 
 
 def distribute_floor_supplies(rooms: list[dict]) -> None:
-    """На каждом этаже есть оружейная, склад или торцевая библиотека."""
+    """В ручном плане этаж может не содержать подходящих сундуков."""
     for kind in ("armory", "warehouse", "library"):
         chests = []
         for room in rooms:
@@ -752,7 +736,6 @@ def distribute_floor_supplies(rooms: list[dict]) -> None:
                 chest["items"].append(("arrow", count + (index < remainder)))
             chests[0]["items"].append(("oak_button", 1))
             return
-    raise ValueError("На этаже нет сундуков для стрел и кнопки")
 
 
 def roll_armory_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
@@ -1013,7 +996,7 @@ def bedroom_structure_commands(
         f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={door_facing},hinge=left,open=false,powered=false]",
         f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
         "# Факел снаружи справа от двери",
-        f"setblock {p(0, 1, 1)} minecraft:wall_torch[facing={exit_facing}]",
+        f"setblock {p(0, 1, 1)} minecraft:wall_torch[facing={exit_facing}] keep",
         "# Окно из решёток напротив двери, высотой 2 блока",
         f"setblock {p(5, 1, 0)} minecraft:iron_bars[waterlogged=false]",
         f"setblock {p(5, 2, 0)} minecraft:iron_bars[waterlogged=false]",
@@ -1105,41 +1088,19 @@ def bedroom_clock_commands(
 
 
 def bedroom_bed_commands(
-    rng: random.Random | None = None,
+    color: str,
     face: str = "east",
     origin: tuple[int, int] = (0, 0),
 ) -> list[str]:
-    """Ставит кровать у дальней стены случайного цвета, изголовьем к окну.
-
-    Если передан rng (--seed), цвет выбирается при сборке датапака,
-    иначе — в игре командой random value.
-    """
+    """Ставит кровать у дальней стены, изголовьем к окну."""
     bed_facing = rotate_facing(face, "east")
     foot = rel(face, 3, 0, 0, origin)
     head = rel(face, 4, 0, 0, origin)
-    if rng is not None:
-        bed = rng.choice(BED_TYPES)
-        return [
-            f"# Кровать у дальней стены, изголовьем к окну (цвет: {bed})",
-            f"setblock {foot} minecraft:{bed}[part=foot,facing={bed_facing},occupied=false]",
-            f"setblock {head} minecraft:{bed}[part=head,facing={bed_facing},occupied=false]",
-        ]
-    storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
-    commands = [
-        "# Случайного цвета кровать у дальней стены, изголовьем к окну",
-        f"execute store result storage {storage} bed_color int 1 "
-        f"run random value 1..{len(BED_TYPES)} {NAMESPACE}:bedroom_bed_color",
+    return [
+        f"# Кровать у дальней стены, изголовьем к окну (цвет: {color})",
+        f"setblock {foot} minecraft:{color}_bed[part=foot,facing={bed_facing},occupied=false]",
+        f"setblock {head} minecraft:{color}_bed[part=head,facing={bed_facing},occupied=false]",
     ]
-    for color_index, bed in enumerate(BED_TYPES, start=1):
-        commands.append(
-            f"execute if data storage {storage} {{bed_color:{color_index}}} "
-            f"run setblock {foot} minecraft:{bed}[part=foot,facing={bed_facing},occupied=false]"
-        )
-        commands.append(
-            f"execute if data storage {storage} {{bed_color:{color_index}}} "
-            f"run setblock {head} minecraft:{bed}[part=head,facing={bed_facing},occupied=false]"
-        )
-    return commands
 
 
 def bedroom_candles_commands(
@@ -2376,28 +2337,6 @@ def roll_library_layout(
         if rng.random() < 0.5:
             cobwebs.append((f, 2, r))
 
-    # Резные полки среди книжных шкафов: минимум 1 на комнату.
-    # Угловые шкафы исключаем: их лицевую сторону заслоняют соседние шкафы.
-    all_shelf_blocks = [
-        (f, r, y)
-        for f, r in shelf_cells
-        if not (f in (2, outer_far - 1) and r in (rmin, rmax))
-        for y in range(4)
-    ]
-    max_chiseled = max(1, min(6, len(all_shelf_blocks) // 12))
-    chiseled_count = rng.randint(1, max_chiseled)
-    chiseled_cells = sorted(rng.sample(all_shelf_blocks, chiseled_count))
-    chiseled = []
-    for f, r, y in chiseled_cells:
-        book_count = rng.randint(1, 5)
-        slots = sorted(rng.sample(range(6), book_count))
-        enchantments = rng.sample(LIBRARY_ENCHANTMENTS, book_count)
-        books = {
-            slot: (name, rng.randint(1, maximum))
-            for slot, (name, maximum) in zip(slots, enchantments)
-        }
-        chiseled.append({"f": f, "r": r, "y": y, "books": books})
-
     # В библиотеке с окнами может стоять один стол картографа.
     cartography_table = None
     if window_cells and rng.random() < 0.5:
@@ -2437,19 +2376,58 @@ def roll_library_layout(
         rng.shuffle(shuffled)
         return sorted(shuffled, key=distance_to_shelf)
 
-    adjacent = [
-        (f, r)
+    # Шкаф за лестницей оставляем без резных полок.
+    ladder_options = [
+        ((f, r), (f + df, r + dr), direction)
         for f, r in floor_cells
-        if any(
-            (f + df, r + dr) in shelf_set
-            for df, dr in ((1, 0), (-1, 0), (0, 1), (0, -1))
-        )
+        if rmin < r < rmax and f < outer_far - 1
+        for df, dr, direction in ((1, 0, "east"), (-1, 0, "west"),
+                                  (0, 1, "south"), (0, -1, "north"))
+        if (f + df, r + dr) in shelf_set
     ]
-    # Кафедры (лектерны): 1–3 около шкафов.
-    lectern_candidates = near_first(adjacent or floor_cells)
-    max_lecterns = min(3, len(lectern_candidates))
-    lectern_count = rng.randint(1, max_lecterns)
-    lecterns = lectern_candidates[:lectern_count]
+    ladder_cell, ladder_shelf, ladder_direction = rng.choice(ladder_options)
+    floor_cells.remove(ladder_cell)
+    cobwebs = [(f, y, r) for f, y, r in cobwebs if (f, r) != ladder_cell]
+
+    # Резные полки среди книжных шкафов: минимум 1 на комнату.
+    # Угловые шкафы исключаем: их лицевую сторону заслоняют соседние шкафы.
+    all_shelf_blocks = [
+        (f, r, y)
+        for f, r in shelf_cells
+        if not (f in (2, outer_far - 1) and r in (rmin, rmax))
+        if (f, r) != ladder_shelf
+        for y in range(4)
+    ]
+    max_chiseled = max(1, min(6, len(all_shelf_blocks) // 12))
+    chiseled_count = rng.randint(1, max_chiseled)
+    chiseled_cells = sorted(rng.sample(all_shelf_blocks, chiseled_count))
+    chiseled = []
+    for f, r, y in chiseled_cells:
+        book_count = rng.randint(1, 5)
+        slots = sorted(rng.sample(range(6), book_count))
+        enchantments = rng.sample(LIBRARY_ENCHANTMENTS, book_count)
+        books = {
+            slot: (name, rng.randint(1, maximum))
+            for slot, (name, maximum) in zip(slots, enchantments)
+        }
+        chiseled.append({"f": f, "r": r, "y": y, "books": books})
+
+    # Число кафедр зависит от площади библиотеки.
+    lectern_candidates = near_first(floor_cells)
+    lectern_count = 1 if width * length < 40 else 2 if width * length < 70 else 3
+    if lectern_count == 1:
+        lecterns = lectern_candidates[:1]
+    else:
+        # При равных расстояниях выбор определяет перемешивание в near_first.
+        nearby = [cell for cell in lectern_candidates if distance_to_shelf(cell) == 1]
+        if len(nearby) < lectern_count:
+            nearby = lectern_candidates
+
+        def spacing(cells):
+            return min((x - u) ** 2 + (z - v) ** 2
+                       for (x, z), (u, v) in combinations(cells, 2))
+
+        lecterns = list(max(combinations(nearby, lectern_count), key=spacing))
     lectern_set = set(lecterns)
 
     # Свечи: 0–5 на полу ближе к шкафам, свободные от кафедр.
@@ -2481,6 +2459,7 @@ def roll_library_layout(
         "enchanting_table": rng.random() < 0.5,
         "chest": chest,
         "cartography_table": cartography_table,
+        "ladder": (ladder_cell, ladder_direction),
         "lecterns": lecterns,
         "candles": candles,
         "cobwebs": cobwebs,
@@ -2568,6 +2547,11 @@ def library_structure_commands(
         f"setblock {p(f, 0, r)} "
         f"minecraft:chest[facing={facing},type=single,waterlogged=false]"
         f"{library_chest_nbt(chest)}"
+    )
+    (f, r), direction = layout["ladder"]
+    outward = OPPOSITE_DIRECTIONS[rotate_facing(face, direction)]
+    commands.append(
+        f"fill {p(f, 0, r)} {p(f, 3, r)} minecraft:ladder[facing={outward}]"
     )
     # Кафедры около шкафов.
     if layout["lecterns"]:
@@ -3218,7 +3202,8 @@ def generate_kitchen_commands(
 
 
 def roll_barracks_layout(
-    rng: random.Random, length: int, window_side: int | None = None
+    rng: random.Random, length: int, window_side: int | None = None,
+    color: str | None = None,
 ) -> dict:
     if window_side is None:
         window_side = rng.choice((-1, 1))
@@ -3237,7 +3222,7 @@ def roll_barracks_layout(
             ]
             beds.append({"f": f, "side": side, "items": items})
     return {
-        "length": length, "bed": rng.choice(BED_TYPES),
+        "length": length, "bed": f"{color or rng.choice(BANNER_COLORS)}_bed",
         "beds": beds, "window_side": window_side,
     }
 
@@ -3329,10 +3314,11 @@ def _record_barracks_stats(stats: dict | None, source: str, layout: dict) -> Non
 
 
 def generate_barracks_commands(
-    seed: int | None = None, face: str = "east", stats: dict | None = None
+    seed: int | None = None, face: str = "east", stats: dict | None = None,
+    *, color: str | None = None,
 ) -> list[str]:
     rng = random.Random(seed)
-    layout = roll_barracks_layout(rng, rng.choice(BARRACKS_LENGTHS))
+    layout = roll_barracks_layout(rng, rng.choice(BARRACKS_LENGTHS), color=color)
     _record_barracks_stats(stats, BARRACKS_FUNCTION_NAME, layout)
     return barracks_structure_commands(face, (0, 0), layout)
 
@@ -3717,14 +3703,12 @@ def roll_living_room_layout(
     """Планирует окна, дверь, свечи, горшки, рамки, флаги и картины."""
     if flag_color is None:
         flag_color = rng.choice(BANNER_COLORS)
-    # Окна ставим на две из трёх стен (дальнюю, левую и правую), чтобы
-    # третья стена всегда осталась свободной для большой картины.
-    window_count = 2
-    walls = rng.sample(list(LIVING_ROOM_WALLS), window_count)
+    available = list(LIVING_ROOM_WALLS)
     extra_door = None
     if rng.random() < LIVING_ROOM_EXTRA_DOOR_CHANCE:
-        extra_door = rng.choice(walls)
-        walls.remove(extra_door)
+        extra_door = rng.choice(available)
+        available.remove(extra_door)
+    walls = rng.sample(available, rng.randint(1, len(available)))
 
     # Свечи обычного цвета: 0–2 штуки, по 1–4 в блоке, на двух
     # центральных еловых досках стола.
@@ -3860,10 +3844,20 @@ def roll_living_room_layout(
                 }
             )
 
+    # Флаги остаются и по бокам балконной двери.
+    balcony = None
+    if "far" in walls:
+        balcony = "far"
+    elif len(walls) > 1 or rng.random() < LIVING_ROOM_BALCONY_CHANCE:
+        balcony = rng.choice(walls)
+    if balcony:
+        walls.remove(balcony)
+
     return {
         "width": width,
         "length": length,
         "windows": walls,
+        "balcony": balcony,
         "extra_door": extra_door,
         "flag_color": flag_color,
         "candles": candles,
@@ -3876,11 +3870,52 @@ def roll_living_room_layout(
     }
 
 
+def _balcony_geometry(face, origin, length, width, wall):
+    """Начало координат балкона — левая створка при взгляде наружу."""
+    fx, fz, rx, rz = FACE_VECTORS[face]
+    f, r = living_room_wall_centers(length, width)[wall][int(wall == "right")]
+    x, z = origin[0] + f * fx + r * rx, origin[1] + f * fz + r * rz
+    outward = OPPOSITE_DIRECTIONS[living_room_wall_facing(face, wall)]
+    fx, fz, rx, rz = FACE_VECTORS[outward]
+
+    def cell(d, offset):
+        return x + d * fx + offset * rx, z + d * fz + offset * rz
+
+    deck = {cell(d, i) for d in range(1, 4) for i in range(-2, 4)}
+    door = dict(cell=(x, z), extra_cells=[cell(0, 1)], wall={(x, z), cell(0, 1)},
+                dir=OPPOSITE_DIRECTIONS[outward], used=True, role=None)
+    return dict(type=BALCONY_TYPE1, face=outward, origin=(x, z), length=3, width=6,
+                outer_far=3, footprint=deck, interior=deck, protected=set(deck), doors=[door])
+
+
+def balcony_structure_commands(face, origin, *, remove=False, y=0):
+    def p(d, h, r):
+        return rel(face, d, y + h, r, origin)
+
+    if remove:
+        commands = [f"fill {p(1, -1, -2)} {p(3, 0, 3)} minecraft:air"]
+    else:
+        commands = [
+            "# Балкон типа 1 с каменными перилами",
+            f"fill {p(1, -1, -2)} {p(3, -1, 3)} minecraft:stone_brick_slab[type=top]",
+            f"fill {p(1, 0, -2)} {p(3, 4, 3)} minecraft:air",
+            f"fill {p(3, 0, -2)} {p(3, 0, 3)} minecraft:stone_brick_wall",
+        ]
+    for edge in (-2, 3):
+        if not remove:
+            commands.append(f"setblock {p(1, -1, edge)} minecraft:stone_bricks")
+            commands.append(f"fill {p(1, 0, edge)} {p(2, 0, edge)} minecraft:stone_brick_wall")
+        support = "air" if remove else f"stone_brick_stairs[half=top,facing={OPPOSITE_DIRECTIONS[face]}]"
+        commands.append(f"setblock {p(1, -2, edge)} minecraft:{support}")
+    return commands
+
+
 def living_room_structure_commands(
     face: str,
     origin: tuple[int, int],
     layout: dict,
     entity_tag: str | None = None,
+    *, include_balcony: bool = True,
 ) -> list[str]:
     """Строит гостиную по готовому плану layout в направлении face.
 
@@ -3894,7 +3929,7 @@ def living_room_structure_commands(
     один на весь лабиринт), на стенах без окон и дверей — большие
     картины. На столе — 2–5 пустых горшков, лежащие напротив стульев
     рамки с едой и свечи; вокруг стола — 8 стульев из тёмных дубовых
-    ступеней с зелёной подушкой.
+    ступеней с подушкой в цвет флагов.
     """
     width = layout["width"]
     length = layout["length"]
@@ -3962,6 +3997,12 @@ def living_room_structure_commands(
         add_double_door(
             layout["extra_door"], wall_labels[layout["extra_door"]]
         )
+
+    if balcony := layout.get("balcony"):
+        add_double_door(balcony, wall_labels[balcony])
+        if include_balcony:
+            deck = _balcony_geometry(face, origin, length, width, balcony)
+            commands += balcony_structure_commands(deck["face"], deck["origin"])
 
     # Окна из решёток 2x3 в центре выбранных стен.
     if layout["windows"]:
@@ -4056,9 +4097,9 @@ def living_room_structure_commands(
                 f'Item:{{id:"minecraft:{frame["item"]}",count:1}}{tags}}}'
             )
 
-    # Восемь стульев из тёмного дуба с зелёной подушкой вокруг стола.
+    flag_color = layout["flag_color"]
     commands.append(
-        "# Восемь стульев из тёмных дубовых ступеней с зелёной подушкой"
+        "# Восемь стульев из тёмных дубовых ступеней с подушкой в цвет флагов"
     )
     tags = f',Tags:["{entity_tag}"]' if entity_tag else ""
     chair_cells = [
@@ -4093,13 +4134,12 @@ def living_room_structure_commands(
             f"execute align xyz positioned {center} run "
             "summon minecraft:cushion ~ ~ ~ "
             "{block_pos:[I;0,0,0],"
-            f'color:"{CHAIR_CUSHION_COLOR}"{tags}}}'
+            f'color:"{flag_color}"{tags}}}'
         )
 
     # Флаги (шторы) на стенах с окнами: по 2 на расстоянии 1 блока от окна.
     banners = layout.get("banners", [])
     if banners:
-        flag_color = layout["flag_color"]
         commands.append(
             "# Флаги у окон: по 2 флага на расстоянии 1 блока от окна"
         )
@@ -4653,6 +4693,7 @@ def _room_geometry(
             for f in range(2, outer_far)
             for r in range(rmin, rmax + 1)
         }
+    balcony_cells = set()
     # Защищаем окна и свободное пространство за ними от других построек.
     protected: set[tuple[int, int]] = set()
     if room_type == "bedroom":
@@ -4675,7 +4716,13 @@ def _room_geometry(
     elif room_type == "living_room" and living_layout is not None:
         centers = living_room_wall_centers(length, width)
         outward = {"far": (1, 0), "left": (0, -1), "right": (0, 1)}
-        for wall in living_layout["windows"]:
+        openings = list(living_layout["windows"])
+        if balcony := living_layout.get("balcony"):
+            openings.append(balcony)
+            balcony_cells = _balcony_geometry(face, origin, length, width, balcony)["footprint"]
+            footprint.update(balcony_cells)
+            protected.update(balcony_cells)
+        for wall in openings:
             df, dr = outward[wall]
             protected.update(
                 cell(f + df * d, r + dr * d)
@@ -4701,6 +4748,7 @@ def _room_geometry(
         "footprint": footprint,
         "interior": interior,
         "protected": protected,
+        "balcony_cells": balcony_cells,
     }
 
 
@@ -4899,6 +4947,32 @@ class FloorRooms:
     exit: str | None = None
     courtyards: tuple[str, ...] = ()
     bridges: int = 0
+    sizes: dict[str, list[tuple[int, int] | None]] | None = None
+
+
+def _snake_direction(
+    placements: list[dict], door: dict, forward: str, across: str, span: int, spacing: int
+) -> str:
+    """Продолжаем ряд до края, затем отступаем и идём к другому краю."""
+    direction = door["dir"]
+    x, z = door["cell"]
+    fx, fz = DIR_VECTORS[forward]
+    along = x * fx + z * fz
+    back = OPPOSITE_DIRECTIONS[forward]
+    if direction == forward:
+        return across if along >= span else forward
+    if direction == back:
+        return across if along <= 0 else back
+    # Расстояние от предыдущего поворота считаем по клеткам, а не по
+    # числу коридоров: их длины могут различаться в пять раз.
+    dx, dz = DIR_VECTORS[direction]
+    for room in reversed(placements):
+        if room["face"] != direction:
+            break
+        ox, oz = room["origin"]
+        if (x - ox) * dx + (z - oz) * dz >= spacing:
+            return back if along > span / 2 else forward
+    return direction
 
 
 def _try_plan_maze(
@@ -4923,7 +4997,10 @@ def _try_plan_maze(
     double_door_count = sum(
         room_types.count(t) for t in MAZE_DOUBLE_DOOR_ROOM_TYPES
     )
+    # Для нескольких больших гостиных оставляем запасной двойной проём.
     type4_count = max(1, double_door_count)
+    if room_types.count("living_room") >= 2:
+        type4_count += 1
     side_needed = dead_end_count + 1
     best_counts: tuple[int, int, int] | None = None
     best_total: int | None = None
@@ -4966,6 +5043,14 @@ def _try_plan_maze(
     if corridor_order is None:
         return None
 
+    # Около 9 блоков на секцию пути и 30 между рядами. Часть попыток
+    # оставляем полностью случайными для нерегулярных планировок.
+    snake = len(corridor_order) >= 12 and rng.random() < 0.8
+    if snake:
+        across = rng.choice((LEFT_DIRECTIONS[face], RIGHT_DIRECTIONS[face]))
+        spacing = rng.randint(24, 32)
+        span = round(math.sqrt(9 * len(corridor_order) * spacing)) - 20
+
     start_length = rng.randint(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH)
     start = _room_geometry("corridor_type1", face, (0, 0), start_length)
     start["doors"][0]["role"] = "entrance"
@@ -4985,10 +5070,27 @@ def _try_plan_maze(
     # при прокладке цепочки. Если коридор не помещается (цепочка
     # упёрлась в уже построенное), пробуем другой вариант или откатываем
     # последний коридор — поэтому длинные лабиринты тоже собираются.
+    def ordered_exits(candidate, preferred):
+        # При возврате доступны и остальные выходы.
+        exits = list(range(1, len(candidate["doors"])))
+        rng.shuffle(exits)
+        if preferred:
+            exits.sort(key=lambda i: candidate["doors"][i]["dir"] != preferred)
+        for index in exits:
+            yield candidate, index
+
     def corridor_variants(
         room_type: str, parent_index: int, door_index: int
     ):
         parent = placements[parent_index]
+        door = parent["doors"][door_index]
+        preferred = None
+        if snake:
+            preferred = _snake_direction(placements, door, face, across, span, spacing)
+            if preferred == door["dir"]:
+                wall = "far"
+            else:
+                wall = "right" if preferred == RIGHT_DIRECTIONS[door["dir"]] else "left"
         if room_type in ("corridor_type1", BRIDGE_FUNCTION_NAME):
             if room_type == BRIDGE_FUNCTION_NAME:
                 lengths = list(range(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH + 1))
@@ -5046,6 +5148,11 @@ def _try_plan_maze(
             rng.shuffle(options)
             if floor_types is None:
                 options.sort(key=lambda opt: opt[1], reverse=True)
+            if snake:
+                turn = wall if wall != "far" else (
+                    "right" if RIGHT_DIRECTIONS[door["dir"]] == across else "left"
+                )
+                options.sort(key=lambda option: option[2] != turn)
             for width, length, turn_side in options:
                 cand = _attach_candidate(
                     parent, door_index, "corridor_type5", length,
@@ -5056,24 +5163,24 @@ def _try_plan_maze(
         elif room_type in MAZE_COURTYARD_TYPES:
             options = courtyard_options(room_type)
             rng.shuffle(options)
+            if snake:
+                options.sort(key=lambda option: wall not in courtyard_sides(option[2]))
             for length, width, side in options:
                 cand = _attach_candidate(
                     parent, door_index, room_type, length, placements,
                     width=width, door_side=side,
                 )
                 if cand is not None:
-                    yield cand, rng.randrange(1, len(cand["doors"])) if len(cand["doors"]) > 2 else 1
+                    if not snake:
+                        yield cand, rng.randrange(1, len(cand["doors"])) if len(cand["doors"]) > 2 else 1
+                        continue
+                    yield from ordered_exits(cand, preferred)
         else:  # corridor_type2: варианты — какой из трёх проёмов ведёт дальше
             for size in rng.sample(CORRIDOR2_SIZES, len(CORRIDOR2_SIZES)):
                 cand = _attach_candidate(parent, door_index, room_type, size, placements)
                 if cand is None:
                     continue
-                # Направление выбирается случайно среди всех трёх проёмов,
-                # чтобы цепочка могла поворачивать и складываться в квадрат.
-                exits = [1, 2, 3]
-                rng.shuffle(exits)
-                for main_exit in exits:
-                    yield cand, main_exit
+                yield from ordered_exits(cand, preferred)
 
     chain_budget = [400]
 
@@ -5174,6 +5281,10 @@ def _try_plan_maze(
     }
     room_types.sort(key=lambda t: room_priority[t])
 
+    # Каждая попытка размещения расходует свою копию плана только при успехе.
+    requested = {kind: list(values) for kind, values in
+                 (floor_types.sizes if floor_types and floor_types.sizes else {}).items()}
+
     def room_variants(
         room_type: str,
         parent_index: int,
@@ -5181,6 +5292,7 @@ def _try_plan_maze(
         compact: bool = False,
     ):
         parent = placements[parent_index]
+        fixed = requested[room_type][0] if room_type in requested else None
         if room_type == STAIRCASE_FUNCTION_NAME:
             cand = _attach_candidate(parent, door_index, room_type, None, placements)
             if cand is not None:
@@ -5192,7 +5304,7 @@ def _try_plan_maze(
                 for length in LIVING_ROOM_SIZES
             ]
             rng.shuffle(sizes)
-            for width, length in sizes:
+            for width, length in ([fixed] if fixed else sizes):
                 layout = roll_living_room_layout(
                     rng, width, length, flag_color
                 )
@@ -5206,7 +5318,7 @@ def _try_plan_maze(
             lengths = list(BARRACKS_LENGTHS)
             rng.shuffle(lengths)
             first_side = rng.choice((-1, 1))
-            for length in lengths:
+            for length in ([fixed[1]] if fixed else lengths):
                 for side in (first_side, -first_side):
                     cand = _attach_candidate(
                         parent, door_index, room_type, length, placements,
@@ -5236,7 +5348,7 @@ def _try_plan_maze(
                     )
                 ]
                 rng.shuffle(sizes)
-            for width, length in sizes:
+            for width, length in ([fixed] if fixed else sizes):
                 cand = _attach_candidate(
                     parent, door_index, "warehouse", length, placements, width
                 )
@@ -5264,7 +5376,7 @@ def _try_plan_maze(
                     )
                 ]
                 rng.shuffle(sizes)
-            for width, length in sizes:
+            for width, length in ([fixed] if fixed else sizes):
                 cand = _attach_candidate(
                     parent, door_index, "library", length, placements, width
                 )
@@ -5299,6 +5411,8 @@ def _try_plan_maze(
         meta,
     ) -> int:
         idx = _commit_room(placements, parent_index, door_index, cand)
+        if room_type in requested:
+            requested[room_type].pop(0)
         if room_type == "library":
             width, length = meta
             placements[idx]["library"] = roll_library_layout(
@@ -5315,7 +5429,7 @@ def _try_plan_maze(
             placements[idx]["armory"] = roll_armory_layout(rng)
         elif room_type == "barracks":
             length, side = meta
-            placements[idx]["barracks"] = roll_barracks_layout(rng, length, side)
+            placements[idx]["barracks"] = roll_barracks_layout(rng, length, side, flag_color)
         elif room_type == "living_room":
             placements[idx]["living_room"] = meta
         return idx
@@ -5488,8 +5602,7 @@ def _try_plan_maze(
     return placements
 
 
-def _maze_bbox(placements: list[dict]) -> tuple[int, int]:
-    """Ширина и глубина лабиринта по его футпринтам (в клетках)."""
+def _maze_bounds(placements) -> tuple[int, int, int, int]:
     xmin = xmax = zmin = zmax = None
     for placement in placements:
         for x, z in placement["footprint"]:
@@ -5502,6 +5615,11 @@ def _maze_bbox(placements: list[dict]) -> tuple[int, int]:
             if zmax is None or z > zmax:
                 zmax = z
     assert xmin is not None and zmin is not None
+    return xmin, zmin, xmax, zmax
+
+
+def _maze_bbox(placements: list[dict]) -> tuple[int, int]:
+    xmin, zmin, xmax, zmax = _maze_bounds(placements)
     return (xmax - xmin + 1, zmax - zmin + 1)
 
 
@@ -5553,7 +5671,7 @@ def _floor_candidates(
     progress: Callable[[int, int], None] | None = None,
     floor_types: FloorRooms | None = None,
 ) -> list[list[dict]]:
-    if rooms_count < MAZE_MIN_ROOMS:
+    if floor_types is None and rooms_count < MAZE_MIN_ROOMS:
         raise ValueError(
             f"Для лабиринта нужно минимум {MAZE_MIN_ROOMS} комнат "
             f"(не считая коридоров; по одной каждого типа: {MAZE_ROOM_TYPES_TEXT}); "
@@ -5625,7 +5743,7 @@ def _room_build_commands(
             )
             + bedroom_cobweb_commands(rng, face, origin)
             + bedroom_clock_commands(rng, face, origin, MAZE_ENTITY_TAG)
-            + bedroom_bed_commands(rng, face, origin)
+            + bedroom_bed_commands(placement["bed_color"], face, origin)
             + bedroom_candles_commands(rng, face, origin)
             + bedroom_armor_commands(
                 rng, face, origin, MAZE_ENTITY_TAG, placement.get("armor_loot")
@@ -5655,8 +5773,10 @@ def _room_build_commands(
         )
     if room_type == "living_room":
         return living_room_structure_commands(
-            face, origin, placement["living_room"], MAZE_ENTITY_TAG
+            face, origin, placement["living_room"], MAZE_ENTITY_TAG, include_balcony=False
         )
+    if room_type == BALCONY_TYPE1:
+        return balcony_structure_commands(face, origin)
     if room_type == "corridor_type1":
         length = placement["length"]
         return corridor_structure_commands(
@@ -5719,10 +5839,97 @@ def _cell_coord(cell: tuple[int, int]) -> str:
 MAX_LIBRARIES_PER_FLOOR = 3
 
 
+def gui_room_limit(floors: int) -> int:
+    """На малом числе этажей длинные цепочки коридоров трудно разместить."""
+    return min(GUI_MAX_ROOMS, max(30, 15 * floors))
+
+
 def _total_rooms(rooms_count: int, floors: int) -> int:
     """На этаж нужна библиотека, остальные торцы занимают склады."""
     ends = 2 * (floors - 1)
     return max(rooms_count, MAZE_MIN_ROOMS - 2 + max(ends, floors + 1))
+
+
+ROOM_LABELS = dict(zip(MAZE_ROOM_TYPES, MAZE_ROOM_TYPES_TEXT.split(", ")))
+ROOM_SIZES = {
+    "bedroom": [(3, 3)],
+    "kitchen": [(KITCHEN_WIDTH, KITCHEN_LENGTH)],
+    "armory": [(ARMORY_WIDTH, ARMORY_LENGTH)],
+    "laboratory": [(5, 5)],
+    "barracks": [(BARRACKS_WIDTH, length) for length in BARRACKS_LENGTHS],
+}
+for _kind, _sides in (
+    ("library", range(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1)),
+    ("warehouse", range(WAREHOUSE_MIN_SIZE, WAREHOUSE_MAX_SIZE + 1)),
+    ("living_room", LIVING_ROOM_SIZES),
+):
+    ROOM_SIZES[_kind] = [(w, length) for w in _sides for length in _sides]
+
+# Для каждого этажа — строки (тип, внутренний размер или None, количество).
+RoomPlan = list[list[tuple[str, tuple[int, int] | None, int]]]
+
+
+def plan_count(plan: RoomPlan) -> int:
+    if not isinstance(plan, list) or not 1 <= len(plan) <= GUI_MAX_FLOORS:
+        raise ValueError(f"Допустимо от 1 до {GUI_MAX_FLOORS} этажей")
+    total = 0
+    for level, rows in enumerate(plan, 1):
+        counts = dict.fromkeys(MAZE_ROOM_TYPES, 0)
+        for kind, size, count in rows:
+            if kind not in counts or (size is not None and tuple(size) not in ROOM_SIZES[kind]):
+                raise ValueError(f"Этаж {level} — неверный тип или размер комнаты")
+            if type(count) is not int or count < 1:
+                raise ValueError(f"Этаж {level} — укажите положительное число комнат")
+            counts[kind] += count
+        if counts["library"] > MAX_LIBRARIES_PER_FLOOR:
+            raise ValueError(f"Этаж {level} — максимум библиотек — {MAX_LIBRARIES_PER_FLOOR}")
+        if sum(counts.values()) > gui_room_limit(1):
+            raise ValueError(f"Этаж {level} — максимум {gui_room_limit(1)} комнат")
+        total += sum(counts.values())
+    if total > gui_room_limit(len(plan)):
+        raise ValueError(f"Для такого числа этажей максимум комнат — {gui_room_limit(len(plan))}")
+    return total
+
+
+def planned_floors(plan: RoomPlan, rng: random.Random) -> list[FloorRooms]:
+    total = plan_count(plan)
+    yards, bridges = _floor_connections(total, len(plan), rng)
+    result = []
+    for i, rows in enumerate(plan):
+        sizes = {}
+        rooms = []
+        for kind, size, count in rows:
+            rooms.extend([kind] * count)
+            sizes.setdefault(kind, []).extend([tuple(size) if size else None] * count)
+        # Лестницы нужны независимо от того, заняты ли торцы коридоров.
+        ends = [kind for kind in ("library", "warehouse") if kind in sizes]
+        entrance = ends.pop(0) if i and ends else None
+        exit_room = ends.pop(0) if i < len(plan) - 1 and ends else None
+        if entrance and exit_room:
+            entrance, exit_room = rng.sample((entrance, exit_room), 2)
+        for end in (entrance, exit_room):
+            if end:
+                rooms.remove(end)
+        stair_count = int(i > 0) + int(i < len(plan) - 1)
+        rooms.extend([STAIRCASE_FUNCTION_NAME] * stair_count)
+        result.append(FloorRooms(tuple(rooms), entrance, exit_room, tuple(yards[i]),
+                                 bridges[i], sizes))
+    return result
+
+
+def _floor_connections(rooms_count, floors, rng):
+    yards = [[] for _ in range(floors)]
+    for kind in MAZE_COURTYARD_TYPES:
+        yards[rng.randrange(floors) if floors > 1 else 0].append(kind)
+    # Учитываем только запрошенные комнаты, без обязательных торцов сверх --rooms.
+    extra = max(0, rooms_count - MAZE_MIN_ROOMS) // 4
+    for _ in range(extra):
+        yards[rng.randrange(floors)].append(rng.choice(tuple(MAZE_COURTYARD_TYPES)))
+    bridges = [0] + [1] * (floors - 1)
+    if floors > 1:
+        for i in range(extra):
+            bridges[1 + i % (floors - 1)] += 1
+    return yards, bridges
 
 
 def _floor_rooms(rooms_count: int, floors: int, rng: random.Random) -> list[FloorRooms]:
@@ -5740,17 +5947,7 @@ def _floor_rooms(rooms_count: int, floors: int, rng: random.Random) -> list[Floo
     # Первую комнату берём с конца списка. К ней нужна одинарная дверь.
     first = next(i for i, kind in enumerate(branches) if kind in MAZE_DEAD_END_TYPES)
     branches[first], branches[-1] = branches[-1], branches[first]
-    yards = [[] for _ in range(floors)]
-    for kind in MAZE_COURTYARD_TYPES:
-        yards[rng.randrange(floors) if floors > 1 else 0].append(kind)
-    # Учитываем только запрошенные комнаты, без обязательных торцов сверх --rooms.
-    extra = (rooms_count - MAZE_MIN_ROOMS) // 4
-    for _ in range(extra):
-        yards[rng.randrange(floors)].append(rng.choice(tuple(MAZE_COURTYARD_TYPES)))
-    bridges = [0] + [1] * (floors - 1)
-    if floors > 1:
-        for i in range(extra):
-            bridges[1 + i % (floors - 1)] += 1
+    yards, bridges = _floor_connections(rooms_count, floors, rng)
     per_floor, remainder = divmod(total, floors)
     result = []
     for level in range(floors):
@@ -5841,6 +6038,67 @@ def _add_short_stairs(placements: list[dict], rng: random.Random) -> None:
                 break
 
 
+class FloorPlanningError(RuntimeError):
+    """Поиск исчерпал проходы без подходящего набора этажей."""
+
+
+RetryPlanning = Callable[[list[int], int], bool]
+StageReporter = Callable[[int | None, str], None]
+
+
+def _ignore_stage(percent, description):
+    pass
+
+
+@dataclass(frozen=True)
+class BuildStage:
+    percent: int | None
+    description: str
+
+
+
+def _passes_per_floor(floors: int) -> int:
+    return max(128, 1000 // floors)
+
+
+def _search_floor_plans(distribution, transitions, rooms_count, face, rng, color, progress, retry,
+                        stage=_ignore_stage, *, require_short=True):
+    floors = len(distribution)
+    attempts = _passes_per_floor(floors)
+    candidates = [[] for _ in distribution]
+    pending = list(range(floors))
+    completed = 0
+    while True:
+        target = completed + len(pending) * attempts
+
+        def report(done, _total):
+            if progress is not None:
+                progress(completed + done, target)
+
+        for level in pending:
+            options = _floor_candidates(
+                rooms_count, face, rng, attempts=attempts, flag_color=color,
+                progress=report, floor_types=distribution[level],
+            )
+            if candidates[level]:
+                candidates[level].extend(options)
+                candidates[level].sort(key=_maze_square_score)
+            else:
+                candidates[level] = options
+            completed += attempts
+        try:
+            if not require_short:
+                return _stack_floors(candidates, transitions, stage, require_short=False)
+            return _stack_floors(candidates, transitions, stage)
+        except FloorPlanningError:
+            # При несовместимости этажей сохраняем все варианты и добавляем
+            # новые. Если планов нет, достаточно пересчитать пустые этажи.
+            missing = [i for i, options in enumerate(candidates) if not options]
+            pending = missing or list(range(floors))
+            if retry is None or not retry([i + 1 for i in missing], len(pending) * attempts):
+                raise
+
+
 def _plan_maze_for_build(
     seed: int | None,
     face: str,
@@ -5848,6 +6106,9 @@ def _plan_maze_for_build(
     flag_color: str | None = None,
     progress: Callable[[int, int], None] | None = None,
     floors: int = MAZE_DEFAULT_FLOORS,
+    retry: RetryPlanning | None = None,
+    stage: StageReporter = _ignore_stage,
+    room_plan: RoomPlan | None = None,
 ) -> tuple[list[dict], int]:
     """Планирует канонический лабиринт и возвращает (комнаты, число комнат).
 
@@ -5856,35 +6117,28 @@ def _plan_maze_for_build(
     if rooms_count is None:
         rooms_count = MAZE_MIN_ROOMS
     layout_rng = random.Random(seed) if seed is not None else random.Random()
-    # Цвет флагов один на весь лабиринт: из --color или случайный.
-    resolved_flag_color = (
-        flag_color
-        if flag_color is not None
-        else layout_rng.choice(BANNER_COLORS)
-    )
+    # При одном seed смена цвета не должна менять планировку и свечи.
+    default_color = layout_rng.choice(BANNER_COLORS)
+    resolved_flag_color = flag_color or default_color
     if floors < 1:
         raise ValueError("Количество этажей должно быть положительным")
+    if room_plan is not None:
+        rooms_count = plan_count(room_plan)
+        floors = len(room_plan)
     distinct = min(floors - 1, len(SPIRAL_STAIRCASE_TYPES))
     transitions = layout_rng.sample(SPIRAL_STAIRCASE_TYPES, distinct)
     for _ in range(floors - 1 - distinct):
         transitions.append(layout_rng.choice(SPIRAL_STAIRCASE_TYPES))
-    candidates = []
-    attempts = max(128, 1000 // floors)
-    distribution = _floor_rooms(rooms_count, floors, layout_rng)
-    for level, floor_types in enumerate(distribution):
-        def report(done: int, total: int, level=level) -> None:
-            if progress is not None:
-                progress(level * total + done, floors * total)
-
-        candidates.append(_floor_candidates(
-            rooms_count, face, layout_rng, attempts=attempts,
-            flag_color=resolved_flag_color, progress=report, floor_types=floor_types,
-        ))
-    plans = _stack_floors(candidates, transitions)
-    del candidates
+    distribution = (_floor_rooms(rooms_count, floors, layout_rng) if room_plan is None
+                    else planned_floors(room_plan, layout_rng))
+    plans = _search_floor_plans(
+        distribution, transitions, rooms_count, face, layout_rng, resolved_flag_color,
+        progress, retry, stage, require_short=room_plan is None,
+    )
+    stage(71, "Размещение предметов и лестниц")
     for level, plan in enumerate(plans):
         libraries = [room["library"] for room in plan if room["type"] == "library"]
-        if not any(lib["enchanting_table"] for lib in libraries):
+        if libraries and not any(lib["enchanting_table"] for lib in libraries):
             layout_rng.choice(libraries)["enchanting_table"] = True
         distribute_floor_supplies(plan)
         for room in plan:
@@ -5894,10 +6148,13 @@ def _plan_maze_for_build(
                     door["role"] = None
     # Строим сверху вниз, шахту после стен обоих этажей.
     placements = [room for plan in reversed(plans) for room in plan]
-    required = {*MAZE_ROOM_TYPES, *MAZE_CORRIDOR_ROOM_TYPES, *transitions}
+    required = {*MAZE_CORRIDOR_ROOM_TYPES, *transitions}
+    if room_plan is None:
+        required.update(MAZE_ROOM_TYPES)
     if floors > 1:
         _add_short_stairs(placements, layout_rng)
-        required.add(STAIRCASE3_FUNCTION_NAME)
+        if room_plan is None:
+            required.add(STAIRCASE3_FUNCTION_NAME)
     missing = required.difference(room["type"] for room in placements)
     if missing:
         raise RuntimeError(f"В лабиринте отсутствуют обязательные типы: {sorted(missing)}")
@@ -5915,11 +6172,32 @@ def _plan_maze_for_build(
     )
     for placement in placements:
         if placement["type"] == "bedroom":
+            placement["bed_color"] = resolved_flag_color
             placement["chest_loot"] = roll_chest_loot(chest_rng)
             placement["armor_loot"] = roll_armor_loot(armor_rng)
         elif placement["type"] == "laboratory":
             placement["laboratory_candles"] = roll_laboratory_candles(layout_rng)
-    return placements, sum(r["type"] in MAZE_ROOM_TYPES for r in placements)
+    return _separate_balconies(placements), sum(r["type"] in MAZE_ROOM_TYPES for r in placements)
+
+
+def _separate_balconies(placements: list[dict]) -> list[dict]:
+    """После подбора планировки отделяем зарезервированный балкон от гостиной."""
+    result = []
+    for room in placements:
+        cells = room.get("balcony_cells")
+        if not cells:
+            result.append(room)
+            continue
+        deck = _balcony_geometry(room["face"], room["origin"], room["length"],
+                                 room["width"], room["living_room"]["balcony"])
+        deck.update(y=room["y"], floor_y=room["floor_y"])
+        door = deck["doors"][0]
+        exit_door = dict(door, dir=deck["face"])
+        result.append(dict(room, footprint=room["footprint"] - cells,
+                           protected=room["protected"] - cells, balcony_cells=set(),
+                           doors=[*room["doors"], exit_door]))
+        result.append(deck)
+    return result
 
 
 def _rotate_cell(cell: tuple[int, int], steps: int) -> tuple[int, int]:
@@ -5984,9 +6262,11 @@ def _transform_placements(
                 "doors": doors,
                 "footprint": {tr(cell) for cell in placement["footprint"]},
                 "interior": {tr(cell) for cell in placement["interior"]},
+                "balcony_cells": {tr(c) for c in placement.get("balcony_cells", ())},
                 "protected": {tr(cell) for cell in placement["protected"]},
                 "chest_loot": placement.get("chest_loot"),
                 "armor_loot": placement.get("armor_loot"),
+                "bed_color": placement.get("bed_color"),
                 "library": placement.get("library"),
                 "warehouse": placement.get("warehouse"),
                 "kitchen": placement.get("kitchen"),
@@ -5997,6 +6277,70 @@ def _transform_placements(
             }
         )
     return transformed
+
+
+def _inline_block_height(line: str) -> str:
+    """Переносим Y в координаты блоков, не меняя NBT и команды сущностей."""
+    if not line.startswith("execute positioned ~ ~"):
+        return line
+    prefix, _, command = line.partition(" run ")
+    if not command.startswith(("setblock ", "fill ")):
+        return line
+    tokens = prefix.split()
+    if len(tokens) != 5 or tokens[4] != "~":
+        return line
+    y = int(tokens[3][1:] or 0)
+    parts = command.split(" ", 7 if command.startswith("fill ") else 4)
+    for index in (2, 5) if parts[0] == "fill" else (2,):
+        parts[index] = f"~{y + int(parts[index][1:] or 0)}"
+    return " ".join(parts)
+
+
+# Только простые блоки без NBT, состояния, режима keep и зависимостей от опоры.
+_MERGE_BLOCKS = {"minecraft:" + name for name in (
+    "stone_bricks", "air", "oak_planks", "birch_planks", "cobweb", "smooth_stone",
+)}
+
+
+def _merge_blocks(commands: list[str]) -> list[str]:
+    """Объединяем только последовательные объёмы с общей полной гранью."""
+    result = []
+    pending = []
+
+    for line in commands:
+        command = _inline_block_height(line)
+        parts = command.split(" ", 7)
+        if not (parts[-1] in _MERGE_BLOCKS and (
+            (parts[0] == "setblock" and len(parts) == 5) or
+            (parts[0] == "fill" and len(parts) == 8)
+        )):
+            pending.clear()
+            result.append(command)
+            continue
+        block = parts[-1]
+        xyz = [int(token[1:] or 0) for token in parts[1:-1]]
+        bounds = list(zip(xyz[:3], xyz[-3:]))
+        box = (tuple(map(min, bounds)), tuple(map(max, bounds)))
+        while pending and pending[-1][1] == block:
+            prev = pending[-1][0]
+            axes = [i for i in range(3) if prev[0][i] != box[0][i] or prev[1][i] != box[1][i]]
+            if len(axes) != 1:
+                break
+            axis = axes[0]
+            if prev[1][axis] + 1 != box[0][axis] and box[1][axis] + 1 != prev[0][axis]:
+                break
+            low = tuple(map(min, prev[0], box[0]))
+            high = tuple(map(max, prev[1], box[1]))
+            if math.prod(b - a + 1 for a, b in zip(low, high)) > 32768:
+                break
+            pending.pop()
+            result.pop()
+            box = (low, high)
+            coords = " ".join(f"~{v}" for v in (*low, *high))
+            command = f"fill {coords} {block}"
+        pending.append((box, block))
+        result.append(command)
+    return result
 
 
 def _maze_room_commands(
@@ -6038,50 +6382,235 @@ def _maze_room_commands(
     return commands
 
 
-def _fill_under_commands(placements: list[dict], material: str) -> list[str]:
-    """Заполняет промежутки под постройками от подпола первого этажа."""
+def _window_directions(room):
+    """Для каждой клетки перед окном находим направление назад к его стене."""
+    footprint = room["footprint"]
+    protected = room["protected"]
+    if room["type"] == BALCONY_TYPE1:
+        return dict.fromkeys(protected, OPPOSITE_DIRECTIONS[room["face"]])
+    directions = {}
+    for x, z in protected & footprint:
+        for facing, (dx, dz) in DIR_VECTORS.items():
+            if (x + dx, z + dz) not in footprint and (x - dx, z - dz) in footprint:
+                # Полоса перед выходом на балкон прерывается самим балконом.
+                for d in range(LIVING_ROOM_WINDOW_CLEARANCE + 1):
+                    cell = x + d * dx, z + d * dz
+                    if cell in protected:
+                        directions[cell] = OPPOSITE_DIRECTIONS[facing]
+    return directions
+
+
+def _corridor_supports(room, free, top, bridge_ends):
+    """Три ступени к каждому торцу, включая выход после поворота."""
+    reserved = set()
+    for door in room["doors"][:2]:
+        if (room.get("y", 0), door["cell"]) in bridge_ends:
+            continue
+        direction = door["dir"]
+        dx, dz, rx, rz = FACE_VECTORS[direction]
+        wall = sorted(door["wall"], key=lambda p: p[0]*rx + p[1]*rz)
+        rows = []
+        for x, z in wall[1:-1]:
+            # Торец может уже лежать на нижнем помещении. Ищем край
+            # свободного пролёта, оставаясь в пределах коридора.
+            while (x, z) in room["footprint"] and (x, z) not in free:
+                x, z = x - dx, z - dz
+            run = [(x - d*dx, top - 2 + d, z - d*dz) for d in (2, 1, 0)]
+            if any((a, b) not in free or y < free[a, b] or (a, b) in reserved
+                   for a, y, b in run):
+                continue
+            rows.append((run, direction, top, (x + dx, top - 2, z + dz)))
+        # При длине в пять блоков встречные марши делят центральный ряд.
+        # Берём по одной подпорке с противоположных сторон.
+        if room["length"] == 3:
+            rows = rows[:1]
+        for run, _, _, _ in rows:
+            reserved.update((x, z) for x, _, z in run)
+        yield rows
+
+
+def _diagonal_supports(placements, gaps, directions, anchors, remove):
+    """Два ряда подпорок от середины подпола вниз к стене с окном."""
+    bridge_ends = {
+        (room.get("y", 0), door["cell"])
+        for room in placements if room["type"] == BRIDGE_FUNCTION_NAME
+        for door in room["doors"]
+    }
+    options = defaultdict(list)
+    for index in sorted(gaps):
+        room = placements[index]
+        free = gaps[index]
+        top = _vertical_bounds(room)[0] - 1
+        if room["type"].startswith("corridor_type"):
+            for end, rows in enumerate(_corridor_supports(room, free, top, bridge_ends)):
+                options[index, end] = rows
+            continue
+        face = room.get("face", "east")
+        # При нескольких окнах выбираем стену с наибольшим пересечением.
+        votes = directions[index]
+        if not votes:
+            continue
+        direction = max((face, RIGHT_DIRECTIONS[face], OPPOSITE_DIRECTIONS[face],
+                         LEFT_DIRECTIONS[face]), key=lambda d: votes[d])
+        dx, dz, rx, rz = FACE_VECTORS[direction]
+        along, across = zip(*((x*dx + z*dz, x*rx + z*rz) for x, z in room["footprint"]))
+        if max(across) - min(across) < 2:
+            continue
+        # Округляем к стене, в том числе при отрицательных координатах.
+        middle = (min(along) + max(along) + 1) // 2
+        left, right = min(across) + 1, max(across) - 1
+        for offset in range(left, right + 1):
+            run = []
+            for f in range(middle, max(along) + 1):
+                x, z = f*dx + offset*rx, f*dz + offset*rz
+                y = top - (f - middle)
+                if (x, z) not in free or y < free[x, z]:
+                    break
+                run.append((x, y, z))
+            if len(run) < 2:
+                continue
+            x, y, z = run[-1]
+            options[index].append((run, direction, top, (x + dx, y, z + dz)))
+
+    # Пробуем крайние допустимые ряды. Если один из них повисает в
+    # воздухе, убираем его из вариантов и сдвигаемся на ряд внутрь.
+    # В каждом раунде заново проверяем и взаимную опору подпорок.
+    while True:
+        supports = []
+        columns = defaultdict(list)
+        for index, rows in options.items():
+            for support in (rows if len(rows) <= 2 else (rows[0], rows[-1])):
+                run, _, top, _ = support
+                supports.append((index, support))
+                for x, y, z in run:
+                    columns[x, z].append((y, top))
+        rejected = False
+        for index, support in supports:
+            x, y, z = support[3]
+            if (any(lo <= y <= hi for lo, hi in anchors.get((x, z), ()))
+                    or any(lo <= y <= hi for lo, hi in columns.get((x, z), ()))):
+                continue
+            options[index].remove(support)
+            rejected = True
+        if not rejected:
+            break
+
+    commands = []
+    for _, (run, direction, top, _) in supports:
+        stair = "air" if remove else f"stone_brick_stairs[half=top,facing={direction}]"
+        brick = "air" if remove else "stone_bricks"
+        for x, y, z in run:
+            commands.append(f"setblock ~{x} ~{y} ~{z} minecraft:{stair}")
+            if y < top:
+                commands.append(f"fill ~{x} ~{y+1} ~{z} ~{x} ~{top} ~{z} minecraft:{brick}")
+    return commands
+
+
+def _fill_under_commands(
+    placements: list[dict], material: str, *, fill_under: bool = True
+) -> list[str]:
+    """Строит подпорки и, по запросу, заполнение под помещениями."""
+    if all(_vertical_bounds(room)[0] <= -2 for room in placements):
+        return []
     columns = defaultdict(list)
-    ceilings = {}
+    owners = defaultdict(list)
+    windows = defaultdict(list)
     spans = []
-    for room in placements:
+    anchors = defaultdict(list)
+    for index, room in enumerate(placements):
         bottom, top = _vertical_bounds(room)
         y = room.get("y", 0)
         courtyard = room["type"] in MAZE_COURTYARD_TYPES
+        if room["type"] not in (BALCONY_TYPE1, BRIDGE_FUNCTION_NAME):
+            wall_top = y + 4 if courtyard else top
+            openings = {cell for door in room["doors"] for cell in _door_cells(door)}
+            for cell in room["footprint"]:
+                if cell in room.get("interior", ()):
+                    continue
+                if cell in room["protected"]:
+                    anchors[cell].append((bottom, y - 1))
+                elif cell in openings:
+                    anchors[cell].extend(((bottom, y - 1), (y + 2, wall_top)))
+                else:
+                    anchors[cell].append((bottom, wall_top))
         if courtyard:
             top = y + COURTYARD_CLEAR_TOP
         for cell in room["footprint"]:
-            if room["type"] == BRIDGE_FUNCTION_NAME and cell in room["interior"]:
+            if room["type"] in (BALCONY_TYPE1, STAIRCASE3_FUNCTION_NAME) or (
+                room["type"] == BRIDGE_FUNCTION_NAME and cell in room["interior"]
+            ):
                 spans.append((cell, bottom))
             columns[cell].append((bottom, top, True, courtyard))
-            ceilings[cell] = max(ceilings.get(cell, bottom), bottom)
-        # Оставляем место перед окнами и снаружи входа и выхода.
-        for cell in room["protected"]:
-            columns[cell].append((y, top, False, False))
+            # Порог принадлежит соседнему помещению. Сам мост не требует
+            # заполнения ни под настилом, ни под общими порогами.
+            if room["type"] != BRIDGE_FUNCTION_NAME:
+                owners[cell, bottom].append(index)
+        # Добавляем один блок запаса вокруг защищённой зоны окна.
+        inward = _window_directions(room)
+        for x, z in room["protected"]:
+            for dx in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    windows[x + dx, z + dz].append((y, top, inward.get((x, z))))
         for door in room["doors"]:
             if door["role"] in ("entrance", "exit"):
                 for cell in _exit_clear_cells(door):
                     columns[cell].append((y, top, False, False))
 
-    # Сохраняем воздух под пролётом до крыши ближайшего нижнего помещения.
+    # Сохраняем воздух под мостом, короткой лестницей или балконом до крыши ближайшего нижнего помещения.
     for cell, deck in spans:
         roof = max((top for _, top, structure, _ in columns[cell]
                     if structure and top < deck), default=-3)
         columns[cell].append((roof + 1, deck, False, False))
 
-    rows = defaultdict(list)
-    for (x, z), ceiling in ceilings.items():
+    # Каждый промежуток относится к ближайшей постройке над ним.
+    # Проёмы могут разделить его на несколько участков.
+    candidates = []
+    supports_only = {
+        i for i, room in enumerate(placements)
+        if room["type"].startswith("corridor_type")
+        and not (fill_under and room["type"] == CORRIDOR2_FUNCTION_NAME)
+    }
+    blocked = set()
+    directions = defaultdict(Counter)
+    for cell, intervals in columns.items():
         start = -2
         above_courtyard = False
-        for bottom, top, structure, courtyard in sorted(columns[x, z]):
-            if bottom > ceiling:
-                break
+        gaps = []
+        for bottom, top, structure, courtyard in sorted(intervals):
             if not above_courtyard and start < bottom:
-                rows[start, bottom - 1, z].append(x)
-            # Только следующая постройка завершает просвет над двором.
+                gaps.append((start, bottom - 1))
             if structure:
+                rooms = owners[cell, bottom]
+                for low, high in gaps:
+                    clear_from = low
+                    for begin, end, direction in windows.get(cell, ()):
+                        if low <= end and high >= begin:
+                            blocked.update(rooms)
+                            clear_from = max(clear_from, end + 1)
+                            if direction:
+                                for index in rooms:
+                                    directions[index][direction] += 1
+                    if clear_from <= high:
+                        candidates.append((cell, clear_from, high, rooms))
+                gaps.clear()
                 above_courtyard = courtyard
             start = max(start, top + 1)
 
+    # Если окно мешает хотя бы одному столбцу, заменяем всё заполнение
+    # помещения подпорками. Для них годятся только свободные места у подпола.
+    rows = defaultdict(list)
+    gaps = defaultdict(dict)
+    supports = blocked | supports_only
+    for (x, z), low, high, rooms in candidates:
+        # Общую стену с коридором заполняем со стороны комнаты:
+        # она служит опорой для ступеней на краю свободного пролёта.
+        if fill_under and blocked.isdisjoint(rooms) and not supports_only.issuperset(rooms):
+            rows[low, high, z].append(x)
+            anchors[x, z].append((low, high))
+        else:
+            for index in rooms:
+                if index in supports and high == _vertical_bounds(placements[index])[0] - 1:
+                    gaps[index][x, z] = low
     # Соседние столбцы одинаковой высоты объединяем в одну команду fill.
     commands = []
     for (bottom, top, z), xs in sorted(rows.items()):
@@ -6092,6 +6621,7 @@ def _fill_under_commands(placements: list[dict], material: str) -> list[str]:
                 commands.append(f"fill ~{left} ~{bottom} ~{z} ~{x} ~{top} ~{z} {material}")
                 if i + 1 < len(xs):
                     left = xs[i + 1]
+    commands += _diagonal_supports(placements, gaps, directions, anchors, material in ("air", "minecraft:air"))
     return commands
 
 
@@ -6099,6 +6629,7 @@ def _roof_commands(placements: list[dict], *, remove: bool = False) -> list[str]
     """Зубцы на открытых краях и проходы между соседними крышами."""
     tops = {}
     roofs = set()
+    courtyard_walls = set()
     clearance = defaultdict(list)
     for room in placements:
         _, top = _vertical_bounds(room)
@@ -6111,8 +6642,20 @@ def _roof_commands(placements: list[dict], *, remove: bool = False) -> list[str]
                 for cell in _exit_clear_cells(door):
                     clearance[cell].append((y, top))
         for cell in room["footprint"]:
+            if kind == BALCONY_TYPE1:
+                continue
             height = top
-            if kind == STAIRCASE3_FUNCTION_NAME:
+            wall = False
+            if kind == BRIDGE_FUNCTION_NAME:
+                # Пороги принадлежат соседним комнатам, над настилом нет крыши.
+                if cell not in room["interior"]:
+                    continue
+                height = y
+            elif kind in MAZE_COURTYARD_TYPES:
+                # Верх арок выше стен на блок. Зубцы ставим только на стены.
+                wall = cell not in room["interior"]
+                height = y + 4 if wall else y
+            elif kind == STAIRCASE3_FUNCTION_NAME:
                 # Повторяем профиль потолка короткой лестницы с обоих концов.
                 dx, dz = DIR_VECTORS[room["face"]]
                 ox, oz = room["origin"]
@@ -6122,6 +6665,9 @@ def _roof_commands(placements: list[dict], *, remove: bool = False) -> list[str]
                 height = top - 2 + min(2, max(0, f - 2))
             if cell not in tops or height > tops[cell]:
                 tops[cell] = height
+                courtyard_walls.discard(cell)
+                if wall:
+                    courtyard_walls.add(cell)
                 if kind in (*MAZE_COURTYARD_TYPES, BRIDGE_FUNCTION_NAME):
                     roofs.discard(cell)
                 else:
@@ -6130,14 +6676,14 @@ def _roof_commands(placements: list[dict], *, remove: bool = False) -> list[str]
     # Группируем общие края по направлению, высотам и линии стыка.
     edges = defaultdict(list)
     teeth = {}
-    for x, z in sorted(roofs):
+    for x, z in sorted(roofs | courtyard_walls):
         low = tops[x, z]
         for direction, (dx, dz) in DIR_VECTORS.items():
             neighbor = x + dx, z + dz
             high = tops.get(neighbor, low - 1)
             if high < low:
                 teeth.setdefault((x, z), RIGHT_DIRECTIONS[direction])
-            elif 1 <= high - low <= 5 and neighbor in roofs:
+            elif 1 <= high - low <= 5 and (x, z) in roofs and neighbor in roofs:
                 edges[high - low, low, direction, x if dx else z].append(z if dx else x)
 
     blocks = {}
@@ -6208,8 +6754,7 @@ def _maze_variant_commands(
     if seed is not None:
         commands.append(f"# Seed: {seed}")
     decor_rng = random.Random(seed) if seed is not None else None
-    if fill_under:
-        commands += _fill_under_commands(placements, "minecraft:stone_bricks")
+    commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under)
     commands += _maze_room_commands(placements, decor_rng)
     commands += _roof_commands(placements)
     return commands
@@ -6224,6 +6769,97 @@ ANCHOR_Y_OFFSET = 0.5
 def _anchor_prefix() -> str:
     """Привязывает выполнение к целым координатам блока под ногами игрока."""
     return f"positioned ~ ~{ANCHOR_Y_OFFSET} ~ align xyz"
+
+
+COMMAND_LIMIT = 65_536  # minecraft:max_command_sequence_length
+
+
+def estimate_operations(floors: int, rooms: int, *, seeded: bool, fill_under: bool) -> int:
+    """Приблизительная стоимость maze по пробным сборкам, без планирования этажей."""
+    # Базовая стоимость этажа включает обязательные торцевые комнаты.
+    additional = _total_rooms(rooms, floors) - _total_rooms(MAZE_MIN_ROOMS, floors)
+    # Как в _floor_rooms, каждые четыре запрошенные комнаты добавляют двор и мост.
+    yards = max(0, rooms - MAZE_MIN_ROOMS) // 4
+    estimate = 1_550 + 365 * (floors - 1) + 115 * additional + 120 * yards
+    if floors > 1 and fill_under:
+        estimate += estimate // 10
+    if not seeded:
+        # Декор выбирается в игре, в функцию входят все условные ветви.
+        estimate += 3_000 + 1_200 * (floors - 1) + 210 * additional
+    return estimate
+
+
+def operation_counts(lines: list[str]) -> dict[str, int]:
+    """Верхняя оценка стоимости одного вызова функции для каждого направления."""
+    common = 1  # CallFunction
+    counts = dict.fromkeys(DIR_ORDER, 0)
+    selectors = {f"@s[y_rotation={v}]": k for k, v in YAW_RANGES.items()}
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        direction = None
+        # BuildContexts учитывает модификаторы даже после пустого выбора @s.
+        # Без seed учитываем все возможные исходы случайного декора.
+        while line.startswith("execute "):
+            prefix, line = line.split(" run ", 1)
+            tokens = prefix.split()
+            common += sum(t in ("if", "positioned", "align", "store") for t in tokens)
+            if tokens[1:3] == ["if", "entity"]:
+                direction = selectors[tokens[3]]
+        if direction is None:
+            common += 1
+        else:
+            counts[direction] += 1
+    return {face: common + n for face, n in counts.items()}
+
+
+def operation_summary(operations: dict[str, dict[str, int]]) -> tuple[str, str]:
+    """Текст для окна и консоли. Лимит применяется к каждой функции отдельно."""
+    peaks = {name: max(costs.values()) for name, costs in operations.items()}
+    summary = " · ".join(f"{name} ≤ {peak}" for name, peak in peaks.items())
+    over = [name for name, peak in peaks.items() if peak > COMMAND_LIMIT]
+    warning = ""
+    if over:
+        warning = (
+            f"Оценка для {', '.join(over)} превышает стандартный лимит {COMMAND_LIMIT}. "
+            "Minecraft может прервать выполнение. Уменьшите число этажей или комнат."
+        )
+    return summary, warning
+
+
+def _direction_commands(name, variants, bodies, stage=_ignore_stage):
+    if bodies is None:
+        # Совместимость с API, возвращающим одну автономную функцию.
+        return _inline_yaw_commands(variants)
+    commands = []
+    start = 77 if name == FUNCTION_NAME else 85
+    for i, (face, lines) in enumerate(variants.items()):
+        stage(start + i, f"Объединение команд {name} · направление {i+1}/4")
+        bodies[face] = _merge_blocks(lines)
+        commands.append(
+            f"execute if entity @s[y_rotation={YAW_RANGES[face]}] {_anchor_prefix()} "
+            f"run function {NAMESPACE}:{name}_{face}"
+        )
+    return commands
+
+
+def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage):
+    """Для каждой команды возвращает точку входа и четыре тела по направлениям."""
+    build, remove = {}, {}
+    maze, _ = _maze_commands(
+        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage
+    )
+    demaze, _ = _demaze_commands(
+        seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage
+    )
+    return {FUNCTION_NAME: (maze, build), DEMAZE_FUNCTION_NAME: (demaze, remove)}
+
+
+def function_costs(entry, bodies):
+    costs = operation_counts(entry)
+    for face, lines in bodies.items():
+        costs[face] += operation_counts(lines)[face]
+    return costs
 
 
 def _inline_yaw_commands(variants: dict[str, list[str]]) -> list[str]:
@@ -6242,20 +6878,49 @@ def _inline_yaw_commands(variants: dict[str, list[str]]) -> list[str]:
     return commands
 
 
-def _align_floor(plan: list[dict], down: dict, face: str, origin: tuple[int, int]) -> list[dict]:
-    steps = (DIR_INDEX[face] - DIR_INDEX[down["face"]]) % 4
-    x, z = _rotate_cell(down["origin"], steps)
-    shift = (origin[0] - x, origin[1] - z)
-    return _transform_placements(plan, down["face"], face, shift)
-
-
-def _turned_floor(plan: list[dict], down: dict, up: dict) -> list[dict] | None:
-    # Из верхнего коридора смотрим внутрь шахты через (3, -1) и (2, -1).
-    face = RIGHT_DIRECTIONS[up["face"]]
-    fx, fz, rx, rz = FACE_VECTORS[up["face"]]
+def _floor_alignment(down, up):
+    face = up["face"]
     x, z = up["origin"]
-    origin = (x + 3 * fx - 2 * rx, z + 3 * fz - 2 * rz)
-    aligned = _align_floor(plan, down, face, origin)
+    if up["type"] == STAIRCASE2_FUNCTION_NAME:
+        # Из верхнего коридора смотрим внутрь шахты через (3, -1) и (2, -1).
+        fx, fz, rx, rz = FACE_VECTORS[face]
+        x, z = x + 3 * fx - 2 * rx, z + 3 * fz - 2 * rz
+        face = RIGHT_DIRECTIONS[face]
+    steps = (DIR_INDEX[face] - DIR_INDEX[down["face"]]) % 4
+    ox, oz = _rotate_cell(down["origin"], steps)
+    return face, steps, (x - ox, z - oz)
+
+
+def _spiral_target(first_bounds, first_shaft, level):
+    """Цель для следующей шахты на общей окружности вокруг центра первого этажа."""
+    left, top, right, bottom = first_bounds
+    cx, cz = (left + right) / 2, (top + bottom) / 2
+    x, z = first_shaft
+    dx, dz = _rotate_cell((x - cx, z - cz), level)
+    return cx + dx, cz + dz
+
+
+def _stack_score(bounds, candidate, down, up, target):
+    # При повороте на кратный 90° угол достаточно двух противоположных углов.
+    _, steps, (dx, dz) = _floor_alignment(down, up)
+    x0, z0, x1, z1 = _maze_bounds(r for r in candidate if r is not down)
+    a, b = _rotate_cell((x0, z0), steps)
+    c, d = _rotate_cell((x1, z1), steps)
+    left, top, right, bottom = bounds
+    width = max(right, max(a, c) + dx) - min(left, min(a, c) + dx) + 1
+    depth = max(bottom, max(b, d) + dz) - min(top, min(b, d) + dz) + 1
+    # У последнего этажа вместо следующей шахты ориентируемся на выход.
+    end = next((r["origin"] for r in candidate
+                if r is not down and r["type"] == STAIRCASE_FUNCTION_NAME), None)
+    if end is None:
+        end = next(d["cell"] for r in candidate for d in r["doors"] if d["role"] == "exit")
+    x, z = _rotate_cell(end, steps)
+    deviation = (x + dx - target[0]) ** 2 + (z + dz - target[1]) ** 2
+    area = width * depth
+    return area + deviation, area, max(width, depth)
+
+
+def _turned_floor_fits(plan, down, up, aligned):
     # После поворота прямоугольная шахта выходит за границы резерва.
     rooms = aligned.copy()
     reserve = rooms.pop(plan.index(down))
@@ -6266,16 +6931,19 @@ def _turned_floor(plan: list[dict], down: dict, up: dict) -> list[dict] | None:
         for door in room["doors"]:
             if door["used"] and set(_door_cells(door)) == opening:
                 shaft = dict(up, doors=[door])
-                return aligned if _can_place_room(shaft, rooms, room, door) else None
-    return None
+                return _can_place_room(shaft, rooms, room, door)
+    return False
 
 
-def _stack_floors(candidates: list[list[list[dict]]], transitions: list[str]) -> list[list[dict]]:
+def _stack_floors(candidates: list[list[list[dict]]], transitions: list[str],
+                  stage: StageReporter = _ignore_stage, *, require_short=True) -> list[list[dict]]:
     """Подбираем совместимые планы от самого компактного с возвратом к нижним этажам."""
     plans = []
     layouts = set()
+    checked = 0
 
-    def place(level, up):
+    def place(level, up, direction):
+        nonlocal checked
         if level == len(candidates):
             return True
         y = level * FLOOR_HEIGHT
@@ -6286,25 +6954,39 @@ def _stack_floors(candidates: list[list[list[dict]]], transitions: list[str]) ->
                         and room["y"] + COURTYARD_CLEAR_TOP >= y - 2):
                     blocked.update(room["footprint"])
 
-        for candidate in candidates[level]:
+        options = candidates[level]
+        if up is not None:
+            bounds = _maze_bounds(r for plan in plans for r in plan)
+
+            first = next(r for r in plans[0] if r["type"] in SPIRAL_STAIRCASE_TYPES)
+            target = _spiral_target(_maze_bounds(plans[0]), first["origin"], direction * level)
+
+            def score(candidate):
+                down = next(r for r in candidate if r["type"] == STAIRCASE_FUNCTION_NAME)
+                return _stack_score(bounds, candidate, down, up, target)
+
+            options = sorted(options, key=score)
+        for candidate in options:
+            if len(candidates) > 1 and checked % 100 == 0:
+                stage(None, f"Стыковка этажей · этаж {level + 1}/{len(candidates)} · проверено {checked}")
+            checked += 1
             layout = _corridor_layout(candidate)
             if layout in layouts:
                 continue
             if up is None:
                 plan = candidate.copy()
-                if transitions:
+                if transitions and require_short:
                     probe = plan.copy()
                     _add_short_stairs(probe, random.Random(0))
                     if not any(r["type"] == STAIRCASE3_FUNCTION_NAME for r in probe):
                         continue
             else:
                 down = next(r for r in candidate if r["type"] == STAIRCASE_FUNCTION_NAME)
-                if up["type"] == STAIRCASE2_FUNCTION_NAME:
-                    plan = _turned_floor(candidate, down, up)
-                    if plan is None:
-                        continue
-                else:
-                    plan = _align_floor(candidate, down, up["face"], up["origin"])
+                face, _, shift = _floor_alignment(down, up)
+                plan = _transform_placements(candidate, down["face"], face, shift)
+                if (up["type"] == STAIRCASE2_FUNCTION_NAME
+                        and not _turned_floor_fits(candidate, down, up, plan)):
+                    continue
                 # Шахта уже входит в нижний этаж.
                 plan.pop(candidate.index(down))
                 if any(not blocked.isdisjoint(r["footprint"]) for r in plan):
@@ -6320,15 +7002,33 @@ def _stack_floors(candidates: list[list[list[dict]]], transitions: list[str]) ->
                 room["floor_y"] = room["y"] = y
             layouts.add(layout)
             plans.append(plan)
-            if place(level + 1, next_up):
+            if place(level + 1, next_up, direction):
                 return True
             plans.pop()
             layouts.remove(layout)
         return False
 
-    if not all(candidates) or not place(0, None):
-        raise RuntimeError("Не удалось совместить этажи лабиринта. Попробуйте другое --seed")
-    return plans
+    for level, options in enumerate(candidates, start=1):
+        if not options:
+            raise FloorPlanningError(
+                f"Не удалось построить план этажа {level}. "
+                "Попробуйте другой --seed или уменьшите --rooms"
+            )
+    if not place(0, None, 1):
+        raise FloorPlanningError("Не удалось совместить этажи лабиринта. Попробуйте другое --seed")
+    if not transitions:
+        return plans
+
+    def area(stack):
+        width, depth = _maze_bbox([room for plan in stack for room in plan])
+        return width * depth
+
+    clockwise = plans
+    plans = []
+    layouts.clear()
+    if place(0, None, -1) and area(plans) < area(clockwise):
+        return plans
+    return clockwise
 
 
 def _build_maze_variants(
@@ -6338,12 +7038,17 @@ def _build_maze_variants(
     flag_color: str | None = None,
     progress: Callable[[int, int], None] | None = None,
     floors: int = MAZE_DEFAULT_FLOORS,
+    retry: RetryPlanning | None = None,
+    stage: StageReporter = _ignore_stage,
+    room_plan: RoomPlan | None = None,
 ) -> tuple[int, dict[str, list[dict]]]:
     """Строит размещения комнат для всех 4 направлений взгляда."""
     base_placements, planned_rooms = _plan_maze_for_build(
-        seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors
+        seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors,
+        retry=retry, stage=stage, room_plan=room_plan,
     )
     variants: dict[str, list[dict]] = {}
+    stage(72, "Подготовка четырёх направлений")
     for target_face in DIR_ORDER:
         dx, dz = DIR_VECTORS[target_face][:2]
         shift = (dx * MAZE_LOOK_OFFSET, dz * MAZE_LOOK_OFFSET)
@@ -6361,6 +7066,8 @@ def _maze_commands(
     flag_color: str | None = None,
     built: tuple[int, dict[str, list[dict]]] | None = None,
     fill_under: bool = False,
+    bodies: dict[str, list[str]] | None = None,
+    stage: StageReporter = _ignore_stage,
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
@@ -6379,6 +7086,9 @@ def _maze_commands(
             for room in variants[canonical_face] for door in room["doors"]
             if door["role"] in ("entrance", "exit")
         }
+        entry["balcony_count"] = sum(
+            room["type"] == BALCONY_TYPE1 for room in variants[canonical_face]
+        )
         entry["bridge_count"] = sum(
             room["type"] == BRIDGE_FUNCTION_NAME for room in variants[canonical_face]
         )
@@ -6416,13 +7126,13 @@ def _maze_commands(
         f"execute {_anchor_prefix()} run setblock ~ ~-1 ~ minecraft:dirt_path",
         "# Лабиринт строится сразу от якоря (dirt_path под ногами игрока)",
     ]
-    variant_commands = {
-        direction: _maze_variant_commands(
+    variant_commands = {}
+    for i, direction in enumerate(DIR_ORDER):
+        stage(73 + i, f"Команды строительства · направление {i+1}/4")
+        variant_commands[direction] = _maze_variant_commands(
             variants[direction], seed, direction, planned_rooms, fill_under
         )
-        for direction in DIR_ORDER
-    }
-    commands += _inline_yaw_commands(variant_commands)
+    commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies, stage)
     return commands, planned_rooms
 
 
@@ -6433,6 +7143,8 @@ def _demaze_commands(
     flag_color: str | None = None,
     built: tuple[int, dict[str, list[dict]]] | None = None,
     fill_under: bool = False,
+    bodies: dict[str, list[str]] | None = None,
+    stage: StageReporter = _ignore_stage,
 ) -> tuple[list[str], int]:
     """Возвращает (команды demaze.mcfunction, N)."""
     if built is None:
@@ -6456,7 +7168,8 @@ def _demaze_commands(
         "# Тропинку (dirt_path) под ногами игрока не трогаем (якорь)",
     ]
     variant_commands: dict[str, list[str]] = {}
-    for direction in DIR_ORDER:
+    for i, direction in enumerate(DIR_ORDER):
+        stage(81 + i, f"Команды удаления · направление {i+1}/4")
         body = ["# Очищаем объёмы помещений и лестниц с учётом перепадов высоты"]
         for placement in variants[direction]:
             bottom, top = _vertical_bounds(placement)
@@ -6469,17 +7182,21 @@ def _demaze_commands(
                     end = rel(placement["face"], f1, top, r1, placement["origin"])
                     body.append(f"fill {start} {end} minecraft:air")
                 continue
-            xs = [cell[0] for cell in placement["footprint"]]
-            zs = [cell[1] for cell in placement["footprint"]]
+            footprint = placement["footprint"]
+            if placement["type"] == BALCONY_TYPE1:
+                body += balcony_structure_commands(
+                    placement["face"], placement["origin"], remove=True, y=placement["y"]
+                )
+                continue
+            xs, zs = zip(*footprint)
             body.append(
                 f"fill ~{min(xs)} ~{bottom} ~{min(zs)} "
                 f"~{max(xs)} ~{top} ~{max(zs)} minecraft:air"
             )
         body += _roof_commands(variants[direction], remove=True)
-        if fill_under:
-            body += _fill_under_commands(variants[direction], "minecraft:air")
+        body += _fill_under_commands(variants[direction], "minecraft:air", fill_under=fill_under)
         variant_commands[direction] = body
-    commands += _inline_yaw_commands(variant_commands)
+    commands += _direction_commands(DEMAZE_FUNCTION_NAME, variant_commands, bodies, stage)
     return commands, planned_rooms
 
 
@@ -6503,10 +7220,11 @@ def generate_bedroom_commands(
     stats: dict | None = None,
     *,
     build_seed: int | None = None,
+    color: str | None = None,
 ) -> list[str]:
     """Возвращает строки функции minotaurus:bedroom.
 
-    seed — если задан, случайные элементы (кровать, свечи, броня)
+    seed — если задан, случайные элементы (свечи, броня)
     выбираются детерминированно при сборке датапака.
     face — сторона света, в которой от игрока строится спальня.
     stats — словарь статистики генерации (сундуки спален).
@@ -6538,7 +7256,7 @@ def generate_bedroom_commands(
     commands += bedroom_structure_commands(face, chest_loot=chest_loot)
     commands += bedroom_cobweb_commands(rng, face)
     commands += bedroom_clock_commands(rng, face)
-    commands += bedroom_bed_commands(rng, face)
+    commands += bedroom_bed_commands(color or random.Random(loot_seed).choice(BANNER_COLORS), face)
     commands += bedroom_candles_commands(rng, face)
     commands += bedroom_armor_commands(rng, face, loot=armor_loot)
     return commands
@@ -6549,12 +7267,6 @@ def _remove_obsolete_functions(function_dir: Path) -> None:
     (function_dir / f"{BEDROOM_FUNCTION_NAME}_clock.mcfunction").unlink(
         missing_ok=True
     )
-    # Устаревшие функции по сторонам света: удаляем, если остались.
-    for direction in DIR_ORDER:
-        for name in (FUNCTION_NAME, DEMAZE_FUNCTION_NAME):
-            (function_dir / f"{name}_{direction}.mcfunction").unlink(
-                missing_ok=True
-            )
 
 
 def write_datapack(
@@ -6566,6 +7278,9 @@ def write_datapack(
     progress: Callable[[int, int], None] | None = None,
     floors: int = MAZE_DEFAULT_FLOORS,
     fill_under: bool = False,
+    retry: RetryPlanning | None = None,
+    stage: StageReporter = _ignore_stage,
+    room_plan: RoomPlan | None = None,
 ) -> list[Path]:
     """Создаёт готовый к установке датапак и возвращает пути к его файлам.
 
@@ -6573,49 +7288,57 @@ def write_datapack(
     сундуков спален по источникам (maze, bedroom).
     progress — необязательный обработчик прогресса планирования лабиринта
     (вызывается с (сделано, всего)).
+    stage сообщает общий процент и название этапа после проходов.
+    Для стыковки с неизвестным числом вариантов процент равен None.
     """
     if floors < 1:
         raise ValueError("Количество этажей должно быть положительным")
     meta_path = datapack_dir / "pack.mcmeta"
     function_dir = datapack_dir / "data" / NAMESPACE / "function"
-    maze_path = function_dir / f"{FUNCTION_NAME}.mcfunction"
-    demaze_path = function_dir / f"{DEMAZE_FUNCTION_NAME}.mcfunction"
     function_dir.mkdir(parents=True, exist_ok=True)
     _remove_obsolete_functions(function_dir)
     meta_path.write_text(
         pack_mcmeta(f"Minotaurus v{VERSION}"), encoding="utf-8"
     )
+    if flag_color is None:
+        flag_color = random.Random(seed).choice(BANNER_COLORS)
     # План строится один раз и используется и для maze, и для demaze.
     canonical_face = "east"
     built_variants = _build_maze_variants(
-        seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors
+        seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors,
+        retry=retry, stage=stage, room_plan=room_plan,
     )
-    maze_commands, _ = _maze_commands(
-        seed, canonical_face, rooms_count, stats, flag_color, built_variants, fill_under=fill_under
-    )
-    demaze_commands, _ = _demaze_commands(
-        seed, canonical_face, rooms_count, flag_color, built_variants, fill_under=fill_under
-    )
-    maze_path.write_text(
-        "\n".join(maze_commands) + "\n", encoding="utf-8"
-    )
-    demaze_path.write_text(
-        "\n".join(demaze_commands) + "\n", encoding="utf-8"
-    )
-    paths = [meta_path, maze_path, demaze_path]
+    functions = maze_functions(seed, rooms_count, built_variants, fill_under, stats, stage)
+    stage(89, "Подсчёт операций")
+    operations = {name: function_costs(*pair) for name, pair in functions.items()}
+    if stats is not None:
+        stats["maze"]["operations"] = operations
+    else:
+        _, warning = operation_summary(operations)
+        if warning:
+            print(f"Предупреждение! {warning}", file=sys.stderr)
+    stage(90, "Запись функций лабиринта")
+    paths = [meta_path]
+    for name, (entry, bodies) in functions.items():
+        files = {name: entry, **{f"{name}_{face}": lines for face, lines in bodies.items()}}
+        for stem, lines in files.items():
+            path = function_dir / f"{stem}.mcfunction"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            paths.append(path)
     # Одно зерно для всех поворотов. Для декора, который выбирает сама
     # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
     build_seed = seed if seed is not None else random.getrandbits(64)
     variants: dict[str, dict[str, list[str]]] = {}
     bridge_length = random.Random(build_seed).randint(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH)
     laboratory_candles = roll_laboratory_candles(random.Random(build_seed))
+    stage(91, "Сборка функций комнат")
     for face in DIR_ORDER:
         counts = stats if face == canonical_face else None
         _record_laboratory_stats(counts, LABORATORY_FUNCTION_NAME)
         rooms = {
             LABORATORY_FUNCTION_NAME: laboratory_structure_commands(face, (0, 0), laboratory_candles),
             BEDROOM_FUNCTION_NAME: generate_bedroom_commands(
-                seed, face, counts, build_seed=build_seed
+                seed, face, counts, build_seed=build_seed, color=flag_color
             ),
             CORRIDOR_FUNCTION_NAME: generate_corridor_commands(seed, face),
             CORRIDOR2_FUNCTION_NAME: generate_corridor_type2_commands(seed, face),
@@ -6643,12 +7366,15 @@ def write_datapack(
             ),
             WAREHOUSE_FUNCTION_NAME: generate_warehouse_commands(build_seed, face, counts),
             KITCHEN_FUNCTION_NAME: generate_kitchen_commands(build_seed, face),
-            BARRACKS_FUNCTION_NAME: generate_barracks_commands(build_seed, face, counts),
+            BARRACKS_FUNCTION_NAME: generate_barracks_commands(
+                build_seed, face, counts, color=flag_color
+            ),
             ARMORY_FUNCTION_NAME: generate_armory_commands(build_seed, face, counts),
         }
         for name, commands in rooms.items():
             variants.setdefault(name, {})[face] = commands
 
+    stage(92, "Запись функций комнат")
     for name, directions in variants.items():
         path = function_dir / f"{name}.mcfunction"
         commands = [f"# {NAMESPACE}:{name}, версия генератора {VERSION}"]
@@ -6685,6 +7411,8 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
         for field in fields:
             items.update(entry.get(field, {}))
         result.append((name, counts[kind], dict(items)))
+    if entry.get("balcony_count"):
+        result.append(("Балкон 1", entry["balcony_count"], {}))
     if entry.get("bridge_count"):
         result.append(("Мост 1", entry["bridge_count"], {}))
     return result
@@ -6761,7 +7489,8 @@ def _start_gui_build(command):
     try:
         process = subprocess.Popen(
             [*command, "--world", staging.name],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace",
             start_new_session=os.name == "posix",
         )
     except OSError:
@@ -6793,8 +7522,12 @@ def _read_gui_build(process, updates):
     with process:
         for line in process.stdout:
             if line.startswith("MINOTAURUS_PROGRESS "):
-                _, done, total, floors = line.split()
-                updates.put((int(done), int(total), int(floors)))
+                _, done, total, floor, floors = line.split()
+                updates.put((int(done), int(total), int(floor), int(floors)))
+            elif line.startswith("MINOTAURUS_STAGE "):
+                updates.put(BuildStage(*json.loads(line.split(" ", 1)[1])))
+            elif line.startswith("MINOTAURUS_RETRY "):
+                updates.put(json.loads(line.split(" ", 1)[1]))
             elif line.startswith("MINOTAURUS_RESULT "):
                 report = json.loads(line.split(" ", 1)[1])
             else:
@@ -6908,8 +7641,12 @@ def _window_header(root):
         scroll.add(body)
         dialog.get_content_area().add(scroll)
         sections = [
-            ("Генерация", f"Укажите число этажей и минимум комнат на весь лабиринт "
-             f"(от {MAZE_MIN_ROOMS}). Для повторения планировки используйте тот же Seed "
+            ("Генерация", "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, корзина удаляет план. "
+             "В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт "
+             f"(от {MAZE_MIN_ROOMS} до {GUI_MAX_ROOMS} в зависимости от числа этажей). "
+             "У нового плана сид копируется с панели. Изменения сида на панели действуют "
+             "на одну генерацию, в редакторе — сохраняются вместе с планом. "
+             "Для повторения планировки используйте тот же Seed "
              "и настройки. Оставьте Seed пустым для случайного варианта. "
              "Нажмите «Генерировать». Датапак сохранится в dist/minotaurus/. "
              "Чтобы прервать сборку, нажмите «Остановить генерацию»."),
@@ -6926,6 +7663,30 @@ def _window_header(root):
              f"<tt>/function {NAMESPACE}:{DEMAZE_FUNCTION_NAME}</tt> — удалить лабиринт "
              "с той же точки и при том же направлении взгляда. Удаление не восстанавливает "
              "прежние блоки мира."),
+            ("Траблшутинг",
+             "<b>Не получается задать нужное число комнат</b>\n"
+             f"На 1–2 этажах можно задать до {gui_room_limit(2)} комнат на весь лабиринт. "
+             f"С третьего этажа предел растёт на 15 комнат за этаж до {GUI_MAX_ROOMS}. "
+             "В режиме «Случайно» итог может быть больше заданного минимума из-за обязательных комнат.\n"
+             f"В режиме «План» на одном этаже допускается до {gui_room_limit(1)} комнат, "
+             f"из них не более {MAX_LIBRARIES_PER_FLOOR} библиотек. Если превышен предел этажа, "
+             "перенесите часть комнат на другой этаж.\n\n"
+             "<b>Не удалось разместить комнаты или совместить этажи</b>\n"
+             "Нажмите «Продолжить», чтобы проверить новые варианты с тем же Seed "
+             "и сохранить найденные планы. Если поиск снова не удался, нажмите «Отмена», "
+             "смените Seed или уменьшите число комнат на проблемных этажах и запустите генерацию заново.\n\n"
+             "<b>Предупреждение о превышении лимита операций</b>\n"
+             f"Стандартный лимит на один вызов функции — {COMMAND_LIMIT} операций. "
+             "До генерации показан прогноз для строительства. После сборки проверьте оценки "
+             "для <tt>maze</tt> и <tt>demaze</tt>. При превышении лимита строительство "
+             "или удаление может прерваться.\n"
+             "Если Seed пуст, укажите число, чтобы генератор заранее выбрал декор. "
+             "Отключите «Заполнить пустоты под лабиринтом» и повторите генерацию. "
+             "Если превышение осталось, уменьшите число этажей или комнат.\n\n"
+             "<b>Лабиринт не помещается по высоте</b>\n"
+             f"В обычном мире при старте на Y=64 можно выбрать до {GUI_MAX_FLOORS} этажей. "
+             f"Каждый следующий этаж добавляет {FLOOR_HEIGHT} блоков высоты. "
+             "Если строите выше, уменьшите число этажей или выберите точку старта ниже."),
         ]
         for title, text in sections:
             label = Gtk.Label(xalign=0, wrap=True, selectable=True, max_width_chars=66)
@@ -6983,6 +7744,291 @@ def _window_header(root):
     return header
 
 
+def _confirm_more_passes(Gtk, root, missing, extra):
+    if missing:
+        levels = ", ".join(map(str, missing))
+        reason = f"Не удалось разместить комнаты. Этажи без плана — {levels}."
+    else:
+        reason = "Не удалось совместить этажи лабиринта."
+    return _confirm_action(
+        Gtk, root, "Продолжить поиск планировки?",
+        f"{reason}\n\nДополнительных проходов — {extra}. "
+        "Настройки и уже найденные планы сохранятся.",
+        "Продолжить",
+    )
+
+
+def _confirm_generation(Gtk, root, estimate):
+    if estimate <= COMMAND_LIMIT:
+        return True
+    return _confirm_action(
+        Gtk, root, "Начать генерацию несмотря на риск превышения лимита?",
+        f"Для строительства ожидается около {estimate} операций при лимите {COMMAND_LIMIT}. "
+        "Minecraft может прервать строительство. После генерации команды будут проверены повторно.",
+        "Генерировать",
+    )
+
+
+def _confirm_install(Gtk, root, operations, folder):
+    summary, warning = operation_summary(operations)
+    if not warning:
+        return True
+    return _confirm_action(
+        Gtk, root, "Установить датапак несмотря на превышение лимита?",
+        f"{summary}\n{warning}\n\nПапка мира\n{folder}", "Установить",
+    )
+
+
+def _confirm_action(Gtk, root, title, message, action):
+    dialog = Gtk.MessageDialog(
+        transient_for=root, modal=True, destroy_with_parent=True,
+        message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.NONE,
+        text=title,
+    )
+    dialog.format_secondary_text(message)
+    dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)
+    dialog.add_button(action, Gtk.ResponseType.ACCEPT)
+    dialog.set_default_response(Gtk.ResponseType.CANCEL)
+    try:
+        return dialog.run() == Gtk.ResponseType.ACCEPT
+    finally:
+        dialog.destroy()
+
+
+def initial_room_plan(count, levels):
+    plan = []
+    for floor in _floor_rooms(count, levels, random.Random(0)):
+        kinds = (*floor.branches, floor.entrance, floor.exit)
+        plan.append([(kind, None, kinds.count(kind)) for kind in MAZE_ROOM_TYPES if kind in kinds])
+    return plan
+
+
+DEFAULT_GUI_SEED = 42
+
+
+@dataclass
+class SavedRoomPlan:
+    floors: RoomPlan
+    seed: int | None = DEFAULT_GUI_SEED
+
+    @property
+    def seed_text(self):
+        return "" if self.seed is None else str(self.seed)
+
+
+def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, None
+    if isinstance(data, list):  # Старый формат с одним планом.
+        data = {"plans": {"План 1": data}, "selected": "План 1"}
+    if not isinstance(data, dict) or not isinstance(data.get("plans"), dict):
+        raise ValueError("Неверный формат списка планов")
+    plans = {}
+    for name, plan in data["plans"].items():
+        if not name.strip():
+            raise ValueError("Пустое название плана")
+        seed = DEFAULT_GUI_SEED
+        if isinstance(plan, dict):
+            seed = plan.get("seed", DEFAULT_GUI_SEED)
+            plan = plan.get("floors")
+        if seed is not None and type(seed) is not int:
+            raise ValueError(f"Неверный сид плана «{name}»")
+        plan_count(plan)
+        floors = [[(kind, tuple(size) if size is not None else None, count)
+                   for kind, size, count in rows] for rows in plan]
+        plans[name] = SavedRoomPlan(floors, seed)
+    selected = data.get("selected")
+    return plans, selected if selected in plans else next(iter(plans), None)
+
+
+def save_room_plans(path: Path, plans: dict[str, SavedRoomPlan], selected: str | None) -> None:
+    from tempfile import NamedTemporaryFile
+
+    for plan in plans.values():
+        plan_count(plan.floors)
+    data = {"plans": {name: {"floors": plan.floors, "seed": plan.seed}
+                      for name, plan in plans.items()}, "selected": selected}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    file = NamedTemporaryFile(dir=path.parent, delete=False)
+    temporary = Path(file.name)
+    try:
+        with file:
+            file.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def edit_room_plan(Gtk, root, plan, name, seed_text, save):
+    from gi.repository import Gdk
+
+    dialog = Gtk.Dialog(title="План комнат", transient_for=root, modal=True,
+                        destroy_with_parent=True)
+    # Оконный менеджер может запрещать разворачивание окон типа DIALOG.
+    dialog.set_type_hint(Gdk.WindowTypeHint.NORMAL)
+    dialog.set_default_size(560, 560)
+    header = Gtk.HeaderBar(title=dialog.get_title(), show_close_button=True)
+    toggle = Gtk.Button()
+
+    def update_toggle(*_):
+        if dialog.is_maximized():
+            icon, label = "window-restore-symbolic", "Восстановить размер"
+        else:
+            icon, label = "window-maximize-symbolic", "Развернуть"
+        toggle.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+        toggle.set_tooltip_text(label)
+        toggle.get_accessible().set_name(label)
+
+    def toggle_size(_):
+        if dialog.is_maximized():
+            dialog.unmaximize()
+        else:
+            dialog.maximize()
+
+    toggle.connect("clicked", toggle_size)
+    dialog.connect("notify::is-maximized", update_toggle)
+    update_toggle()
+    header.pack_end(toggle)
+    dialog.set_titlebar(header)
+    dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)
+    dialog.add_button("Сохранить", Gtk.ResponseType.ACCEPT)
+    body = dialog.get_content_area()
+    body.set_border_width(12)
+    body.set_spacing(10)
+    title = Gtk.Entry(text=name, placeholder_text="Название плана")
+    title.get_accessible().set_name("Название плана")
+    body.add(title)
+    seed_row = Gtk.Box(spacing=8)
+    seed_row.add(Gtk.Label(label="Сид плана"))
+    plan_seed = Gtk.Entry(text=seed_text, placeholder_text="Случайный", hexpand=True)
+    plan_seed.get_accessible().set_name("Сид плана")
+    seed_row.add(plan_seed)
+    body.add(seed_row)
+    body.add(Gtk.Label(label="Размеры в блоках (ширина × длина). Для другого размера\n"
+                       "добавьте ещё одну строку того же типа.\n"
+                       "Чтобы убрать строку, укажите количество 0.", xalign=0))
+    scroll = Gtk.ScrolledWindow(vexpand=True)
+    tree = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    scroll.add(tree)
+    body.add(scroll)
+    controls = Gtk.Box(spacing=8)
+    add = Gtk.Button(label="+ Этаж")
+    remove = Gtk.Button(label="Убрать верхний этаж")
+    controls.add(add)
+    controls.add(remove)
+    body.add(controls)
+    status = Gtk.Label(xalign=0, wrap=True,
+                       label="Состав комнат на каждом этаже свободный. Этаж можно оставить пустым.")
+    body.add(status)
+    floors = []
+    size_group = Gtk.SizeGroup.new(Gtk.SizeGroupMode.HORIZONTAL)
+
+    def read_plan():
+        result = []
+        for rows in floors:
+            level = []
+            # update() может удалить строку с введённым вручную нулём.
+            for kind, size, count in rows.copy():
+                count.update()
+                number = count.get_value_as_int()
+                if number == 0:
+                    continue
+                key = kind.get_active_id()
+                index = int(size.get_active_id())
+                level.append((key, ROOM_SIZES[key][index] if index >= 0 else None, number))
+            result.append(level)
+        return result
+
+    def add_row(box, rows, key="bedroom", dimensions=None, number=1):
+        row = Gtk.Box(spacing=8)
+        kind = Gtk.ComboBoxText(hexpand=True)
+        for name, label in ROOM_LABELS.items():
+            kind.append(name, label.capitalize())
+        size = Gtk.ComboBoxText()
+        size_group.add_widget(size)
+        count = Gtk.SpinButton.new_with_range(0, gui_room_limit(1), 1)
+        count.set_value(number)
+        count.set_tooltip_text("Количество комнат этого размера")
+
+        def change_type(combo):
+            options = ROOM_SIZES[combo.get_active_id()]
+            size.remove_all()
+            if len(options) > 1:
+                size.append("-1", "Случайный")
+            for i, (w, length) in enumerate(options):
+                size.append(str(i), f"{w} × {length}")
+            size.set_active(0)
+            size.set_sensitive(len(options) > 1)
+
+        kind.connect("changed", change_type)
+        kind.set_active_id(key)
+        if dimensions:
+            size.set_active_id(str(ROOM_SIZES[key].index(dimensions)))
+        entry = (kind, size, count)
+        rows.append(entry)
+
+        def change_count(spin):
+            if spin.get_value_as_int() == 0:
+                rows.remove(entry)
+                box.remove(row)
+
+        count.connect("value-changed", change_count)
+        for widget in (kind, size, Gtk.Label(label="×"), count):
+            row.add(widget)
+        box.add(row)
+        row.show_all()
+
+    def update_buttons():
+        add.set_sensitive(len(floors) < GUI_MAX_FLOORS)
+        remove.set_sensitive(len(floors) > 1)
+
+    def add_floor(entries):
+        rows = []
+        floors.append(rows)
+        expander = Gtk.Expander(label=f"Этаж {len(floors)}", expanded=True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin_start=22)
+        expander.add(box)
+        tree.add(expander)
+        for entry in entries:
+            add_row(box, rows, *entry)
+        button = Gtk.Button(label="+ Комната", halign=Gtk.Align.START)
+        button.connect("clicked", lambda _: add_row(box, rows))
+        box.pack_end(button, False, False, 0)
+        expander.show_all()
+        update_buttons()
+
+    def remove_floor(_):
+        tree.get_children()[-1].destroy()
+        floors.pop()
+        update_buttons()
+
+    add.connect("clicked", lambda _: add_floor([]))
+    remove.connect("clicked", remove_floor)
+    for entries in plan:
+        add_floor(entries)
+    dialog.show_all()
+    try:
+        while dialog.run() == Gtk.ResponseType.ACCEPT:
+            result = read_plan()
+            try:
+                plan_count(result)
+                value = plan_seed.get_text().strip()
+                try:
+                    number = int(value) if value else None
+                except ValueError:
+                    status.set_text("Введите целое число или оставьте сид пустым.")
+                    continue
+                save(title.get_text().strip(), SavedRoomPlan(result, number))
+            except (ValueError, OSError) as error:
+                status.set_text(str(error))
+            else:
+                return
+    finally:
+        dialog.destroy()
+
+
 def run_gui() -> None:
     import subprocess
     from queue import SimpleQueue
@@ -7036,19 +8082,37 @@ def run_gui() -> None:
 
     world = Gtk.Entry(placeholder_text="Выберите мир", hexpand=True)
     world.set_alignment(1.0)
-    floors = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, GUI_MAX_FLOORS, 1)
-    floors.set_digits(0)
-    floors.set_round_digits(0)
-    floors.set_value_pos(Gtk.PositionType.RIGHT)
-    floors.set_value(MAZE_DEFAULT_FLOORS)
-    floors.get_accessible().set_name("Этажей")
+
+    def slider_marks(slider, minimum, maximum):
+        slider.clear_marks()
+        step = 10 if maximum > 50 else 5
+        slider.add_mark(minimum, Gtk.PositionType.BOTTOM, None)
+        for value in range((minimum // step + 1) * step, maximum, step):
+            slider.add_mark(value, Gtk.PositionType.BOTTOM, None)
+        slider.add_mark(maximum, Gtk.PositionType.BOTTOM, None)
+
+    def integer_slider(name, minimum, maximum, initial):
+        slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, minimum, maximum, 1)
+        slider.set_digits(0)
+        slider.set_round_digits(0)
+        slider.set_value_pos(Gtk.PositionType.RIGHT)
+        slider.set_value(initial)
+        slider.get_accessible().set_name(name)
+        slider_marks(slider, minimum, maximum)
+        return slider
+
+    floors = integer_slider("Этажей", 1, GUI_MAX_FLOORS, MAZE_DEFAULT_FLOORS)
     floors.set_tooltip_text(
         f"До {GUI_MAX_FLOORS} этажей при старте на Y=64. Выше выбирайте меньше этажей."
     )
-    for level in (1, *range(5, GUI_MAX_FLOORS + 1, 5)):
-        floors.add_mark(level, Gtk.PositionType.BOTTOM, None)
-    rooms = Gtk.Entry(text=str(MAZE_MIN_ROOMS))
-    seed = Gtk.Entry(text="42", placeholder_text="Случайный")
+    rooms = integer_slider("Минимум комнат", MAZE_MIN_ROOMS,
+                           gui_room_limit(MAZE_DEFAULT_FLOORS), MAZE_MIN_ROOMS)
+    rooms.set_tooltip_text(
+        "Максимум зависит от числа этажей. Обязательные комнаты могут увеличить итоговое число."
+    )
+    rooms_label = Gtk.Label(xalign=0)
+    auto_seed = str(DEFAULT_GUI_SEED)
+    seed = Gtk.Entry(text=auto_seed, placeholder_text="Случайный")
     color = Gtk.ComboBoxText()
     color.append_text("Случайный")
     for name in BANNER_COLORS:
@@ -7076,24 +8140,199 @@ def run_gui() -> None:
     world_picker.add(world)
     world_picker.add(browse)
 
-    fields = [
-        ("Папка мира", world_picker),
-        ("Этажей", floors),
-        (f"Комнат (от {MAZE_MIN_ROOMS})", rooms),
-        ("Seed", seed),
-        ("Цвет флагов", color),
-    ]
-    for row, (label, widget) in enumerate(fields):
-        panel.attach(Gtk.Label(label=label, xalign=0), 0, row*2+1, 2, 1)
-        panel.attach(widget, 0, row*2+2, 2, 1)
+    mode = Gtk.Box(homogeneous=True)
+    mode.get_style_context().add_class("linked")
+    auto = Gtk.RadioButton.new_with_label_from_widget(None, "Случайно")
+    manual = Gtk.RadioButton.new_with_label_from_widget(auto, "План")
+    for option in (auto, manual):
+        option.set_mode(False)
+        mode.add(option)
+    panel.attach(mode, 0, 3, 2, 1)
+    floor_label = Gtk.Label(label="Этажей", xalign=0)
+    random_fields = (floor_label, floors, rooms_label, rooms)
+    for row, widget in enumerate(random_fields, 4):
+        panel.attach(widget, 0, row, 2, 1)
+    plan_bar = Gtk.Box(spacing=4)
+    selector = Gtk.ComboBoxText(hexpand=True)
+    selector.get_accessible().set_name("Выбор плана")
+    for cell in selector.get_cells():
+        cell.set_property("ellipsize", Pango.EllipsizeMode.END)
+        cell.set_property("max-width-chars", 15)
+    plan_bar.add(selector)
+
+    def plan_button(icon, label):
+        button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        button.set_tooltip_text(label)
+        button.get_accessible().set_name(label)
+        plan_bar.add(button)
+        return button
+
+    edit = plan_button("document-edit-symbolic", "Редактировать план")
+    create = plan_button("list-add-symbolic", "Создать план")
+    delete = plan_button("user-trash-symbolic", "Удалить план")
+    plan_summary = Gtk.Label(xalign=0)
+    panel.attach(plan_bar, 0, 4, 2, 1)
+    panel.attach(plan_summary, 0, 5, 2, 1)
+    plan_path = Path(GLib.get_user_config_dir()) / "minotaurus" / "room-plan.json"
+    room_plan = None
+    for row, label, widget in ((1, "Папка мира", world_picker), (8, "Seed", seed),
+                               (10, "Цвет декора", color)):
+        panel.attach(Gtk.Label(label=label, xalign=0), 0, row, 2, 1)
+        panel.attach(widget, 0, row+1, 2, 1)
 
     stats_panel, populate_stats = _stats_table()
     tabs.append_page(stats_panel, Gtk.Label(label="Статистика"))
     summary = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
-    fill_under = Gtk.CheckButton(label="Заполнить пустоты под лабиринтом")
-    fill_under.set_tooltip_text("Заполнить пустоты под этажами каменным кирпичом до основания первого этажа")
-    panel.attach(fill_under, 0, 11, 2, 1)
-    panel.attach(Gtk.Box(vexpand=True), 0, 12, 2, 1)
+    fill_row = Gtk.Box(spacing=12)
+    fill_label = Gtk.Label(label="Заполнить пустоты под лабиринтом", xalign=0, wrap=True)
+    fill_under = Gtk.Switch(valign=Gtk.Align.CENTER)
+    fill_under.get_accessible().set_name(fill_label.get_text())
+    fill_under.set_tooltip_text("Заполнить пустоты под комнатами и коридорами типа 2. Подпорки строятся и без заполнения")
+    fill_row.pack_start(fill_label, True, True, 0)
+    fill_row.pack_end(fill_under, False, False, 0)
+    panel.attach(fill_row, 0, 12, 2, 1)
+    operations_label = Gtk.Label(xalign=0, valign=Gtk.Align.END, vexpand=True, selectable=True)
+    forecast = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+    forecast.set_tooltip_text("Примерное число операций maze для текущих настроек")
+    estimates = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, vexpand=True,
+                        valign=Gtk.Align.END)
+    estimates.add(forecast)
+    estimates.add(operations_label)
+    panel.attach(estimates, 0, 13, 2, 1)
+
+    def update_forecast(*_):
+        levels = int(floors.get_value())
+        count = int(rooms.get_value())
+        rooms_label.set_text(
+            f"Комнат ({MAZE_MIN_ROOMS}–{gui_room_limit(levels)}) · всего {_total_rooms(count, levels)}"
+        )
+        if manual.get_active():
+            levels, count = len(room_plan), plan_count(room_plan)
+            plan_summary.set_text(f"Этажей — {levels} · Комнат — {count}")
+        estimate = estimate_operations(
+            levels, count, seeded=bool(seed.get_text().strip()),
+            fill_under=fill_under.get_active(),
+        )
+        icon = "⚠ " if estimate > COMMAND_LIMIT else ""
+        forecast.set_text(f"{icon}Прогноз maze ≈ {estimate} / {COMMAND_LIMIT}")
+        return estimate
+
+    def change_mode(button=None):
+        nonlocal room_plan, auto_seed
+        enabled = manual.get_active()
+        if button is not None:
+            if enabled:
+                auto_seed = seed.get_text()
+            else:
+                seed.set_text(auto_seed)
+        if enabled and selected is not None:
+            seed.set_text(plans[selected].seed_text)
+        seed.set_tooltip_text("Изменения действуют только на одну генерацию. "
+                              "Постоянный сид задаётся в редакторе плана."
+                              if enabled and selected is not None else None)
+        if enabled and room_plan is None:
+            room_plan = initial_room_plan(int(rooms.get_value()), int(floors.get_value()))
+        for widget in random_fields:
+            widget.set_visible(not enabled)
+        plan_bar.set_visible(enabled)
+        plan_summary.set_visible(enabled)
+        update_forecast()
+
+    def refresh_plans():
+        nonlocal room_plan
+        with selector.handler_block(selection_handler):
+            selector.remove_all()
+            for name in plans:
+                selector.append(name, name)
+            if selected is None:
+                selector.append_text("Без названия")
+                selector.set_active(0)
+            else:
+                selector.set_active_id(selected)
+        selector.set_sensitive(bool(plans))
+        delete.set_sensitive(bool(plans))
+        room_plan = plans[selected].floors if selected is not None else None
+        change_mode()
+
+    def select_plan(combo):
+        nonlocal selected, room_plan
+        selected = combo.get_active_id()
+        room_plan = plans[selected].floors
+        seed.set_text(plans[selected].seed_text)
+        update_forecast()
+        try:
+            save_room_plans(plan_path, plans, selected)
+        except OSError as error:
+            show(f"Не удалось запомнить выбор — {error}")
+
+    def open_editor(button):
+        original = selected if button is edit else None
+        plan = (room_plan if button is edit else
+                initial_room_plan(int(rooms.get_value()), int(floors.get_value())))
+        number = 1
+        while f"План {number}" in plans:
+            number += 1
+
+        def save(name, result):
+            nonlocal selected, plans
+            if not name:
+                raise ValueError("Введите название плана")
+            if name != original and name in plans:
+                raise ValueError("План с таким названием уже есть")
+            updated = {key: value for key, value in plans.items() if key != original}
+            updated[name] = result
+            save_room_plans(plan_path, updated, name)
+            plans, selected = updated, name
+            refresh_plans()
+            show("План сохранён")
+
+        seed_text = plans[original].seed_text if original is not None else seed.get_text()
+        edit_room_plan(Gtk, root, plan, original or f"План {number}", seed_text, save)
+
+    def delete_plan(_):
+        nonlocal plans, selected
+        dialog = Gtk.MessageDialog(
+            transient_for=root, modal=True, destroy_with_parent=True,
+            message_type=Gtk.MessageType.QUESTION, text=f"Удалить план «{selected}»?",
+        )
+        dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Удалить", Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        response = dialog.run()
+        dialog.destroy()
+        if response != Gtk.ResponseType.ACCEPT:
+            return
+        updated = plans.copy()
+        del updated[selected]
+        next_name = next(iter(updated), None)
+        try:
+            save_room_plans(plan_path, updated, next_name)
+        except OSError as error:
+            show(f"Не удалось удалить план — {error}")
+            return
+        plans, selected = updated, next_name
+        refresh_plans()
+        show("План удалён")
+
+    selection_handler = selector.connect("changed", select_plan)
+    manual.connect("toggled", change_mode)
+    edit.connect("clicked", open_editor)
+    create.connect("clicked", open_editor)
+    delete.connect("clicked", delete_plan)
+
+    def update_room_limit(slider):
+        maximum = gui_room_limit(int(slider.get_value()))
+        if maximum != rooms.get_adjustment().get_upper():
+            rooms.set_range(MAZE_MIN_ROOMS, maximum)
+            slider_marks(rooms, MAZE_MIN_ROOMS, maximum)
+        update_forecast()
+
+    floors.connect("value-changed", update_room_limit)
+    rooms.connect("value-changed", update_forecast)
+    seed.connect("changed", update_forecast)
+    fill_under.connect("notify::active", update_forecast)
+    update_forecast()
+
     footer = Gtk.Box(spacing=12)
     status = Gtk.Label(xalign=0)
     progress = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=220)
@@ -7104,9 +8343,17 @@ def run_gui() -> None:
     footer.pack_start(percent, False, False, 0)
     layout.attach(footer, 0, 1, 2, 1)
 
+    pulsing = False
+
     def set_progress(value, description):
-        progress.set_fraction(value / 100)
-        percent.set_text(f"{value}%")
+        nonlocal pulsing
+        pulsing = value is None
+        if pulsing:
+            progress.pulse()
+            percent.set_text("…")
+        else:
+            progress.set_fraction(value / 100)
+            percent.set_text(f"{value}%")
         status.set_text(description)
 
     def show(text):
@@ -7114,12 +8361,13 @@ def run_gui() -> None:
         summary.set_tooltip_text(text)
 
     files = {}
+    operations = {}
 
     def install_world(button):
         if not world.get_text().strip():
             choose_world(button)
         folder = world.get_text().strip()
-        if not folder:
+        if not folder or not _confirm_install(Gtk, root, operations, folder):
             return
         try:
             target = _install_datapack(Path(folder).expanduser(), files)
@@ -7161,13 +8409,30 @@ def run_gui() -> None:
         latest = None
         while not updates.empty():
             latest = updates.get()
-        if latest and not stopping:
-            done, total, levels = latest
-            floor = (done - 1) // (total // levels) + 1
-            set_progress(min(100 * done // total, 99),
+        if isinstance(latest, dict) and not stopping and not finished:
+            status.set_text("Ожидание решения")
+            show("")
+            if not _confirm_more_passes(Gtk, root, **latest):
+                stop_generation(stop)
+            else:
+                try:
+                    active_process.stdin.write("continue\n")
+                    active_process.stdin.flush()
+                    status.set_text("Продолжаем поиск…")
+                    show("Идёт сборка датапака…")
+                except OSError as error:
+                    show(f"Ошибка продолжения генерации: {error}")
+                    stop_generation(stop)
+        elif isinstance(latest, BuildStage) and not stopping:
+            set_progress(latest.percent, latest.description)
+            show("Подготовка предпросмотра…" if latest.percent and latest.percent >= 93
+                 else "Идёт сборка датапака…")
+        elif isinstance(latest, tuple) and not stopping:
+            done, total, floor, levels = latest
+            set_progress(70 * done // total,
                          f"Этаж {floor}/{levels} · Проходы {done}/{total}")
-            if done == total:
-                show("Планирование завершено. Формирование и запись датапака…")
+        elif pulsing and not stopping:
+            progress.pulse()
         if not finished:
             return GLib.SOURCE_CONTINUE
         active_process = None
@@ -7186,24 +8451,42 @@ def run_gui() -> None:
             hint.set_text("Не удалось создать лабиринт")
             show(str(error).splitlines()[-1])
         else:
-            set_progress(100, f"Проходы {total}/{total}" if total else "Готово")
-            view.set_blocks(report["blocks"], report["markers"], report["groups"])
+            view.set_prepared(report["preview"], report["markers"])
             update_types(report["counts"])
             hint.hide()
             populate_stats(report["rows"])
+            operations.update(report["operations"])
+            summary_text, warning = operation_summary(operations)
+            title = f"⚠ Команд выше {COMMAND_LIMIT}" if warning else f"Операции · лимит {COMMAND_LIMIT}"
+            operations_label.set_text(title + "\n" + summary_text)
+            operations_label.set_tooltip_text(warning or "Верхняя оценка по четырём направлениям")
             files.update(report["files"])
             install.set_sensitive(True)
-            show(f"Датапак готов · Функций: {report['functions']} · {DEFAULT_DATAPACK_DIR}")
+            set_progress(100, f"Готово · Проходов {total}")
+            show(warning or f"Датапак готов · Функций: {report['functions']} · {DEFAULT_DATAPACK_DIR}")
         return GLib.SOURCE_REMOVE
 
     def collect_result(process, staging, updates):
         with staging:
-            return _read_gui_build(process, updates)
+            report, total = _read_gui_build(process, updates)
+            updates.put(BuildStage(97, "Предпросмотр · подготовка модели"))
+            report["preview"] = MazeView.prepare_blocks(
+                report.pop("blocks"), report.pop("groups"),
+                stage=lambda value, text: updates.put(BuildStage(value, text)),
+            )
+            return report, total
 
     def start(button):
         nonlocal active_process, stopping
-        command = [sys.executable, str(Path(__file__).resolve()), "--gui-progress",
-                   "--floors", str(int(floors.get_value())), "--rooms", rooms.get_text().strip()]
+        estimate = update_forecast()
+        if not _confirm_generation(Gtk, root, estimate):
+            return
+        command = [sys.executable, str(Path(__file__).resolve()), "--gui-progress"]
+        if manual.get_active():
+            command.extend(["--room-plan", json.dumps(room_plan)])
+        else:
+            command.extend(["--floors", str(int(floors.get_value())),
+                            "--rooms", str(int(rooms.get_value()))])
         if fill_under.get_active():
             command.append("--fill-under")
         if seed.get_text().strip():
@@ -7215,11 +8498,16 @@ def run_gui() -> None:
         except OSError as error:
             show(f"Ошибка запуска: {error}")
             return
+        if manual.get_active() and selected is not None:
+            seed.set_text(plans[selected].seed_text)
         stopping = False
         stop.set_sensitive(True)
         build.set_sensitive(False)
         install.set_sensitive(False)
         files.clear()
+        operations.clear()
+        operations_label.set_text("")
+        operations_label.set_tooltip_text(None)
         view.set_blocks([])
         update_types({})
         hint.set_text("Идёт генерация…")
@@ -7234,14 +8522,21 @@ def run_gui() -> None:
     build = Gtk.Button(label="Генерировать")
     build.get_style_context().add_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION)
     build.connect("clicked", start)
-    panel.attach(build, 0, 13, 2, 1)
+    panel.attach(build, 0, 14, 2, 1)
     stop = Gtk.Button(label="Остановить генерацию", sensitive=False)
     stop.connect("clicked", stop_generation)
-    panel.attach(stop, 0, 14, 2, 1)
+    panel.attach(stop, 0, 15, 2, 1)
     install = Gtk.Button(label="Инсталлировать", sensitive=False)
     install.connect("clicked", install_world)
-    panel.attach(install, 0, 15, 2, 1)
+    panel.attach(install, 0, 16, 2, 1)
+    try:
+        plans, selected = load_room_plans(plan_path)
+    except (OSError, ValueError, TypeError) as error:
+        plans, selected = {}, None
+        plan_bar.set_sensitive(False)
+        show(f"Не удалось загрузить планы — {error}")
     root.show_all()
+    refresh_plans()
     with ThreadPoolExecutor(max_workers=1) as executor:
         Gtk.main()
         if active_process is not None and not stopping:
@@ -7286,13 +8581,13 @@ def main() -> None:
         choices=BANNER_COLORS,
         default=None,
         help=(
-            "цвет флагов у окон в гостиных (один на весь лабиринт; "
+            "общий цвет флагов, подушек и кроватей ("
             "по умолчанию случайный)"
         ),
     )
     parser.add_argument(
         "--fill-under", action="store_true",
-        help="заполнить пустоты под этажами каменным кирпичом до основания первого этажа",
+        help="заполнить пустоты под комнатами и коридорами типа 2. Подпорки строятся и без заполнения",
     )
     parser.add_argument(
         "--floors", "--floor", type=int, default=MAZE_DEFAULT_FLOORS, metavar="N",
@@ -7311,10 +8606,17 @@ def main() -> None:
             "Каждые 4 комнаты сверх минимума добавляют двор и, при нескольких этажах, мост"
         ),
     )
+    parser.add_argument("--room-plan", type=json.loads, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.room_plan is not None:
+        try:
+            args.rooms = plan_count(args.room_plan)
+            args.floors = len(args.room_plan)
+        except (ValueError, TypeError) as error:
+            parser.error(str(error))
     if args.floors < 1:
         parser.error("--floors должно быть не меньше 1")
-    if args.rooms is not None and args.rooms < MAZE_MIN_ROOMS:
+    if args.room_plan is None and args.rooms is not None and args.rooms < MAZE_MIN_ROOMS:
         parser.error(
             f"--rooms должно быть не меньше {MAZE_MIN_ROOMS} "
             f"(по одной комнате каждого типа: {MAZE_ROOM_TYPES_TEXT}); "
@@ -7334,9 +8636,9 @@ def main() -> None:
     if args.seed is not None:
         print(f"Seed: {args.seed}")
     if args.color is not None:
-        print(f"Цвет флагов: {args.color}")
+        print(f"Цвет декора: {args.color}")
     rooms_count = args.rooms if args.rooms is not None else MAZE_MIN_ROOMS
-    total = _total_rooms(rooms_count, args.floors)
+    total = rooms_count if args.room_plan is not None else _total_rooms(rooms_count, args.floors)
     print(f"Этажей: {args.floors}, всего комнат без коридоров и лестниц: {total}")
     if total > rooms_count:
         print(f"Дополнительных комнат сверх --rooms: {total - rooms_count}")
@@ -7344,8 +8646,24 @@ def main() -> None:
     progress = ProgressBar(
         f"Генерация лабиринта ({args.floors} эт., {total} комнат всего)"
     )
+    all_levels = range(1, args.floors + 1)
+    levels = all_levels
+    per_floor = _passes_per_floor(args.floors)
+
     def report_pass(done, attempts):
-        print(f"MINOTAURUS_PROGRESS {done} {attempts} {args.floors}", flush=True)
+        # Отсчитываем от конца текущей серии: в ней могут быть пропуски этажей.
+        remaining = (attempts - done) // per_floor
+        floor = levels[len(levels) - remaining - 1]
+        print(f"MINOTAURUS_PROGRESS {done} {attempts} {floor} {args.floors}", flush=True)
+
+    def report_stage(value, description):
+        print("MINOTAURUS_STAGE", json.dumps([value, description]), flush=True)
+
+    def ask_retry(missing, extra):
+        nonlocal levels
+        levels = missing or all_levels
+        print("MINOTAURUS_RETRY", json.dumps(dict(missing=missing, extra=extra)), flush=True)
+        return sys.stdin.readline().strip() == "continue"
 
     try:
         paths = write_datapack(
@@ -7355,7 +8673,9 @@ def main() -> None:
             stats,
             args.color,
             progress=report_pass if args.gui_progress else progress.update,
-            floors=args.floors,
+            retry=ask_retry if args.gui_progress else None,
+            stage=report_stage if args.gui_progress else _ignore_stage,
+            floors=args.floors, room_plan=args.room_plan,
             fill_under=args.fill_under,
         )
     finally:
@@ -7364,18 +8684,24 @@ def main() -> None:
     if args.gui_progress:
         report = {"rows": _chest_rows(stats), "functions": functions_count, "path": str(datapack_dir)}
         report["files"] = [str(path.relative_to(datapack_dir)) for path in paths]
+        report["operations"] = stats["maze"]["operations"]
         report["markers"] = stats["maze"]["markers"]
         regions = stats["maze"]["regions"]
         report["counts"] = Counter(region[0] for region in regions)
         report["groups"] = {}
         from maze_preview import surface_blocks
-        prefix = f"execute if entity @s[y_rotation={YAW_RANGES['east']}] {_anchor_prefix()} run "
-        with (datapack_dir / "data" / NAMESPACE / "function" / f"{FUNCTION_NAME}.mcfunction").open(
-            encoding="utf-8"
-        ) as commands:
-            report["blocks"] = surface_blocks(commands, prefix, regions, report["groups"])
+        east = datapack_dir / "data" / NAMESPACE / "function" / f"{FUNCTION_NAME}_east.mcfunction"
+        report_stage(93, "Предпросмотр · расстановка блоков")
+        with east.open(encoding="utf-8") as commands:
+            report["blocks"] = surface_blocks(commands, "", regions, report["groups"], stage=report_stage)
+        report_stage(96, "Передача модели в окно генератора")
         print("MINOTAURUS_RESULT", json.dumps(report))
         return
+    if operations := stats.get("maze", {}).get("operations"):
+        summary, warning = operation_summary(operations)
+        print(f"Операции · {summary} · лимит {COMMAND_LIMIT}")
+        if warning:
+            print(f"Предупреждение! {warning}", file=sys.stderr)
     print("Готово:")
     for path in paths:
         print(f"       {path}")
