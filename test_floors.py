@@ -912,6 +912,28 @@ class FloorTests(unittest.TestCase):
         self.assertCountEqual([cmd.split()[1:4] for cmd in stacked],
                          [cmd.split()[1:4] for cmd in removed])
 
+    def test_battlements_under_overhang(self):
+        room = maze._room_geometry("bedroom", "east", (0, 0))
+        upper = dict(room, y=2 * maze.FLOOR_HEIGHT)
+        for rooms in ([room, upper], [upper, room]):
+            commands = maze._roof_commands(rooms)
+            self.assertCountEqual(
+                commands,
+                [cmd + " keep" for cmd in maze._roof_commands([room])]
+                + maze._roof_commands([upper]),
+            )
+            self.assertCountEqual(
+                [cmd.split()[1:4] for cmd in commands],
+                [cmd.split()[1:4] for cmd in maze._roof_commands(rooms, remove=True)],
+            )
+
+        # Навес над соседней комнатой не скрывает открытый край первой.
+        neighbor = maze._room_geometry("bedroom", "east", (5, 0))
+        joined = maze._roof_commands([room, neighbor, upper])
+        self.assertFalse(any(cmd.startswith("setblock ~6 ~5 ~0 ") for cmd in joined))
+        overhang = maze._roof_commands([neighbor, upper])
+        self.assertTrue(any(cmd.startswith("setblock ~6 ~5 ~0 ") for cmd in overhang))
+
     def test_courtyard_battlements(self):
         for kind in maze.MAZE_COURTYARD_TYPES:
             length, width, sides = maze.courtyard_options(kind)[0]

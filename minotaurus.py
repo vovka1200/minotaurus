@@ -6812,10 +6812,11 @@ def _roof_commands(
     """Зубцы на открытых краях и проходы между соседними крышами."""
     tops = {}
     roofs = set()
-    courtyard_walls = set()
+    columns = defaultdict(list)
+    surfaces = set()
     clearance = defaultdict(list)
     for room in placements:
-        _, top = _vertical_bounds(room)
+        bottom, top = _vertical_bounds(room)
         kind = room["type"]
         y = room.get("y", 0)
         for cell in room["protected"]:
@@ -6846,27 +6847,38 @@ def _roof_commands(
                 if room["rise"] < 0:
                     f = room["length"] + 3 - f
                 height = top - 2 + min(2, max(0, f - 2))
+            columns[cell].append((bottom, height))
+            flat = kind not in (*MAZE_COURTYARD_TYPES, BRIDGE_FUNCTION_NAME)
+            if flat or wall:
+                surfaces.add((cell, height))
             if cell not in tops or height > tops[cell]:
                 tops[cell] = height
-                courtyard_walls.discard(cell)
-                if wall:
-                    courtyard_walls.add(cell)
-                if kind in (*MAZE_COURTYARD_TYPES, BRIDGE_FUNCTION_NAME):
-                    roofs.discard(cell)
-                else:
+                if flat:
                     roofs.add(cell)
+                else:
+                    roofs.discard(cell)
+
+    # Нависающий этаж не закрывает край, если между ними есть воздух.
+    teeth = {}
+    for (x, z), level in sorted(surfaces):
+        if any(a <= level + 1 <= b for a, b in columns[x, z]):
+            continue
+        if any(a <= level + 1 <= b for a, b in clearance.get((x, z), ())):
+            continue
+        for direction, (dx, dz) in DIR_VECTORS.items():
+            neighbor = columns.get((x + dx, z + dz), ())
+            if not any(a <= level <= b for a, b in neighbor):
+                teeth[(x, z), level] = RIGHT_DIRECTIONS[direction]
+                break
 
     # Группируем общие края по направлению, высотам и линии стыка.
     edges = defaultdict(list)
-    teeth = {}
-    for x, z in sorted(roofs | courtyard_walls):
+    for x, z in sorted(roofs):
         low = tops[x, z]
         for direction, (dx, dz) in DIR_VECTORS.items():
             neighbor = x + dx, z + dz
             high = tops.get(neighbor, low - 1)
-            if high < low:
-                teeth.setdefault((x, z), RIGHT_DIRECTIONS[direction])
-            elif 1 <= high - low <= 5 and (x, z) in roofs and neighbor in roofs:
+            if 1 <= high - low <= 5 and neighbor in roofs:
                 edges[high - low, low, direction, x if dx else z].append(z if dx else x)
 
     blocks = {}
@@ -6908,9 +6920,12 @@ def _roof_commands(
                 landings.add(landing)
                 break
 
-    for cell, facing in teeth.items():
-        if cell not in passages and cell not in landings:
-            blocks[cell, tops[cell] + 1] = f"stone_brick_stairs[facing={facing},half=bottom]"
+    for (cell, level), facing in teeth.items():
+        if level == tops[cell] and (cell in passages or cell in landings):
+            continue
+        # Под навесом возможны подпорки и сплошное заполнение.
+        mode = " keep" if level < tops[cell] else ""
+        blocks[cell, level + 1] = f"stone_brick_stairs[facing={facing},half=bottom]{mode}"
 
     commands = []
     # Снимаем лестницы до удаления их опор.
