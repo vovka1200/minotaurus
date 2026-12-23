@@ -18,7 +18,9 @@ class RoomPlanTests(unittest.TestCase):
             path = Path(folder) / "minotaurus" / "room-plan.json"
             self.assertEqual(maze.load_room_plans(path), ({}, None))
             plan = [[("library", (5, 7), 2), ("library", None, 1)], []]
-            plans = {"Основной": maze.SavedRoomPlan(plan, -123),
+            plans = {"Основной": maze.SavedRoomPlan(
+                         plan, -123, color="blue", wall="spruce_planks",
+                         floor_block="birch_planks", wood="cherry", stairs="sandstone"),
                      "Пустой": maze.SavedRoomPlan([[]], None),
                      "Ноль": maze.SavedRoomPlan([[]], 0)}
             maze.save_room_plans(path, plans, "Пустой")
@@ -34,6 +36,13 @@ class RoomPlanTests(unittest.TestCase):
             self.assertEqual(plans, {"План 1": maze.SavedRoomPlan([[("library", (5, 7), 2)], []], 42)})
             self.assertEqual(selected, "План 1")
 
+    def test_legacy_plank_floor_keeps_wood(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "room-plan.json"
+            path.write_text('{"plans":{"A":{"floors":[[]],"floor_block":"planks","wood":"cherry"}}}')
+            plans, _ = maze.load_room_plans(path)
+            self.assertEqual(plans["A"].floor_block, "cherry_planks")
+
     def test_named_plans_without_seeds(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "room-plan.json"
@@ -41,6 +50,11 @@ class RoomPlanTests(unittest.TestCase):
             plans, selected = maze.load_room_plans(path)
             self.assertEqual(selected, "B")
             self.assertEqual([plan.seed_text for plan in plans.values()], ["42", "42"])
+
+    def test_invalid_plan_appearance(self):
+        for key in maze.APPEARANCE_FIELDS:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                maze.SavedRoomPlan([[]], **{key: "unknown"})
 
     def test_invalid_saved_plan(self):
         with TemporaryDirectory() as folder:
@@ -91,6 +105,21 @@ class RoomPlanTests(unittest.TestCase):
                 self.assertEqual([r["type"] for r in rooms if r["type"] in maze.MAZE_ROOM_TYPES],
                                  [kind for kind, _, _ in rows])
 
+    def test_planned_courtyards(self):
+        yard, fountain = maze.COURTYARD_FUNCTION_NAME, maze.COURTYARD5_FUNCTION_NAME
+        rows = [(yard, (5, 9), 1), (fountain, (7, 7), 2), (fountain, (11, 11), 1)]
+        floors = maze.planned_floors([[rows[0]], [], rows[1:]], random.Random(1))
+        self.assertEqual([f.courtyards for f in floors], [(yard,), (), (fountain,) * 3])
+        with patch.object(maze, "_passes_per_floor", return_value=32), \
+                patch.object(maze, "_maze_worker_count", return_value=1):
+            rooms, total = maze._plan_maze_for_build(42, "east", None, room_plan=[rows])
+        self.assertEqual(total, 0)
+        self.assertEqual(Counter((r["type"], tuple(sorted((r["width"], r["length"]))))
+                                 for r in rooms if r["type"] in maze.MAZE_COURTYARD_TYPES),
+                         Counter({(k, size): n for k, size, n in rows}))
+        with self.assertRaises(ValueError):
+            maze.plan_count([[(fountain, (7, 9), 1)]])
+
     def test_invalid_plans(self):
         library = ("library", None, 1)
         for plan in ([], [[("library", None, 4)]],
@@ -104,6 +133,91 @@ class RoomPlanTests(unittest.TestCase):
                 plan = maze.initial_room_plan(count, levels)
                 self.assertEqual(len(plan), levels)
                 self.assertEqual(maze.plan_count(plan), maze._total_rooms(count, levels))
+
+
+class MaterialTests(unittest.TestCase):
+    def test_stair_material(self):
+        from maze_preview import surface_blocks
+
+        defaults = maze._material_map("bricks", "planks", "cherry")
+        self.assertNotIn("oak_stairs", defaults)
+        materials = maze._material_map("bricks", "planks", "cherry", "deepslate_bricks")
+        for generate in (maze.generate_staircase_type1_commands,
+                         maze.generate_staircase_type2_commands,
+                         maze.generate_staircase_type3_commands):
+            commands = maze._function_text(generate("east"), materials)
+            self.assertIn("minecraft:deepslate_brick_stairs[facing=", commands)
+            self.assertIn("minecraft:oak_planks", commands)
+            blocks = surface_blocks(commands.splitlines(), "")
+            self.assertIn("deepslate_brick_stairs", {b[-1] for b in blocks})
+        self.assertEqual(materials["dark_oak_stairs"], "cherry_stairs")
+        self.assertEqual(materials["stone_brick_stairs"], "brick_stairs")
+
+    def test_roof_step_material_in_datapack(self):
+        lower = maze._room_geometry("bedroom", "east", (0, 0))
+        upper = maze._room_geometry("bedroom", "east", (5, 0))
+        lower["y"], upper["y"] = 0, 2
+        rng = random.Random(42)
+        for room in (lower, upper):
+            room.update(bed_color="blue", chest_loot=maze.roll_chest_loot(rng),
+                        armor_loot=maze.roll_armor_loot(rng))
+        built = (2, {face: [lower, upper] for face in maze.DIR_ORDER})
+        with TemporaryDirectory() as folder, patch.object(maze, "_build_maze_variants", return_value=built):
+            maze.write_datapack(Path(folder), seed=42, wall="bricks", stairs="birch")
+            functions = Path(folder) / "data" / maze.NAMESPACE / "function"
+            build = (functions / "maze_east.mcfunction").read_text()
+            remove = (functions / "demaze_east.mcfunction").read_text()
+            self.assertIn("setblock ~5 ~6 ~0 minecraft:birch_stairs[facing=east", build)
+            self.assertIn("minecraft:brick_stairs", build)
+            self.assertIn("fill ~5 ~6 ~0 ~5 ~6 ~0 minecraft:air replace minecraft:birch_stairs", remove)
+
+    def test_build_and_remove_materials(self):
+        commands = [
+            "fill ~ ~ ~ ~1 ~2 ~3 minecraft:stone_bricks",
+            "execute positioned ~ ~7 ~ run fill ~ ~-1 ~ ~2 ~-1 ~2 minecraft:oak_planks",
+            "setblock ~ ~ ~ minecraft:oak_door[half=lower]",
+            "setblock ~ ~ ~ minecraft:stone_brick_stairs[half=top]",
+            "fill ~ ~ ~ ~ ~ ~ minecraft:air replace minecraft:stone_brick_stairs",
+            'setblock ~ ~ ~ minecraft:chest{Items:[{id:"minecraft:oak_planks"}]}',
+        ]
+        default = maze._material_map("stone_bricks", "planks", "default")
+        self.assertEqual(maze._function_text(commands, default), "\n".join(commands) + "\n")
+        materials = maze._material_map("bricks", "smooth_stone", "cherry")
+        result = maze._function_text(commands, materials).splitlines()
+        self.assertTrue(result[0].endswith("minecraft:bricks"))
+        self.assertTrue(result[1].endswith("minecraft:smooth_stone"))
+        self.assertTrue(result[2].endswith("minecraft:cherry_door[half=lower]"))
+        self.assertTrue(result[3].endswith("minecraft:brick_stairs[half=top]"))
+        self.assertTrue(result[4].endswith("replace minecraft:brick_stairs"))
+        self.assertEqual(result[5], commands[5])
+
+    def test_decor_does_not_override_wooden_structure(self):
+        commands = [f"setblock ~ ~ ~ minecraft:{block}" for block in (
+            "stone_bricks", "stone_brick_wall", "stone_brick_slab", "stone_brick_stairs",
+            "oak_planks", "oak_stairs", "oak_door", "spruce_planks", "dark_oak_stairs",
+        )]
+        materials = maze._material_map("spruce_planks", "dark_oak_planks", "cherry")
+        result = maze._function_text(commands, materials).splitlines()
+        self.assertEqual([line.split(":")[-1] for line in result], [
+            "spruce_planks", "spruce_fence", "spruce_slab", "spruce_stairs",
+            "dark_oak_planks", "oak_stairs", "cherry_door", "cherry_planks", "cherry_stairs",
+        ])
+
+    def test_smooth_sandstone(self):
+        for choices in (maze.WALL_BLOCKS, maze.FLOOR_BLOCKS):
+            self.assertIn("smooth_sandstone", choices)
+        materials = maze._material_map("smooth_sandstone", "smooth_sandstone", "default")
+        self.assertEqual(materials["stone_bricks"], "smooth_sandstone")
+        self.assertEqual(materials["oak_planks"], "smooth_sandstone")
+        self.assertEqual(materials["stone_brick_wall"], "sandstone_wall")
+        self.assertEqual(materials["stone_brick_stairs"], "smooth_sandstone_stairs")
+        self.assertEqual(materials["stone_brick_slab"], "smooth_sandstone_slab")
+
+    def test_wood_floor_and_stone_railing(self):
+        materials = maze._material_map("stone", "dark_oak_planks", "cherry")
+        self.assertEqual(materials["oak_planks"], "dark_oak_planks")
+        self.assertEqual(materials["stone_brick_wall"], "cobblestone_wall")
+        self.assertEqual(materials["stone_brick_stairs"], "stone_stairs")
 
 
 class DecorColorTests(unittest.TestCase):
@@ -279,6 +393,49 @@ class LaboratoryTests(unittest.TestCase):
 
 
 class ArmoryTests(unittest.TestCase):
+    def test_buttons_outside_locked_rooms(self):
+        for doors in (0, 1, 3, 5):
+            rng = random.Random(42)
+            armories = [maze.roll_armory_layout(rng) for _ in range(doors)]
+            chests = [{"items": []} for _ in range(3)]
+            rooms = [{"type": "armory", "armory": layout} for layout in armories]
+            rooms += [
+                {"type": "library", "library": {"chest": chests[0]}},
+                {"type": "warehouse", "warehouse": {"chests": [chests[1]]}},
+                {"type": "kitchen", "kitchen": {"chests": [chests[2]]}},
+            ]
+            maze.distribute_door_buttons(rooms, rng)
+            outside = [c["items"] for c in chests] + [
+                layout["entrance_chest"] for layout in armories if "entrance_chest" in layout
+            ]
+            self.assertEqual(len(outside), max(3, doors))
+            self.assertEqual([items for items in outside if items], [[("oak_button", 1)]] * doors)
+            for layout in armories:
+                for chest in layout["chests"]:
+                    self.assertNotIn("oak_button", dict(chest["items"]))
+
+    def test_adventure_button_matches_every_wall_material(self):
+        chest = maze.warehouse_chest_items_snbt([("oak_button", 1)])
+        for wall in maze.WALL_BLOCKS:
+            with self.subTest(wall=wall):
+                materials = maze._material_map(wall, "sandstone", "birch")
+                text = maze._function_text([chest], materials)
+                self.assertIn('"minecraft:can_place_on":{blocks:"minecraft:' + wall + '"}', text)
+
+    def test_adventure_button_and_standalone_armory(self):
+        library = maze.library_chest_nbt({
+            "books": 2, "enchantments": [], "items": [("oak_button", 1)],
+        })
+        self.assertIn(maze.BUTTON_WALL, library)
+        for face in maze.DIR_ORDER:
+            commands = maze.generate_armory_commands(42, face)
+            materials = maze._material_map("spruce_planks", "planks", "cherry")
+            text = maze._function_text(commands, materials)
+            self.assertEqual(text.count('id:"minecraft:oak_button"'), 1)
+            chest = next(line for line in text.splitlines() if 'id:"minecraft:oak_button"' in line)
+            self.assertIn("setblock ~0 ~-1 ~0 minecraft:chest", chest)
+            self.assertIn('"minecraft:can_place_on":{blocks:"minecraft:spruce_planks"}', chest)
+
     def test_bow_and_crossbow_on_separate_shelves(self):
         for seed in range(100):
             shelves = maze.roll_armory_layout(random.Random(seed))["shelves"]
@@ -293,6 +450,27 @@ class ArmoryTests(unittest.TestCase):
 
 
 class PreviewTests(unittest.TestCase):
+    def test_roof_exit_marker_at_lower_door(self):
+        stairs = maze._room_geometry("staircase_type3", "east", (0, 0))
+        stairs.update(y=7, rise=-2)
+        for enabled in (False, True):
+            stairs["roof_exit"] = enabled
+            stats = {}
+            variants = {face: [stairs] for face in maze.DIR_ORDER}
+            maze._maze_commands(42, "east", 0, stats, built=(0, variants))
+            expected = {"roof_exit": (6, 5.5, 0)} if enabled else {}
+            self.assertEqual(stats["maze"]["markers"], expected)
+
+    def test_roof_exit_label_near_edge(self):
+        from maze_preview import MazeView
+
+        cr = Mock()
+        cr.text_extents.return_value = (0, 0, 120, 14, 120, 0)
+        x, y, margin = MazeView.draw_marker(cr, "roof_exit", 5, 5, 400, 300, [(60, 62, 40)])
+        cr.show_text.assert_called_once_with("Выход на крышу")
+        self.assertGreaterEqual(x, margin)
+        self.assertGreaterEqual(abs(y - 62), 32)
+
     def test_gl_context_failure_requests_software_preview(self):
         from maze_preview import MazeView
 
@@ -355,6 +533,52 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(stages[-4:], [94, 95, 98, 99])
         self.assertEqual(len(model), len(blocks))
         self.assertTrue(highlights[room["type"]])
+
+    def test_initial_view_and_reset_face_entrance(self):
+        import math
+        from maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        markers = {"entrance": (1, 0.5, 0)}
+        wall = [(-9, 10, z, 31, "stone") for z in range(-40, 41)]
+        view.set_blocks([(1, 0, 0, 31, "stone")], markers)
+        initial = view.yaw, view.pitch
+        self.assertAlmostEqual(view.yaw, math.radians(-65))
+        self.assertAlmostEqual(view.pitch, math.radians(15))
+        view.yaw, view.pitch, view.zoom = 1, 0.1, 2
+        view.reset()
+        self.assertEqual((view.yaw, view.pitch), initial)
+        self.assertEqual(view.zoom, 1)
+        view.set_blocks(wall[40:], markers)
+        self.assertLess(view.yaw, -math.pi / 2)
+        view.set_blocks(wall[34:47], markers)
+        offset = view.yaw + math.pi / 2
+        self.assertGreater(9.5 * abs(math.tan(offset)), 6.5)
+        self.assertLess(abs(offset), math.pi / 2)
+        view.yaw = 0
+        view.reset()
+        self.assertAlmostEqual(view.yaw, -math.pi / 2 + offset)
+        self.assertEqual(view.pitch, initial[1])
+        view.set_blocks([(1, 0, 0, 31, "stone")], markers)
+        self.assertEqual((view.yaw, view.pitch), initial)
+
+    def test_entrance_in_foreground_for_mirrored_layouts(self):
+        import math
+        from maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        for side in (-1, 1):
+            blocks = [(0, 0, 0, 31, "stone"), (4, 0, side * 40, 31, "stone")]
+            view.set_blocks(blocks, {"entrance": (0, 0.5, 0)})
+            cx, _, cz = view.center
+            for _ in range(2):
+                depth = -cx * math.sin(view.yaw) - cz * math.cos(view.yaw)
+                self.assertGreater(depth, 10)
+                self.assertAlmostEqual(view.pitch, math.radians(15))
+                view.yaw = 0
+                view.reset()
 
     def test_rotation_keeps_render_scale(self):
         from maze_preview import MazeView
@@ -430,6 +654,34 @@ class StartupTests(unittest.TestCase):
                 gui.assert_not_called()
 
 
+class CorridorOpeningTests(unittest.TestCase):
+    def test_ceiling_openings(self):
+        origin = (7, -5)
+        for face in maze.DIR_ORDER:
+            def openings(commands):
+                return {c for c in commands if "_stairs[" in c}
+
+            def stair(f, r, direction):
+                pos = maze.rel(face, f, 3, r, origin)
+                return f"setblock {pos} minecraft:stone_brick_stairs[half=top,facing={direction}]"
+
+            right = maze.RIGHT_DIRECTIONS[face]
+            self.assertFalse(openings(maze.corridor5_structure_commands(face, 6, origin, 3)))
+            for size in maze.CORRIDOR2_SIZES:
+                self.assertFalse(openings(maze.corridor_type2_structure_commands(face, origin, size)))
+            for side, sign in (("left", -1), ("right", 1)):
+                for length in maze.CORRIDOR4_LENGTHS:
+                    commands = maze.corridor_type4_structure_commands(face, length, origin, side)
+                    self.assertFalse(openings(commands))
+                commands = maze.corridor5_structure_commands(face, 8, origin, 5, side)
+                self.assertEqual(openings(commands),
+                    {stair(f, -sign * 3, face) for f in range(2, 10)}
+                    | {stair(10, sign * r, right) for r in range(-2, 6)}
+                    | {stair(f, sign * 3, face) for f in range(2, 5)}
+                    | {stair(4, sign * r, right) for r in (4, 5)}
+                )
+
+
 class Corridor2Tests(unittest.TestCase):
     def test_sizes_and_openings(self):
         for face in maze.DIR_ORDER:
@@ -440,7 +692,7 @@ class Corridor2Tests(unittest.TestCase):
                 self.assertEqual(len(room["interior"]), size ** 2)
                 self.assertEqual(len(room["footprint"]), (size + 2) ** 2)
                 commands = maze.corridor_type2_structure_commands(face, origin, size)
-                openings = {cmd for cmd in commands if cmd.startswith("setblock ")}
+                openings = {cmd for cmd in commands if cmd.startswith("setblock ") and cmd.endswith(" minecraft:air")}
                 self.assertEqual(openings, {
                     f"setblock ~{x} ~{y} ~{z} minecraft:air"
                     for door in room["doors"] for x, z in [door["cell"]] for y in (0, 1)
@@ -586,6 +838,39 @@ class FloorTests(unittest.TestCase):
         retry.assert_called_once_with([], 1000)
         self.assertEqual(stack.call_args.args[0], [[old, new]])
 
+    def test_retry_roof_exit_continues_passes(self):
+        progress, seeds = [], []
+        retry = Mock(return_value=True)
+        first, second = ([{}], 8), ([{}], 8)
+
+        def search(distribution, transitions, count, face, rng, color, report, *args, **kwargs):
+            seeds.append(rng.getrandbits(64))
+            report(1000, 1000)
+            return []
+
+        with patch.object(maze, "_search_floor_plans", side_effect=search), patch.object(
+            maze, "_finish_maze_plan", side_effect=[first, second]
+        ), patch.object(maze, "_add_roof_exit", side_effect=[False, True]):
+            result = maze._plan_maze_for_build(
+                42, "east", 8, floors=2, retry=retry, roof_exit=True,
+                progress=lambda done, total: progress.append((done, total)),
+            )
+        retry.assert_called_once_with(None, 1000)
+        self.assertIs(result, second)
+        self.assertNotEqual(*seeds)
+        self.assertEqual(progress, [(1000, 1000), (2000, 2000)])
+
+    def test_roof_exit_keeps_first_plan_if_retry_fails(self):
+        first = ([{}], 8)
+        retry = Mock(side_effect=[True, False])
+        with patch.object(maze, "_search_floor_plans", side_effect=[[], maze.FloorPlanningError()]), \
+                patch.object(maze, "_finish_maze_plan", return_value=first), \
+                patch.object(maze, "_add_roof_exit", return_value=False):
+            result = maze._plan_maze_for_build(42, "east", 8, floors=2, retry=retry, roof_exit=True)
+        self.assertIs(result, first)
+        self.assertEqual(retry.call_count, 2)
+        retry.assert_called_with(None, 1000)
+
     def test_declined_retry_and_cli_do_not_repeat_search(self):
         for retry in (None, Mock(return_value=False)):
             with patch.object(maze, "_floor_candidates", return_value=[]) as search:
@@ -649,6 +934,37 @@ class FloorTests(unittest.TestCase):
             expected = maze._roof_commands([near, far])
             for rooms in ([bridge, near, far], [near, far, bridge]):
                 self.assertEqual(maze._roof_commands(rooms), expected)
+
+    def test_roof_exit(self):
+        corridor = dict(maze._room_geometry("corridor_type1", "east", (0, 0), 5), y=7)
+        roof = maze._room_geometry("bedroom", "east", (0, 10))
+        rooms = [corridor, roof]
+        self.assertTrue(maze._add_roof_exit(rooms))
+        stairs = rooms[-1]
+        self.assertEqual((stairs["type"], stairs["rise"]), ("staircase_type3", -2))
+        self.assertEqual(maze._vertical_bounds(stairs), (4, 11))
+        self.assertTrue(all(d["used"] for d in stairs["doors"]))
+        for face in maze.DIR_ORDER:
+            rotated = maze._transform_placements(rooms, "east", face, (0, 0))
+            stair = rotated[-1]
+            commands = maze._room_build_commands(stair, random.Random(1))
+            self.assertEqual(sum("oak_stairs" in c for c in commands), 2)
+            self.assertFalse(any(c.split()[2] == "~-4" for c in commands))
+            x, z = stair["doors"][1]["cell"]
+            dx, dz = maze.DIR_VECTORS[stair["face"]]
+            for remove in (False, True):
+                blocks = {tuple(c.split()[1:4]) for c in maze._roof_commands(rotated, remove=remove)}
+                for i in (1, 2):
+                    self.assertNotIn((f"~{x+i*dx}", "~5", f"~{z+i*dz}"), blocks)
+
+    def test_roof_exit_requires_clear_route(self):
+        corridor = dict(maze._room_geometry("corridor_type1", "east", (0, 0), 5), y=7)
+        roof = maze._room_geometry("bedroom", "east", (0, 10))
+        obstacle = dict(maze._room_geometry("bedroom", "east", (0, 5)), y=7)
+        for rooms in ([corridor], [corridor, dict(roof, y=1)], [corridor, roof, obstacle]):
+            before = len(rooms)
+            self.assertFalse(maze._add_roof_exit(rooms))
+            self.assertEqual(len(rooms), before)
 
     def test_roof_passages(self):
         lower = maze._room_geometry("bedroom", "east", (0, 0))
@@ -760,6 +1076,54 @@ class FloorTests(unittest.TestCase):
                 "fill ~0 ~-2 ~0 ~0 ~4 ~0 stone",
                 "fill ~0 ~40 ~0 ~0 ~46 ~0 stone",
             ], kind)
+
+    def test_square_yards_follow_fill_switch(self):
+        for kind in (maze.COURTYARD3_FUNCTION_NAME, maze.COURTYARD5_FUNCTION_NAME):
+            yard = maze._room_geometry(kind, "east", (0, 0), 10)
+            yard["y"] = 14
+            for enabled in (False, True):
+                for material in ("stone", "air"):
+                    commands = maze._fill_under_commands([yard], material, fill_under=enabled)
+                    if not enabled:
+                        self.assertEqual(commands, [])
+                        continue
+                    filled = set()
+                    for cmd in commands:
+                        x0, low, z0, x1, high, z1 = map(int, re.findall(r"~(-?\d+)", cmd))
+                        self.assertEqual((low, high, z1), (-2, 11, z0))
+                        self.assertTrue(cmd.endswith(" " + material))
+                        filled.update((x, z0) for x in range(x0, x1 + 1))
+                    self.assertEqual(filled, yard["footprint"])
+
+    def test_square_yard_pillar_and_skirt_near_window(self):
+        lower = dict(type="bedroom", footprint={(0, 0)}, protected={(1, 0)}, doors=[])
+        for kind, size in ((maze.COURTYARD3_FUNCTION_NAME, 10), (maze.COURTYARD5_FUNCTION_NAME, 9)):
+            yard = maze._room_geometry(kind, "east", (0, 0), size)
+            yard["y"] = 14
+            for enabled in (False, True):
+                rooms = [lower, yard]
+                build = maze._fill_under_commands(rooms, "minecraft:stone_bricks", fill_under=enabled)
+                self.assertCountEqual([c for c in build if c.startswith("fill ")], [
+                    f"fill ~5 ~-2 ~{z} ~7 ~11 ~{z} minecraft:stone_bricks" for z in (-1, 0, 1)
+                ])
+                stairs = [c for c in build if c.startswith("setblock ")]
+                self.assertCountEqual([c.split(" minecraft:")[0] for c in stairs], [
+                    f"setblock ~{6+x} ~11 ~{z}" for x in range(-2, 3) for z in range(-2, 3)
+                    if max(abs(x), abs(z)) == 2
+                ])
+                self.assertTrue(all("stone_brick_stairs[half=top" in c for c in stairs))
+                self.assertEqual(sum("outer_left" in c for c in stairs), 4)
+                self.assertEqual(maze._fill_under_commands(rooms, "minecraft:air", fill_under=enabled),
+                                 [c.rsplit(" ", 1)[0] + " minecraft:air" for c in build])
+
+    def test_square_yard_pillar_respects_window_at_center(self):
+        lower = dict(type="bedroom", footprint={(6, 1)}, protected={(6, 0)}, doors=[])
+        yard = maze._room_geometry(maze.COURTYARD5_FUNCTION_NAME, "east", (0, 0), 9)
+        yard["y"] = 14
+        commands = maze._fill_under_commands([lower, yard], "stone")
+        self.assertCountEqual([c for c in commands if c.startswith("fill ")], [
+            f"fill ~5 ~5 ~{z} ~7 ~11 ~{z} stone" for z in (-1, 0, 1)
+        ])
 
     def test_fill_under_build_and_remove(self):
         room = maze._room_geometry(maze.COURTYARD_FUNCTION_NAME, "east", (0, 0), 7, 5)
@@ -1017,6 +1381,16 @@ class FloorTests(unittest.TestCase):
                 for height, block in enumerate(blocks):
                     pos = maze.rel(face, 2, height, left, origin)
                     self.assertIn(f"setblock {pos} {block}", commands)
+
+    def test_living_room_balcony_only_above_first_floor(self):
+        for level in (0, 1):
+            floor = maze.FloorRooms(("living_room",), level=level)
+            rooms = maze._try_plan_maze(1, "east", random.Random(0), floor_types=floor)
+            room = next(r for r in rooms if r["type"] == "living_room")
+            layout = room["living_room"]
+            self.assertEqual(layout["balcony"], "far" if level else None)
+            self.assertEqual("far" in layout["windows"], level == 0)
+            self.assertEqual(bool(room["balcony_cells"]), level > 0)
 
     def test_living_room_balcony(self):
         counts = set()
@@ -1483,15 +1857,21 @@ class FloorTests(unittest.TestCase):
             stats = {}
             maze._maze_commands(40 + floors, "east", 8, stats, built=(total, variants))
             arrows = Counter()
-            buttons = Counter()
+            buttons = 0
+            doors = 0
             for room in variants["east"]:
-                if room["type"] in ("armory", "warehouse", "library"):
+                if room["type"] in ("armory", "warehouse", "library", "kitchen"):
                     for cmd in maze._room_build_commands(room, random.Random(42)):
                         for count in re.findall(r'minecraft:arrow",count:(\d+)', cmd):
                             arrows[room["floor_y"]] += int(count)
-                        for count in re.findall(r'minecraft:oak_button",count:(\d+)', cmd):
-                            buttons[room["floor_y"]] += int(count)
-            self.assertEqual(buttons, {i * maze.FLOOR_HEIGHT: 1 for i in range(floors)})
+                        doors += "minecraft:iron_door[half=lower" in cmd
+                        if 'id:"minecraft:oak_button"' in cmd:
+                            self.assertIn("minecraft:chest[", cmd)
+                            self.assertEqual(cmd.count('id:"minecraft:oak_button"'), 1)
+                            self.assertIn('id:"minecraft:oak_button",count:1,', cmd)
+                            self.assertIn(maze.BUTTON_WALL, cmd)
+                            buttons += 1
+            self.assertEqual(buttons, doors)
             self.assertEqual(arrows, {i * maze.FLOOR_HEIGHT: 64 for i in range(floors)})
             markers = stats["maze"]["markers"]
             self.assertEqual(set(markers), {"entrance", "exit"})

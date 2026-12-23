@@ -4,6 +4,13 @@ import math
 from collections import defaultdict
 
 
+MARKER_STYLES = {
+    "entrance": ("Вход", (0.02, 0.47, 0.26), -1, 1),
+    "exit": ("Выход", (0.78, 0.28, 0.04), 1, -1),
+    "roof_exit": ("Выход на крышу", (0.12, 0.32, 0.75), -1, -1),
+}
+
+
 ROOM_STYLES = {
     "bedroom": ("Спальня", "#e95283"),
     "library": ("Библиотека", "#4988ee"),
@@ -155,7 +162,15 @@ def block_color(material):
     for name, rgb in (
         ("water", (49, 139, 224)), ("sea_lantern", (178, 232, 223)),
         ("leaves", (67, 133, 54)), ("grass", (111, 158, 76)), ("glass", (143, 206, 219)),
+        ("smooth_sandstone", (230, 217, 168)),
+        ("sandstone", (218, 204, 158)), ("cobblestone", (122, 122, 122)),
+        ("deepslate", (75, 75, 82)), ("nether_brick", (69, 34, 39)),
+        ("stone_brick", (133, 133, 134)), ("smooth_stone", (176, 176, 176)),
         ("iron", (173, 184, 187)), ("stone", (153, 154, 158)),
+        ("dark_oak", (73, 47, 24)), ("pale_oak", (224, 218, 209)),
+        ("birch", (217, 202, 143)), ("cherry", (225, 175, 172)),
+        ("acacia", (169, 91, 51)), ("jungle", (160, 115, 80)),
+        ("mangrove", (118, 54, 48)),
         ("torch", (255, 190, 65)), ("lantern", (255, 174, 60)),
         ("oak", (186, 142, 83)), ("spruce", (126, 87, 53)),
         ("brick", (162, 100, 79)), ("dirt", (143, 107, 69)),
@@ -167,6 +182,7 @@ def block_color(material):
 
 class MazeView:
     gl_area = None
+    default_angles = (-math.pi / 2, math.radians(15))
     renderer = None
     labels = None
 
@@ -265,7 +281,8 @@ class MazeView:
         return self.zoom * 0.92 * min(width, height) / self.diameter
 
     def reset(self, *_):
-        self.yaw, self.pitch, self.zoom = 0.65, 0.52, 1
+        self.yaw, self.pitch = self.default_angles
+        self.zoom = 1
         self.origin = None
         self.redraw()
 
@@ -303,10 +320,48 @@ class MazeView:
             highlights[kind] = [shaded(*face, rgb) for face in faces]
         return model, highlights, center, diameter
 
+    def entrance_angles(self):
+        # The GUI renders the east variant, whose entrance opens west (-X).
+        if "entrance" not in self.markers:
+            return MazeView.default_angles
+        ex, ey, ez = self.markers["entrance"]
+        # Keep the view low. If the doorway is blocked, try looking
+        # slightly left or right from the same side of the maze.
+        yaw, pitch = MazeView.default_angles
+        # Positive projected depth puts the doorway in front of the centre.
+        cx, _, cz = self.center
+
+        def rank(offset):
+            angle = yaw + offset
+            depth = (ex - cx) * math.sin(angle) + (ez - cz) * math.cos(angle)
+            degrees = abs(math.degrees(offset))
+            return depth < 0, max(20 - degrees, degrees - 40, 0), -depth, abs(degrees - 25)
+
+        min_rise = math.tan(pitch)
+        candidates = {}
+        for degrees in range(5, 76, 5):
+            for angle in (degrees, -degrees):
+                offset = math.radians(angle)
+                candidates[offset] = math.tan(offset), min_rise / math.cos(offset)
+        fallback = min(candidates, key=rank)
+        for x, y, z, *_ in self.blocks:
+            distance = ex - x
+            if distance < 1 or y + 0.5 < ey + (distance - 0.5) * min_rise:
+                continue
+            for offset, (slope, rise) in list(candidates.items()):
+                if abs(z - ez - slope * distance) > 0.5 * (1 + abs(slope)):
+                    continue
+                if y + 0.5 >= ey + (distance - 0.5) * rise:
+                    del candidates[offset]
+            if not candidates:
+                return yaw + fallback, pitch
+        return yaw + min(candidates, key=rank), pitch
+
     def set_prepared(self, prepared, markers=None):
         self.blocks, self.groups, self.center, self.diameter = prepared
         self.selected = []
         self.markers = markers or {}
+        self.default_angles = self.entrance_angles()
         self.reset()
 
     def set_blocks(self, blocks, markers=None, groups=None):
@@ -402,23 +457,31 @@ class MazeView:
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         cx, cy, cz = self.center
+        labels = []
         for role, (x, y, z) in self.markers.items():
             x, y, z = x - cx, y - cy, z - cz
             u = width/2 + scale * (x*c - z*s)
             v = height/2 + scale * ((x*s + z*c)*sp - y*cp)
             if 0 <= u <= width and 0 <= v <= height:
-                self.draw_marker(cr, role, u, v, width, height)
+                labels.append(self.draw_marker(cr, role, u, v, width, height, labels))
 
     @staticmethod
-    def draw_marker(cr, role, x, y, width, height):
-        entrance = role == "entrance"
-        text = "Вход" if entrance else "Выход"
-        color = (0.02, 0.47, 0.26) if entrance else (0.78, 0.28, 0.04)
-        sign = 1 if entrance else -1
-        cx = min(width - 40, max(40, x - sign * 47))
-        cy = min(height - 18, max(18, y + sign * 57))
-        if abs(cx - x) + abs(cy - y) < 38:
-            cy = y - sign * 57
+    def draw_marker(cr, role, x, y, width, height, labels=()):
+        text, color, dx, dy = MARKER_STYLES[role]
+        cr.save()
+        cr.select_font_face("Sans", 0, 1)
+        cr.set_font_size(13)
+        left, top, w, h, _, _ = cr.text_extents(text)
+        margin = w / 2 + 16
+        cx = min(width - margin, max(margin, x + dx * (margin + 10)))
+        # Оставляем видимыми наконечник стрелки и уже нарисованные подписи.
+        for shift in (57, -57, 91, -91, 125, -125):
+            cy = min(height - 18, max(18, y + dy * shift))
+            if abs(cy - y) >= 32 and all(
+                abs(cx - lx) >= margin + radius or abs(cy - ly) >= 32
+                for lx, ly, radius in labels
+            ):
+                break
         cr.save()
         cr.translate(x, y)
         cr.rotate(math.atan2(cy - y, cx - x))
@@ -435,10 +498,6 @@ class MazeView:
         cr.fill()
         cr.restore()
 
-        cr.save()
-        cr.select_font_face("Sans", 0, 1)
-        cr.set_font_size(13)
-        left, top, w, h, _, _ = cr.text_extents(text)
         cr.arc(cx + w/2, cy, 13, -math.pi/2, math.pi/2)
         cr.arc(cx - w/2, cy, 13, math.pi/2, 1.5*math.pi)
         cr.close_path()
@@ -450,3 +509,4 @@ class MazeView:
         cr.move_to(cx - w/2 - left, cy - h/2 - top)
         cr.show_text(text)
         cr.restore()
+        return cx, cy, margin
