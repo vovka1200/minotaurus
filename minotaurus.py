@@ -1510,6 +1510,9 @@ def corridor_structure_commands(
     """
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
     commands = corridor_shell_commands(face, length, origin, half_width=1, rng=rng)
+    for side, wall_r in (("left", -2), ("right", 2)):
+        if side != door_side:
+            commands += corridor_wall_openings(face, origin, 2, wall_r, length)
     if door_side is not None:
         door_r = 2 if door_side == "right" else -2
         door_f = corridor_door_forward(length)
@@ -2123,19 +2126,18 @@ def corridor5_structure_commands(
         f"setblock {p(exit_f, 0, exit_r)} minecraft:air",
         f"setblock {p(exit_f, 1, exit_r)} minecraft:air",
     ]
-    if width > 3:
-        outer_r = g["rw_min"] if turn_side == "right" else g["rw_max"]
-        first_r = min(g["long_walls_corner"][1], g["b_far_r"])
-        commands += corridor_wall_openings(face, origin, 2, outer_r, length)
-        commands += corridor_wall_openings(face, origin, g["outer_far"], first_r, length, across=True)
-        # Две внутренние стены поворота имеют один общий угловой блок.
-        inner_r = g["rw_max"] if turn_side == "right" else g["rw_min"]
-        inner_length = length - width
-        commands += corridor_wall_openings(face, origin, 2, inner_r, inner_length)
-        commands += corridor_wall_openings(
-            face, origin, g["f_corner"] - 1, inner_r + 1 if turn_side == "right" else g["b_far_r"],
-            inner_length - 1, across=True,
-        )
+    outer_r = g["rw_min"] if turn_side == "right" else g["rw_max"]
+    first_r = min(g["long_walls_corner"][1], g["b_far_r"])
+    commands += corridor_wall_openings(face, origin, 2, outer_r, length)
+    commands += corridor_wall_openings(face, origin, g["outer_far"], first_r, length, across=True)
+    # Две внутренние стены поворота имеют один общий угловой блок.
+    inner_r = g["rw_max"] if turn_side == "right" else g["rw_min"]
+    inner_length = length - width
+    commands += corridor_wall_openings(face, origin, 2, inner_r, inner_length)
+    commands += corridor_wall_openings(
+        face, origin, g["f_corner"] - 1, inner_r + 1 if turn_side == "right" else g["b_far_r"],
+        inner_length - 1, across=True,
+    )
     return commands + corridor_torch_commands(
         rng,
         f"setblock {p(2, 2, 0)} minecraft:wall_torch[facing={enter_torch_facing}]",

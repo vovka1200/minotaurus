@@ -666,20 +666,28 @@ class CorridorOpeningTests(unittest.TestCase):
                 return f"setblock {pos} minecraft:stone_brick_stairs[half=top,facing={direction}]"
 
             right = maze.RIGHT_DIRECTIONS[face]
-            self.assertFalse(openings(maze.corridor5_structure_commands(face, 6, origin, 3)))
+            for side, walls in ((None, (-2, 2)), ("left", (2,)), ("right", (-2,))):
+                for length in range(maze.CORRIDOR_MIN_LENGTH, maze.CORRIDOR_MAX_LENGTH + 1):
+                    commands = maze.corridor_structure_commands(face, length, origin, side)
+                    self.assertEqual(openings(commands), {
+                        stair(f, r, face) for f in range(2, length + 2) for r in walls
+                    })
             for size in maze.CORRIDOR2_SIZES:
                 self.assertFalse(openings(maze.corridor_type2_structure_commands(face, origin, size)))
             for side, sign in (("left", -1), ("right", 1)):
                 for length in maze.CORRIDOR4_LENGTHS:
                     commands = maze.corridor_type4_structure_commands(face, length, origin, side)
                     self.assertFalse(openings(commands))
-                commands = maze.corridor5_structure_commands(face, 8, origin, 5, side)
-                self.assertEqual(openings(commands),
-                    {stair(f, -sign * 3, face) for f in range(2, 10)}
-                    | {stair(10, sign * r, right) for r in range(-2, 6)}
-                    | {stair(f, sign * 3, face) for f in range(2, 5)}
-                    | {stair(4, sign * r, right) for r in (4, 5)}
-                )
+                for width in (3, 5):
+                    radius = width // 2
+                    corner = 9 - width
+                    commands = maze.corridor5_structure_commands(face, 8, origin, width, side)
+                    self.assertEqual(openings(commands),
+                        {stair(f, -sign * (radius + 1), face) for f in range(2, 10)}
+                        | {stair(10, sign * r, right) for r in range(-radius, 8 - radius)}
+                        | {stair(f, sign * (radius + 1), face) for f in range(2, corner + 1)}
+                        | {stair(corner, sign * r, right) for r in range(radius + 2, 8 - radius)}
+                    )
 
 
 class Corridor2Tests(unittest.TestCase):
