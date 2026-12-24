@@ -2303,6 +2303,18 @@ class FloorTests(unittest.TestCase):
             self.assertEqual(text.count('id:"minecraft:spruce_trapdoor",count:1,'), 1)
             self.assertIn('"minecraft:can_place_on":{blocks:"#minecraft:leaves"}', text)
 
+    def test_trapdoor_after_floor_rotation(self):
+        for kind in ("bedroom", "laboratory"):
+            with self.subTest(kind=kind):
+                room = maze._room_geometry(kind, "east", (0, 0))
+                room["doors"][0]["used"] = True
+                target, = maze._transform_placements([room], "east", "south", (3, 5))
+                target["floor_y"] = maze.FLOOR_HEIGHT
+                yard = dict(type=maze.MAZE_YARD5_FUNCTION_NAME, floor_y=maze.FLOOR_HEIGHT,
+                            doors=[target["doors"][0]])
+                self.assertEqual(maze.distribute_trapdoors([yard, target]), [])
+                self.assertEqual(target["extra_items"], [("oak_trapdoor", 1)])
+
     def test_retry_missing_trapdoor(self):
         retry = Mock(return_value=True)
         progress = []

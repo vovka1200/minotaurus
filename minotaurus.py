@@ -7301,7 +7301,7 @@ def _transform_placements(
                 "protected": {tr(cell) for cell in placement["protected"]},
                 "monsters": placement.get("monsters"),
                 "chest_loot": placement.get("chest_loot"),
-                "extra_items": placement.get("extra_items", ()),
+                "extra_items": list(placement.get("extra_items", ())),
                 "armor_loot": placement.get("armor_loot"),
                 "bed_color": placement.get("bed_color"),
                 "library": placement.get("library"),
