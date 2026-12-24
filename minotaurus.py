@@ -9540,7 +9540,8 @@ def _window_header(root):
              "смените Seed или уменьшите число комнат на проблемных этажах и запустите генерацию заново.\n\n"
              "<b>Предупреждение о превышении лимита операций</b>\n"
              f"Стандартный лимит на один вызов функции — {COMMAND_LIMIT} операций. "
-             "До генерации показан прогноз для строительства. После сборки проверьте оценки "
+             "При запуске и изменении настроек в строке состояния появляется прогноз числа операций. "
+             "После успешной сборки прогноз скрывается. Проверьте оценки "
              "для <tt>maze</tt> и <tt>demaze</tt>. При превышении лимита строительство "
              "или удаление может прерваться.\n"
              "Если Seed пуст, укажите число, чтобы генератор заранее выбрал декор. "
@@ -10417,15 +10418,11 @@ def run_gui() -> None:
     roof_exit.set_active(settings["roof_exit"])
     panel.attach(options, 0, 9, 2, 1)
     operations_label = Gtk.Label(xalign=0, valign=Gtk.Align.END, vexpand=True, selectable=True)
-    forecast = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+    panel.attach(operations_label, 0, 10, 2, 1)
+    forecast = Gtk.Label(xalign=0)
     forecast.set_tooltip_text("Примерное число операций maze для текущих настроек")
-    estimates = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, vexpand=True,
-                        valign=Gtk.Align.END)
-    estimates.add(forecast)
-    estimates.add(operations_label)
-    panel.attach(estimates, 0, 10, 2, 1)
 
-    def update_forecast(*_):
+    def update_forecast(*_, reveal=True):
         levels = int(floors.get_value())
         count = int(rooms.get_value())
         rooms_label.set_text(
@@ -10444,6 +10441,8 @@ def run_gui() -> None:
                             for level in room_plan for kind, _, n, *extra in level if extra and kind != "bedroom")
         icon = "⚠ " if estimate > COMMAND_LIMIT else ""
         forecast.set_text(f"{icon}Прогноз maze ≈ {estimate} / {COMMAND_LIMIT}")
+        if reveal:
+            forecast.show()
         return estimate
 
     def apply_plan():
@@ -10573,12 +10572,16 @@ def run_gui() -> None:
     fill_under.connect("notify::active", update_forecast)
     interior.connect("notify::active", update_forecast)
     monsters.connect("notify::active", update_forecast)
+    roof_exit.connect("notify::active", update_forecast)
+    for combo in selectors.values():
+        combo.connect("changed", update_forecast)
     update_forecast()
 
     footer = Gtk.Box(spacing=12)
     status = Gtk.Label(xalign=0)
     progress = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=220)
     percent = Gtk.Label(label="0%", xalign=1, width_chars=5)
+    footer.pack_start(forecast, False, False, 0)
     footer.pack_start(summary, True, True, 0)
     footer.pack_start(status, False, False, 0)
     footer.pack_start(progress, False, False, 0)
@@ -10699,6 +10702,7 @@ def run_gui() -> None:
             hint.set_text("Не удалось создать лабиринт")
             show(str(error).splitlines()[-1])
         else:
+            forecast.hide()
             view.set_prepared(report["preview"], report["markers"])
             update_types(report["counts"])
             hint.hide()
@@ -10727,7 +10731,7 @@ def run_gui() -> None:
 
     def start(button):
         nonlocal active_process, stopping
-        estimate = update_forecast()
+        estimate = update_forecast(reveal=False)
         if not _confirm_generation(Gtk, root, estimate):
             return
         command = [sys.executable, str(Path(__file__).resolve()), "--gui-progress"]
