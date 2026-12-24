@@ -9,7 +9,13 @@
   <path fill="white" d="M162 118 Q175 124 185 134 Q168 139 162 118 M182 192 C187 198 198 202 195 207 C191 212 179 205 182 192"/>
  </g>
 </defs>
+<g transform="rotate(45 200 200)">
+ <g id="handle" fill="white" stroke="black" stroke-width="6" stroke-linejoin="round">
+  <path d="M178 30.42 A171 171 0 0 1 222 30.42 L218 68 V332 L222 369.58 A171 171 0 0 1 178 369.58 L182 332 V68Z"/>
+  <path d="M180 52 H220 M180 348 H220"/>
+ </g>
 <use xlink:href="#blade"/><use xlink:href="#blade" transform="translate(400 0) scale(-1 1)"/>
+</g>
 <g transform="translate(200 204) scale(1.19) translate(-210 -144)">
 <use xlink:href="#half"/><use xlink:href="#half" transform="translate(420 0) scale(-1 1)"/>
 </g></svg>
