@@ -98,7 +98,7 @@ from itertools import combinations
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.8.1"                # версия генератора (выводится в чат Minecraft)
+VERSION = "0.8.2"                # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -9474,6 +9474,19 @@ def _stats_table():
 def _window_header(root):
     from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
+    header = Gtk.HeaderBar(title="Minotaurus", subtitle=f"Minecraft Java {MC_VERSION}",
+                           show_close_button=True)
+    try:
+        path = Path(__file__).with_name("logo.svg")
+        logo = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 112, 112, True)
+    except GLib.Error:
+        logo = None
+        root.set_icon_name("applications-games")
+    else:
+        root.set_icon(logo)
+        icon = logo.scale_simple(32, 32, GdkPixbuf.InterpType.HYPER)
+        header.pack_start(Gtk.Image.new_from_pixbuf(icon))
+
     def show_help(action, parameter):
         dialog = Gtk.Dialog(title="Справка Minotaurus", transient_for=root, modal=True)
         dialog.set_default_size(580, 510)
@@ -9483,6 +9496,8 @@ def _window_header(root):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
         scroll.add(body)
         dialog.get_content_area().add(scroll)
+        if logo is not None:
+            body.add(Gtk.Image.new_from_pixbuf(logo))
         sections = [
             ("Генерация", "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, корзина удаляет план. "
              "В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт "
@@ -9567,16 +9582,13 @@ def _window_header(root):
                      f"Формат датапака {PACK_FORMAT}",
         )
         dialog.set_title("О программе Minotaurus")
-        try:
-            logo = Path(__file__).with_name("logo.svg")
-            dialog.set_logo(GdkPixbuf.Pixbuf.new_from_file_at_scale(str(logo), 112, 112, True))
-        except GLib.Error:
+        if logo is not None:
+            dialog.set_logo(logo)
+        else:
             dialog.set_logo_icon_name("applications-games")
         dialog.run()
         dialog.destroy()
 
-    header = Gtk.HeaderBar(title="Minotaurus", subtitle=f"Minecraft Java {MC_VERSION}",
-                           show_close_button=True)
     actions = Gio.SimpleActionGroup()
     root.insert_action_group("win", actions)
     menu = Gio.Menu()
