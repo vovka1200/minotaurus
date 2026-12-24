@@ -8081,7 +8081,7 @@ def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=
 
 def _monster_commands(placements, commands, seed, face, *, interior):
     """Ищем свободные места после установки мебели и постройки верхних этажей."""
-    from maze_preview import block_map
+    from preview.maze_preview import block_map
 
     blocks = block_map(commands)
     tops = {}
@@ -10252,7 +10252,7 @@ def run_gui() -> None:
     tabs = Gtk.Notebook(hexpand=True, vexpand=True)
     layout.attach(tabs, 1, 0, 1, 1)
 
-    from maze_preview import MazeView, add_highlight_controls
+    from preview.maze_preview import MazeView, add_highlight_controls
     preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=10)
     tabs.append_page(preview, Gtk.Label(label="3D-превью"))
     canvas = Gtk.DrawingArea(hexpand=True, vexpand=True)
@@ -11002,7 +11002,7 @@ def main() -> None:
         regions = stats["maze"]["regions"]
         report["counts"] = Counter(region[0] for region in regions)
         report["groups"] = {}
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
         east = datapack_dir / "data" / NAMESPACE / "function" / f"{FUNCTION_NAME}_east.mcfunction"
         report_stage(93, "Предпросмотр · расстановка блоков")
         with east.open(encoding="utf-8") as commands:

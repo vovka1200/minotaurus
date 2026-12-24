@@ -3,9 +3,13 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from io import StringIO
+from pathlib import Path
 import sys
 import time
 import unittest
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from minotaurus import _maze_worker_count
 
@@ -53,7 +57,7 @@ def main():
         parser.error("число процессов должно быть положительным")
 
     loader = unittest.defaultTestLoader
-    suite = loader.loadTestsFromNames(args.names) if args.names else loader.discover(".")
+    suite = loader.loadTestsFromNames(args.names) if args.names else loader.discover("tests", top_level_dir=".")
     jobs = min(args.jobs, suite.countTestCases())
     if jobs <= 1 or loader.errors:
         return not unittest.TextTestRunner().run(suite).wasSuccessful()

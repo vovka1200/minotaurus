@@ -592,7 +592,7 @@ class MaterialTests(unittest.TestCase):
                 self.assertIn('"minecraft:can_place_on":{blocks:"#minecraft:leaves"}', chest)
 
     def test_stair_material(self):
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
 
         defaults = maze._material_map("bricks", "planks", "cherry")
         self.assertNotIn("oak_stairs", defaults)
@@ -677,7 +677,7 @@ class MaterialTests(unittest.TestCase):
 
 class DecorColorTests(unittest.TestCase):
     def test_room_colors_leave_candles_unchanged(self):
-        import maze_preview
+        from preview import maze_preview
 
         for seed in (None, 5):  # При seed=5 у кровати стоят свечи.
             baseline = None
@@ -1067,7 +1067,7 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(stats["maze"]["markers"], expected)
 
     def test_roof_exit_label_near_edge(self):
-        from maze_preview import MazeView
+        from preview.maze_preview import MazeView
 
         cr = Mock()
         cr.text_extents.return_value = (0, 0, 120, 14, 120, 0)
@@ -1077,7 +1077,7 @@ class PreviewTests(unittest.TestCase):
         self.assertGreaterEqual(abs(y - 62), 32)
 
     def test_gl_context_failure_requests_software_preview(self):
-        from maze_preview import MazeView
+        from preview.maze_preview import MazeView
 
         view = MazeView.__new__(MazeView)
         view.gl_area = Mock()
@@ -1089,7 +1089,7 @@ class PreviewTests(unittest.TestCase):
         self.assertIsNone(view.renderer)
 
     def test_gl_drag_redraws_geometry_and_labels(self):
-        from maze_preview import MazeView
+        from preview.maze_preview import MazeView
 
         view = MazeView.__new__(MazeView)
         view.gl_area, view.labels = Mock(), Mock()
@@ -1100,7 +1100,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_drag_moves_grabbed_edge_with_pointer(self):
         import math
-        from maze_preview import MazeView
+        from preview.maze_preview import MazeView
 
         view = MazeView.__new__(MazeView)
         area = Mock()
@@ -1118,7 +1118,7 @@ class PreviewTests(unittest.TestCase):
             self.assertIsNone(view.origin)
 
     def test_progress_through_commands_and_preview(self):
-        from maze_preview import MazeView, surface_blocks
+        from preview.maze_preview import MazeView, surface_blocks
 
         stages = []
         labels = []
@@ -1147,7 +1147,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_initial_view_and_reset_face_entrance(self):
         import math
-        from maze_preview import MazeView
+        from preview.maze_preview import MazeView
 
         view = MazeView.__new__(MazeView)
         view.area = Mock()
@@ -1176,7 +1176,7 @@ class PreviewTests(unittest.TestCase):
 
     def test_entrance_in_foreground_for_mirrored_layouts(self):
         import math
-        from maze_preview import MazeView
+        from preview.maze_preview import MazeView
 
         view = MazeView.__new__(MazeView)
         view.area = Mock()
@@ -1192,7 +1192,7 @@ class PreviewTests(unittest.TestCase):
                 view.reset()
 
     def test_rotation_keeps_render_scale(self):
-        from maze_preview import MazeView
+        from preview.maze_preview import MazeView
 
         view = MazeView.__new__(MazeView)
         view.area = Mock()
@@ -1209,7 +1209,7 @@ class PreviewTests(unittest.TestCase):
             self.assertAlmostEqual(cr.scale.call_args.args[0], initial * 1.5)
 
     def test_highlight_exposes_shared_faces_and_separates_floors(self):
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
 
         groups = {}
         regions = [("library", 0, 0, [(0, 0)]), ("bedroom", 1, 1, [(0, 0)])]
@@ -1218,7 +1218,7 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(groups["bedroom"], [(0, 1, 0, 31)])
 
     def test_floor_offsets_air_and_hidden_faces(self):
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
 
         blocks = surface_blocks([
             "east execute positioned ~ ~7 ~ run fill ~1 ~ ~ ~-1 ~ ~ minecraft:stone_bricks",
@@ -1671,7 +1671,7 @@ class FloorTests(unittest.TestCase):
                     self.assertEqual(maze._fill_under_commands([room], material), [])
 
     def test_bridge_span(self):
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
 
         for face in maze.DIR_ORDER:
             for length in (5, 15):
@@ -2113,7 +2113,7 @@ class FloorTests(unittest.TestCase):
                         self.assertEqual(len(path), expected[rows])
 
     def test_hedge_maze(self):
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
 
         kind = maze.MAZE_YARD_FUNCTION_NAME
         options = maze.courtyard_options(kind)
@@ -2377,7 +2377,7 @@ class FloorTests(unittest.TestCase):
             self.assertFalse(trail)
 
     def test_hedge_maze_type3(self):
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
 
         kind = maze.MAZE_YARD3_FUNCTION_NAME
         options = maze.courtyard_options(kind)
@@ -2444,7 +2444,7 @@ class FloorTests(unittest.TestCase):
         self.assertGreater(len(varieties), 1)
 
     def test_courtyard_type5(self):
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
 
         kind = maze.COURTYARD5_FUNCTION_NAME
         options = maze.courtyard_options(kind)
@@ -2578,7 +2578,7 @@ class FloorTests(unittest.TestCase):
                 self.assertEqual(len(room["balcony_cells"]), 18)
                 self.assertTrue(room["balcony_cells"] <= room["protected"] & room["footprint"])
                 commands = maze.living_room_structure_commands(face, origin, layout)
-                from maze_preview import surface_blocks
+                from preview.maze_preview import surface_blocks
                 blocks = {(x, y, z): m for x, y, z, _, m in surface_blocks(commands, "")}
                 self.assertEqual(sum(blocks.get((x, 0, z)) == "stone_brick_wall"
                                      for x, z in room["balcony_cells"]), 10)
@@ -2878,7 +2878,7 @@ class FloorTests(unittest.TestCase):
                                   f"{maze.rel(face, f, y+1, 0)} minecraft:air", stairs)
 
     def test_bedroom_torch_preserves_stair_wall(self):
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
 
         # Сид 2, подъём от большого двора к спальне.
         stairs = maze.generate_staircase_type3_commands("west", (8, -34), 4, 2)

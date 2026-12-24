@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-import check_mazes as check
+from utils import check_mazes as check
 
 
 class CommandChecks(unittest.TestCase):
@@ -84,7 +84,7 @@ class CommandChecks(unittest.TestCase):
             self.assertEqual(check.maze._merge_blocks(lines), lines)
 
     def test_preview_keeps_existing_blocks_in_merged_fill(self):
-        from maze_preview import surface_blocks
+        from preview.maze_preview import surface_blocks
         lines = ["setblock ~1 ~0 ~0 minecraft:stone",
                  "fill ~0 ~0 ~0 ~2 ~0 ~0 minecraft:brick_stairs[facing=east,half=bottom] keep"]
         self.assertEqual({x: block for x, _, _, _, block in surface_blocks(lines, "")},

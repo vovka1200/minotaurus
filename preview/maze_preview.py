@@ -270,7 +270,7 @@ class MazeView:
             self.fallback(area.get_error())
             return
         try:
-            from maze_gl import Renderer
+            from .maze_gl import Renderer
             self.renderer = Renderer()
         except Exception as error:
             self.fallback(error)
