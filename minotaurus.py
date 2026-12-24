@@ -65,8 +65,8 @@
 Функция minotaurus:kitchen строит кухню 5x5x5: одна дубовая дверь, 1–2 окна из решёток 1x1, верстаки под окнами (иначе берёзовые
 доски со свечками), 2–4 печи по углам с каменным забором от печи до
 потолка и сундуками рядом, 2 блока гладкого камня по середине (нажимная
-плита и возможно рамка с едой), бочки на высоте окна+1 между печками
-(иногда со свечами) и фонарь по центру потолка.
+плита и возможно рамка с едой), бочки с готовым мясом, котёл у верстака,
+фонарь по центру потолка и с вероятностью 50% боковая кладовая 3x3.
 Функция minotaurus:armory строит оружейную 5x5x3: железная дверь без
 кнопки снаружи (кнопка внутри), у стен сундуки со стрелами,
 снежками, перед дверью сундук с кнопкой, стойки со случайной
@@ -148,6 +148,7 @@ BARRACKS_LENGTHS = tuple(2 * beds + 1 for beds in range(4, 11))
 LABORATORY_FUNCTION_NAME = "laboratory"
 ARMORY_FUNCTION_NAME = "armory"  # /function minotaurus:armory
 DEMAZE_FUNCTION_NAME = "demaze"    # /function minotaurus:demaze
+PANTRY_SNOW_TAG = "minotaurus_pantry_snow"
 MAZE_ENTITY_TAG = "minotaurus_maze"  # тег сущностей, созданных maze
 CORRIDOR_MIN_LENGTH = 3
 CORRIDOR_MAX_LENGTH = 15
@@ -206,9 +207,12 @@ KITCHEN_BARREL_Y = KITCHEN_WINDOW_Y + 1
 KITCHEN_BARREL_CANDLE_CHANCE = 0.5
 KITCHEN_FOOD_FRAME_CHANCE = 0.5
 KITCHEN_INGREDIENTS = (
-    "wheat", "sugar", "egg", "potato", "beef", "chicken", "porkchop",
+    "wheat", "sugar", "egg", "pumpkin", "potato",
     "brown_mushroom", "red_mushroom", "cocoa_beans",
 )
+PANTRY_CHANCE = 0.5
+PANTRY_MEATS = ("beef", "chicken", "porkchop", "mutton", "rabbit")
+KITCHEN_COOKED_MEATS = tuple("cooked_" + meat for meat in PANTRY_MEATS)
 KITCHEN_BARREL_FOOD_STACK_MIN = 1
 KITCHEN_BARREL_FOOD_STACK_MAX = 2
 # В сундуках кухни — одно из трёх: много угля, много поленьев или посуда.
@@ -669,13 +673,36 @@ def warehouse_chest_items_snbt(items: list[tuple[str, int]]) -> str:
 def roll_kitchen_food_loot(
     rng: random.Random, min_stacks: int, max_stacks: int
 ) -> list[tuple[str, int]]:
-    """В каждой бочке есть ингредиент и готовая к употреблению еда."""
-    stack_count = rng.randint(min_stacks, max_stacks)
-    chosen = rng.sample(CHEST_FOODS, stack_count)
-    ingredient = rng.choice(KITCHEN_INGREDIENTS)
-    return [(ingredient, rng.randint(1, 8))] + [
-        (item, rng.randint(1, max_count)) for item, max_count in chosen
-    ]
+    """В кухонных бочках только готовое мясо."""
+    chosen = rng.sample(KITCHEN_COOKED_MEATS, rng.randint(min_stacks, max_stacks))
+    return [(item, rng.randint(1, 16)) for item in chosen]
+
+
+def roll_pantry_layout(rng: random.Random) -> dict:
+    corner = rng.choice((-1, 1))
+    # Между угловыми сундуками оставляем место для полки на дальней стене.
+    chest_cells = [(3, -corner), (5, -1), (5, 1)]
+    chest_cells.extend(rng.sample([(4, -1), (4, 1)], rng.randint(0, 2)))
+    chests = []
+    for f, r in chest_cells:
+        items = [(meat, rng.randint(32, 64)) for meat in PANTRY_MEATS]
+        items += [(item, rng.randint(8, 32))
+                  for item in ("brown_mushroom", "red_mushroom", "apple")]
+        chests.append({"f": f, "r": r, "items": items})
+    # Сначала занимаем промежутки. Остальные полки врезаем в ледяную
+    # облицовку, чтобы не перекрыть крышки сундуков и проход.
+    count = rng.randint(2, 5)
+    shelf_cells = [(5, 0), (4, -corner), (4, corner)]
+    shelf_cells = [cell for cell in shelf_cells if cell not in chest_cells][:count]
+    # У дальней стены угловые ниши были бы закрыты соседними полками.
+    niches = [(2, -corner), (3, -2 * corner)]
+    niches.extend((4, 2 * r) for f, r in chest_cells if f == 4)
+    shelf_cells.extend(rng.sample(niches, count - len(shelf_cells)))
+    shelves = []
+    for f, r in shelf_cells:
+        items = [(meat, rng.randint(8, 32)) for meat in rng.sample(PANTRY_MEATS, 3)]
+        shelves.append({"f": f, "r": r, "items": items})
+    return {"corner": corner, "chests": chests, "shelves": shelves}
 
 
 def roll_kitchen_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
@@ -2918,7 +2945,7 @@ def _kitchen_wall_facing(
     return LEFT_DIRECTIONS[face]
 
 
-def roll_kitchen_layout(rng: random.Random) -> dict:
+def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None) -> dict:
     """Планирует окна, печи, сундуки, верстаки, бочки и плиту на кухне."""
     length, width = KITCHEN_LENGTH, KITCHEN_WIDTH
     rmin, rmax = kitchen_r_extents(width)
@@ -2928,7 +2955,7 @@ def roll_kitchen_layout(rng: random.Random) -> dict:
     # Окна из решёток: 1–2, по одному в центре выбранной стены (кроме
     # стены с дверью).
     window_count = rng.randint(KITCHEN_WINDOW_MIN, KITCHEN_WINDOW_MAX)
-    windows = rng.sample(list(KITCHEN_WALLS), window_count)
+    windows = rng.sample([wall for wall in KITCHEN_WALLS if wall != pantry_side], window_count)
 
     # На обоих концах каждой глухой стены ставим печи.
     # У смежных стен одна печь общая.
@@ -2942,8 +2969,7 @@ def roll_kitchen_layout(rng: random.Random) -> dict:
         for cell in cells
     })
 
-    # Около каждой печи — сундук у той же стены: много угля, много
-    # поленьев или посуда.
+    # По сундуку на печь. При наличии кладовой уточним места после расстановки мебели.
     chests = [
         {
             "f": 3 if f == 2 else outer_far - 2,
@@ -2952,6 +2978,8 @@ def roll_kitchen_layout(rng: random.Random) -> dict:
         }
         for f, r in furnaces
     ]
+
+    chests[0]["items"].extend((item, rng.randint(1, 8)) for item in KITCHEN_INGREDIENTS)
 
     # Под окнами — верстаки, а если окна на стене нет — берёзовая доска
     # со свечками на том же месте.
@@ -2963,6 +2991,8 @@ def roll_kitchen_layout(rng: random.Random) -> dict:
     crafting_tables: list[tuple[int, int]] = []
     candle_planks: list[dict] = []
     for wall, (f, r) in wall_floor_spots.items():
+        if wall == pantry_side:
+            continue
         if wall in windows:
             crafting_tables.append((f, r))
         else:
@@ -2974,6 +3004,20 @@ def roll_kitchen_layout(rng: random.Random) -> dict:
                     "count": rng.randint(1, 4),
                 }
             )
+
+    # У бокового окна ближний угол свободен от печи и сундука.
+    f, r = crafting_tables[0]
+    cauldron = (f, 1) if r == 0 else (f - 1, r)
+
+    if pantry_side:
+        # Сначала заполняем стену напротив кладовой, затем дальнюю и входную.
+        opposite = rmax if pantry_side == "left" else rmin
+        occupied = {*furnaces, *wall_floor_spots.values(), cauldron}
+        candidates = [(f, opposite) for f in (3, outer_far - 2, 2, outer_far - 1)]
+        candidates.extend((f, r) for f in (outer_far - 1, 2) for r in (-1, 1))
+        free = iter(cell for cell in candidates if cell not in occupied)
+        for chest in chests:
+            chest["f"], chest["r"] = next(free)
 
     # По середине — 2 блока гладкого камня: на одном нажимная плита,
     # на другом с вероятностью рамка с едой.
@@ -3008,6 +3052,8 @@ def roll_kitchen_layout(rng: random.Random) -> dict:
         barrel_cells += [(f, rmax) for f in range(3, outer_far - 1)]
     barrels = []
     for f, r in barrel_cells:
+        if f == center_f and pantry_side == ("left" if r < 0 else "right"):
+            continue
         candle = None
         if rng.random() < KITCHEN_BARREL_CANDLE_CHANCE:
             candle = {
@@ -3034,6 +3080,7 @@ def roll_kitchen_layout(rng: random.Random) -> dict:
         "furnaces": furnaces,
         "chests": chests,
         "crafting_tables": crafting_tables,
+        "cauldron": cauldron,
         "candle_planks": candle_planks,
         "counter_cells": counter_cells,
         "pressure_plate": pressure_plate,
@@ -3055,11 +3102,11 @@ def kitchen_structure_commands(
     посередине ближней стены. 1–2 окна из решёток 1x1, под окнами
     верстаки (без окна — берёзовые доски со свечками). В углах 2–4 печи
     (по краям глухих стен) с каменным забором от
-    печи до потолка, около печей сундуки (много угля, много поленьев или
+    печи до потолка, у стен сундуки (много угля, много поленьев или
     посуда).
     По середине 2 блока гладкого камня с нажимной плитой и возможной
     рамкой с едой, на высоте окна+1 между печками — лежащие бочки
-    с ингредиентами и едой (иногда со свечами), по центру
+    с готовым мясом (иногда со свечами), по центру
     потолка — фонарь.
     """
     length, width = KITCHEN_LENGTH, KITCHEN_WIDTH
@@ -3122,8 +3169,8 @@ def kitchen_structure_commands(
                 "minecraft:cobblestone_wall[waterlogged=false]"
             )
 
-    # Сундуки около печей: много угля, много поленьев или посуда.
-    commands.append("# Сундуки около печей: много угля, много поленьев или посуда")
+    # Кухонные сундуки: много угля, много поленьев или посуда.
+    commands.append("# Кухонные сундуки: много угля, много поленьев или посуда")
     for chest in layout["chests"]:
         f, r = chest["f"], chest["r"]
         facing = _kitchen_wall_facing(face, f, r, length, width)
@@ -3142,6 +3189,9 @@ def kitchen_structure_commands(
         commands.append("# Под окнами — верстаки")
         for f, r in layout["crafting_tables"]:
             commands.append(f"setblock {p(f, 0, r)} minecraft:crafting_table")
+
+    f, r = layout["cauldron"]
+    commands.append(f"setblock {p(f, 0, r)} minecraft:cauldron")
 
     # Там, где окна нет, — берёзовая доска со свечками.
     if layout["candle_planks"]:
@@ -3228,13 +3278,60 @@ def kitchen_structure_commands(
     return commands
 
 
+def pantry_structure_commands(
+    face: str, origin: tuple[int, int], layout: dict, entity_tag: str | None = None
+) -> list[str]:
+    p = lambda f, u, r: rel(face, f, u, r, origin)
+    corner = layout["corner"]
+    center = rel_block_center(face, 4, 1, 0, (0.5, 0.5, 0.5), origin)
+    tags = [PANTRY_SNOW_TAG] + ([entity_tag] if entity_tag else [])
+    commands = [
+        "# Кладовая 3×3 за двойными стенами",
+        f"fill {p(1, -2, -3)} {p(7, 4, 3)} minecraft:stone_bricks",
+        f"fill {p(2, 0, -2)} {p(6, 2, 2)} minecraft:packed_ice",
+        f"fill {p(3, -1, -1)} {p(5, 3, 1)} minecraft:snow_block",
+        f"fill {p(3, 0, -1)} {p(5, 2, 1)} minecraft:air",
+        f"fill {p(2, 0, 0)} {p(2, 1, 0)} minecraft:air",
+        f"setblock {p(1, 0, 0)} minecraft:iron_door[half=lower,facing={face}]",
+        f"setblock {p(1, 1, 0)} minecraft:iron_door[half=upper,facing={face}]",
+        f"setblock {p(0, 1, -corner)} minecraft:oak_button[face=wall,facing={OPPOSITE_DIRECTIONS[face]}]",
+        f"setblock {p(2, 0, 0)} minecraft:oak_pressure_plate[powered=false]",
+        f"setblock {p(3, 0, corner)} minecraft:barrel[facing=up]",
+        f"setblock {p(3, 1, corner)} minecraft:soul_lantern",
+    ]
+    # Повторный запуск в той же точке не должен усиливать снегопад.
+    commands.extend([
+        f"execute align xyz positioned {center} run kill "
+        f"@e[type=minecraft:marker,tag={PANTRY_SNOW_TAG},distance=..0.1]",
+        f"execute align xyz run summon minecraft:marker {center} {{Tags:{json.dumps(tags)}}}",
+    ])
+    for containers, y, block in (
+        (layout["chests"], 0, "minecraft:chest"),
+        (layout["shelves"], 1, SHELF_BLOCK),
+    ):
+        for container in containers:
+            f, r = container["f"], container["r"]
+            if f == 2:
+                facing = face
+            elif f == 5:
+                facing = OPPOSITE_DIRECTIONS[face]
+            else:
+                facing = RIGHT_DIRECTIONS[face] if r < 0 else LEFT_DIRECTIONS[face]
+            commands.append(
+                f"setblock {p(f, y, r)} {block}[facing={facing}]"
+                f"{warehouse_chest_items_snbt(container['items'])}"
+            )
+    return commands
+
+
 def generate_kitchen_commands(
     seed: int | None = None,
     face: str = "east",
 ) -> list[str]:
     """Возвращает строки функции minotaurus:kitchen."""
     rng = random.Random(seed) if seed is not None else random.Random()
-    layout = roll_kitchen_layout(rng)
+    rooms = [_room_geometry("kitchen", face, (0, 0))]
+    _plan_kitchens(rooms, set(), rng)
     commands = [
         f"# Кухня {NAMESPACE}:{KITCHEN_FUNCTION_NAME}, "
         f"версия генератора {VERSION}",
@@ -3243,7 +3340,10 @@ def generate_kitchen_commands(
     ]
     if seed is not None:
         commands.append(f"# Seed: {seed}")
-    commands += kitchen_structure_commands(face, (0, 0), layout)
+    commands += kitchen_structure_commands(face, (0, 0), rooms[0]["kitchen"])
+    if len(rooms) > 1:
+        pantry = rooms[1]
+        commands += pantry_structure_commands(pantry["face"], pantry["origin"], pantry["pantry"])
     return commands
 
 
@@ -4544,6 +4644,11 @@ def _room_geometry(
         outer_far = length + 2
         rmin, rmax = kitchen_r_extents(width)
         rw_min, rw_max = rmin - 1, rmax + 1
+    elif room_type == "pantry":
+        length = width = 3
+        outer_far = 7
+        rmin, rmax = -2, 2  # Ледяная облицовка тоже занимает место.
+        rw_min, rw_max = -3, 3
     elif room_type == "laboratory":
         length = width = 5
         outer_far = 7
@@ -4872,6 +4977,11 @@ def _attach_candidate(
     outward = door["dir"]
     parent_cells = _door_cells(door)
     # Локальные клетки входа новой комнаты относительно её origin.
+    if room_type == "pantry" and (
+        parent["type"] != "kitchen" or door["used"]
+        or outward not in (LEFT_DIRECTIONS[parent["face"]], RIGHT_DIRECTIONS[parent["face"]])
+    ):
+        return None
     if room_type == STAIRCASE_FUNCTION_NAME:
         if parent["type"] != CORRIDOR4_FUNCTION_NAME or len(parent_cells) != 2 or door["used"]:
             return None
@@ -4907,6 +5017,50 @@ def _attach_candidate(
     if not _can_place_room(new_room, placements, parent, door):
         return None
     return new_room
+
+
+def _plan_kitchens(placements, reserved, rng, remaining: int | None = None) -> bool:
+    """Без плана выбираем кладовую для каждой кухни независимо. В плане нужны все указанные."""
+    kitchens = [i for i, room in enumerate(placements) if room["type"] == "kitchen"]
+    for index in kitchens:
+        if remaining == 0 or (remaining is None and rng.random() >= PANTRY_CHANCE):
+            placements[index]["kitchen"] = roll_kitchen_layout(rng)
+        elif _attach_pantry(placements, index, reserved, rng) and remaining is not None:
+            remaining -= 1
+    return remaining is None or remaining == 0
+
+
+def _attach_pantry(placements, index, reserved, rng) -> bool:
+    """Проверяем обе боковые стены кухни, освобождая место её окна под дверь."""
+    kitchen = placements[index]
+    face = kitchen["face"]
+    x, z = kitchen["origin"]
+    fx, fz = DIR_VECTORS[face]
+    for side in rng.sample(("left", "right"), 2):
+        outward = (LEFT_DIRECTIONS if side == "left" else RIGHT_DIRECTIONS)[face]
+        dx, dz = DIR_VECTORS[outward]
+        origin = (x + 4 * fx + 2 * dx, z + 4 * fz + 2 * dz)
+        door = {
+            "cell": (origin[0] + dx, origin[1] + dz), "dir": outward,
+            "wall": {(x + f * fx + 3 * dx, z + f * fz + 3 * dz) for f in range(1, 8)},
+            "used": False, "role": None,
+        }
+        protected = kitchen["protected"] - {
+            (origin[0] + d * dx, origin[1] + d * dz) for d in (1, 2)
+        }
+        parent = dict(kitchen, protected=protected, doors=[*kitchen["doors"], door])
+        others = placements[:index] + [parent] + placements[index + 1:]
+        pantry = _attach_candidate(parent, -1, "pantry", 3, others)
+        if pantry is None or pantry["footprint"] & reserved:
+            continue
+        kitchen["protected"] = protected
+        kitchen["doors"] = parent["doors"]
+        kitchen["kitchen"] = roll_kitchen_layout(rng, side)
+        pantry["pantry"] = roll_pantry_layout(rng)
+        _commit_room(placements, index, -1, pantry)
+        return True
+    kitchen["kitchen"] = roll_kitchen_layout(rng)
+    return False
 
 
 def _commit_room(
@@ -5007,6 +5161,7 @@ class FloorRooms:
     bridges: int = 0
     sizes: dict[str, list[tuple[int, int] | None]] | None = None
     level: int = 0
+    pantries: int | None = None  # None — автоматический режим, 0 — только кухни.
 
 
 def _snake_direction(
@@ -5496,8 +5651,6 @@ def _try_plan_maze(
             placements[idx]["warehouse"] = roll_warehouse_layout(
                 rng, width, length
             )
-        elif room_type == "kitchen":
-            placements[idx]["kitchen"] = roll_kitchen_layout(rng)
         elif room_type == "armory":
             placements[idx]["armory"] = roll_armory_layout(rng)
         elif room_type == "barracks":
@@ -5672,7 +5825,8 @@ def _try_plan_maze(
                 if door["used"]
             )
             room["doors"] = [door for door in room["doors"] if door["used"]]
-    return placements
+    pantries = floor_types.pantries if floor_types else None
+    return placements if _plan_kitchens(placements, reserved_cells, rng, pantries) else None
 
 
 def _maze_bounds(placements) -> tuple[int, int, int, int]:
@@ -5833,6 +5987,8 @@ def _room_build_commands(
         return warehouse_structure_commands(
             face, origin, placement["warehouse"]
         )
+    if room_type == "pantry":
+        return pantry_structure_commands(face, origin, placement["pantry"], MAZE_ENTITY_TAG)
     if room_type == "kitchen":
         return kitchen_structure_commands(
             face, origin, placement["kitchen"], MAZE_ENTITY_TAG
@@ -5930,6 +6086,7 @@ def _total_rooms(rooms_count: int, floors: int) -> int:
 
 ROOM_LABELS = dict(zip(MAZE_ROOM_TYPES, MAZE_ROOM_TYPES_TEXT.split(", ")))
 ROOM_LABELS.update({
+    "pantry": "кладовая",
     COURTYARD_FUNCTION_NAME: "Двор с арками",
     COURTYARD2_FUNCTION_NAME: "Двор с проходами",
     COURTYARD3_FUNCTION_NAME: "Двор с садом",
@@ -5939,6 +6096,7 @@ ROOM_LABELS.update({
 ROOM_SIZES = {
     "bedroom": [(3, 3)],
     "kitchen": [(KITCHEN_WIDTH, KITCHEN_LENGTH)],
+    "pantry": [(3, 3)],
     "armory": [(ARMORY_WIDTH, ARMORY_LENGTH)],
     "laboratory": [(5, 5)],
     "barracks": [(BARRACKS_WIDTH, length) for length in BARRACKS_LENGTHS],
@@ -5975,7 +6133,9 @@ def plan_count(plan: RoomPlan) -> int:
             raise ValueError(f"Этаж {level} — максимум библиотек — {MAX_LIBRARIES_PER_FLOOR}")
         if sum(counts[k] for k in MAZE_COURTYARD_TYPES) > gui_room_limit(1):
             raise ValueError(f"Этаж {level} — максимум {gui_room_limit(1)} дворов")
-        room_count = sum(counts[k] for k in MAZE_ROOM_TYPES)
+        if counts["pantry"] > counts["kitchen"]:
+            raise ValueError(f"Этаж {level} — для каждой кладовой нужна отдельная кухня на этом этаже")
+        room_count = sum(counts[k] for k in MAZE_ROOM_TYPES) + counts["pantry"]
         if room_count > gui_room_limit(1):
             raise ValueError(f"Этаж {level} — максимум {gui_room_limit(1)} комнат")
         total += room_count
@@ -5993,7 +6153,11 @@ def planned_floors(plan: RoomPlan, rng: random.Random) -> list[FloorRooms]:
     for i, rows in enumerate(plan):
         sizes = {}
         rooms = []
+        pantries = 0
         for kind, size, count in rows:
+            if kind == "pantry":
+                pantries += count
+                continue
             target = yards[i] if kind in MAZE_COURTYARD_TYPES else rooms
             target.extend([kind] * count)
             sizes.setdefault(kind, []).extend([tuple(size) if size else None] * count)
@@ -6009,7 +6173,7 @@ def planned_floors(plan: RoomPlan, rng: random.Random) -> list[FloorRooms]:
         stair_count = int(i > 0) + int(i < len(plan) - 1)
         rooms.extend([STAIRCASE_FUNCTION_NAME] * stair_count)
         result.append(FloorRooms(tuple(rooms), entrance, exit_room, tuple(yards[i]),
-                                 bridges[i], sizes, level=i))
+                                 bridges[i], sizes, level=i, pantries=pantries))
     return result
 
 
@@ -6117,6 +6281,8 @@ def _add_short_stairs(placements: list[dict], rng: random.Random) -> None:
             continue
         # Ветка и её единственная комната фиксируются подряд.
         room = placements[i + 1]
+        if room["type"] == "kitchen" and len(room["doors"]) > 1:
+            continue  # Кухня и кладовая должны оставаться на одном уровне.
         assert room["doors"][0]["cell"] == branch["doors"][1]["cell"]
         y = branch.get("y", 0)
         stairs = _room_geometry(
@@ -6312,7 +6478,8 @@ def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed,
         elif placement["type"] == "laboratory":
             placement["laboratory_candles"] = roll_laboratory_candles(layout_rng)
     distribute_door_buttons(placements, chest_rng)
-    return _separate_balconies(placements), sum(r["type"] in MAZE_ROOM_TYPES for r in placements)
+    counted = MAZE_ROOM_TYPES if room_plan is None else (*MAZE_ROOM_TYPES, "pantry")
+    return _separate_balconies(placements), sum(r["type"] in counted for r in placements)
 
 
 def _separate_balconies(placements: list[dict]) -> list[dict]:
@@ -6407,6 +6574,7 @@ def _transform_placements(
                 "library": placement.get("library"),
                 "warehouse": placement.get("warehouse"),
                 "kitchen": placement.get("kitchen"),
+                "pantry": placement.get("pantry"),
                 "barracks": placement.get("barracks"),
                 "armory": placement.get("armory"),
                 "laboratory_candles": placement.get("laboratory_candles"),
@@ -7460,6 +7628,9 @@ def _maze_commands(
                 entry["markers"]["roof_exit"] = (x, room["y"] + room["rise"] + 0.5, z)
                 break
         entry["roof_exit"] = "roof_exit" in entry["markers"]
+        entry["pantry_count"] = sum(
+            room["type"] == "pantry" for room in variants[canonical_face]
+        )
         entry["balcony_count"] = sum(
             room["type"] == BALCONY_TYPE1 for room in variants[canonical_face]
         )
@@ -7481,10 +7652,12 @@ def _maze_commands(
             _record_library_stats(stats, "maze", placement["library"])
         elif placement["type"] == "warehouse":
             _record_warehouse_stats(stats, "maze", placement["warehouse"])
-        elif placement["type"] == "kitchen" and stats is not None:
-            items = _stats_entry(stats, "maze").setdefault("kitchen_items", Counter())
-            for chest in placement["kitchen"]["chests"]:
-                for item, count in chest["items"]:
+        elif placement["type"] in ("kitchen", "pantry") and stats is not None:
+            kind = placement["type"]
+            items = _stats_entry(stats, "maze").setdefault(f"{kind}_items", Counter())
+            layout = placement[kind]
+            for container in (*layout["chests"], *layout.get("shelves", ())):
+                for item, count in container["items"]:
                     items[item] += count
         elif placement["type"] == "laboratory":
             _record_laboratory_stats(stats, "maze")
@@ -7545,6 +7718,7 @@ def _demaze_commands(
         f"kill @e[type=minecraft:painting,tag={MAZE_ENTITY_TAG}]",
         f"kill @e[type=minecraft:armor_stand,tag={MAZE_ENTITY_TAG}]",
         f"kill @e[type=minecraft:cushion,tag={MAZE_ENTITY_TAG}]",
+        f"kill @e[type=minecraft:marker,tag={MAZE_ENTITY_TAG},tag={PANTRY_SNOW_TAG}]",
         "# Тропинку (dirt_path) под ногами игрока не трогаем (якорь)",
     ]
     variant_commands: dict[str, list[str]] = {}
@@ -7714,6 +7888,32 @@ def _function_text(commands, materials):
     return _PLACED_BLOCK.sub(replace_block, content)
 
 
+def _write_pantry_snow(datapack_dir: Path, function_dir: Path) -> list[Path]:
+    """Один таймер для всех кладовых, один бросок на кладовую независимо от числа игроков."""
+    timer = f"{NAMESPACE}:pantry_snow"
+    burst = f"{NAMESPACE}:pantry_flakes"
+    marker = f"@e[type=minecraft:marker,tag={PANTRY_SNOW_TAG}]"
+    load = datapack_dir / "data/minecraft/tags/function/load.json"
+    load.parent.mkdir(parents=True, exist_ok=True)
+    load.write_text(json.dumps({"values": [timer]}) + "\n", encoding="utf-8")
+    snow = function_dir / "pantry_snow.mcfunction"
+    snow.write_text(
+        f"schedule function {timer} 5s replace\n"
+        f"execute as {marker} at @s unless block ~ ~2 ~ minecraft:snow_block run kill @s\n"
+        f"execute at {marker} if entity @a[distance=..10] run function {burst}\n",
+        encoding="utf-8",
+    )
+    flakes = function_dir / "pantry_flakes.mcfunction"
+    commands = [f"execute store result storage {burst} count int 1 run random value 1..3"]
+    for count in range(1, 4):
+        commands.append(
+            f"execute if data storage {burst} {{count:{count}}} run "
+            f"particle minecraft:snowflake ~ ~1.35 ~ 0.18 0 0.18 0 {count} normal @a[distance=..10]"
+        )
+    flakes.write_text("\n".join(commands) + "\n", encoding="utf-8")
+    return [load, snow, flakes]
+
+
 def write_datapack(
     datapack_dir: Path,
     seed: int | None = None,
@@ -7770,7 +7970,7 @@ def write_datapack(
             print(f"Предупреждение! {warning}", file=sys.stderr)
     stage(90, "Запись функций лабиринта")
     materials = _material_map(wall, floor, wood, stairs)
-    paths = [meta_path]
+    paths = [meta_path, *_write_pantry_snow(datapack_dir, function_dir)]
     for name, (entry, bodies) in functions.items():
         files = {name: entry, **{f"{name}_{face}": lines for face, lines in bodies.items()}}
         for stem, lines in files.items():
@@ -7842,11 +8042,13 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
     """Суммарное содержимое комнат каждого типа на всех этажах лабиринта."""
     entry = stats.get("maze", {})
     counts = {**entry.get("room_counts", {}), **entry.get("courtyard_counts", {})}
+    counts["pantry"] = entry.get("pantry_count", 0)
     rows = (
         ("bedroom", "Спальня", ("chest_items", "armor_items")),
         ("library", "Библиотека", ("library_items",)),
         ("warehouse", "Склад", ("warehouse_items",)),
         ("kitchen", "Кухня", ("kitchen_items",)),
+        ("pantry", "Кладовая", ("pantry_items",)),
         ("living_room", "Гостиная", ()),
         ("laboratory", "Лаборатория", ("laboratory_items",)),
         ("armory", "Оружейная", (
@@ -8443,7 +8645,8 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
     controls.add(remove)
     body.add(controls)
     status = Gtk.Label(xalign=0, wrap=True,
-                       label="Если в плане нет дворов и фонтанов, генератор добавит дворы автоматически.")
+                       label="Кладовую добавляйте отдельной строкой на этаже с кухней.\n"
+                             "Если в плане нет дворов и фонтанов, генератор добавит дворы автоматически.")
     body.add(status)
     floors = []
     size_group = Gtk.SizeGroup.new(Gtk.SizeGroupMode.HORIZONTAL)

@@ -1,4 +1,5 @@
 from unittest.mock import Mock, patch
+import json
 import re
 import random
 import unittest
@@ -10,6 +11,142 @@ from tempfile import TemporaryDirectory
 import minotaurus as maze
 
 PATH_BLOCKS = ("minecraft:dirt_path", "minecraft:gravel")
+
+
+class PantryTests(unittest.TestCase):
+    def test_pantry_sides_and_storage(self):
+        for face in maze.DIR_ORDER:
+            for seed in range(24):
+                kitchen = maze._room_geometry("kitchen", face, (2, 4))
+                rooms = [kitchen]
+                maze._attach_pantry(rooms, 0, set(), random.Random(seed))
+                pantry = rooms[1]
+                self.assertEqual(pantry["face"], kitchen["doors"][1]["dir"])
+                self.assertIn(pantry["face"], (maze.LEFT_DIRECTIONS[face], maze.RIGHT_DIRECTIONS[face]))
+                self.assertEqual(pantry["doors"][0]["cell"], kitchen["doors"][1]["cell"])
+                self.assertFalse(pantry["footprint"] & kitchen["protected"])
+                layout = pantry["pantry"]
+                cells = {(c["f"], c["r"]) for c in layout["chests"]}
+                self.assertEqual(len(cells), len(layout["chests"]))
+                self.assertTrue(3 <= len(cells) <= 5)
+                self.assertFalse(cells & {(3, 0), (4, 0), (3, layout["corner"])})
+                for chest in layout["chests"]:
+                    items = dict(chest["items"])
+                    self.assertTrue(all(32 <= items[m] <= 64 for m in maze.PANTRY_MEATS))
+                    self.assertTrue({"apple", "red_mushroom", "brown_mushroom"} <= items.keys())
+                commands = "\n".join(maze._room_build_commands(pantry, None))
+                self.assertEqual(commands.count("minecraft:oak_button["), 1)
+                self.assertEqual(commands.count("minecraft:oak_pressure_plate["), 1)
+                outside = maze.rel(pantry["face"], 0, 1, -layout["corner"], pantry["origin"])
+                inside = maze.rel(pantry["face"], 2, 0, 0, pantry["origin"])
+                self.assertIn(f"setblock {outside} minecraft:oak_button[", commands)
+                self.assertIn(f"setblock {inside} minecraft:oak_pressure_plate[", commands)
+                for block in ("iron_door", "snow_block", "packed_ice", "stone_bricks", "soul_lantern"):
+                    self.assertIn("minecraft:" + block, commands)
+
+    def test_optional_pantries_without_plan(self):
+        for seed, expected in ((0, 0), (1, 1)):
+            rooms = [maze._room_geometry("kitchen", "east", (0, 0))]
+            self.assertTrue(maze._plan_kitchens(rooms, set(), random.Random(seed)))
+            self.assertEqual(len(rooms), 1 + expected)
+            self.assertIn("kitchen", rooms[0])
+            for face in maze.DIR_ORDER:
+                commands = maze.generate_kitchen_commands(seed, face)
+                self.assertEqual(sum("minecraft:soul_lantern" in c for c in commands), expected)
+
+    def test_pantry_snow(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            functions = root / "data/minotaurus/function"
+            functions.mkdir(parents=True)
+            load, timer, burst = maze._write_pantry_snow(root, functions)
+            self.assertEqual(load, root / "data/minecraft/tags/function/load.json")
+            self.assertEqual(json.loads(load.read_text())["values"], ["minotaurus:pantry_snow"])
+            schedule = timer.read_text()
+            self.assertIn("schedule function minotaurus:pantry_snow 5s replace", schedule)
+            self.assertIn("if entity @a[distance=..10] run function minotaurus:pantry_flakes", schedule)
+            self.assertIn("unless block ~ ~2 ~ minecraft:snow_block run kill @s", schedule)
+            lines = burst.read_text().splitlines()
+            self.assertIn("random value 1..3", lines[0])
+            self.assertEqual(len(lines), 4)
+            for count, line in enumerate(lines[1:], 1):
+                self.assertIn(f"{{count:{count}}} run particle minecraft:snowflake", line)
+                self.assertTrue(line.endswith(f" {count} normal @a[distance=..10]"))
+
+        room = maze._room_geometry("pantry", "east", (0, 0))
+        room["pantry"] = maze.roll_pantry_layout(random.Random(42))
+        commands = maze._room_build_commands(room, None)
+        markers = [line for line in commands if maze.PANTRY_SNOW_TAG in line]
+        self.assertEqual(len(markers), 2)
+        self.assertIn("distance=..0.1", markers[0])
+        self.assertIn("summon minecraft:marker ~4.5 ~1.5 ~0.5", markers[1])
+        self.assertIn(maze.MAZE_ENTITY_TAG, markers[1])
+        standalone = maze.generate_kitchen_commands(1)
+        self.assertFalse(any(maze.MAZE_ENTITY_TAG in line for line in standalone))
+        remove, _ = maze._demaze_commands(
+            42, "east", 0, built=(0, {face: [room] for face in maze.DIR_ORDER})
+        )
+        self.assertIn(f"kill @e[type=minecraft:marker,tag={maze.MAZE_ENTITY_TAG},tag={maze.PANTRY_SNOW_TAG}]", remove)
+
+    def test_pantry_meat_shelves(self):
+        counts = set()
+        for seed in range(50):
+            layout = maze.roll_pantry_layout(random.Random(seed))
+            shelves = layout["shelves"]
+            counts.add(len(shelves))
+            cells = {(s["f"], s["r"]) for s in shelves}
+            self.assertEqual(len(cells), len(shelves))
+            chests = {(c["f"], c["r"]) for c in layout["chests"]}
+            self.assertFalse(cells & chests)
+            self.assertIn((5, 0), cells)
+            self.assertTrue({(5, -1), (5, 1)} <= chests)
+            gaps = {(5, 0), (4, -1), (4, 1)} - chests
+            self.assertEqual(len(cells & gaps), min(len(gaps), len(shelves)))
+            niches = {(f, 2 * r) for f, r in chests if f < 5} | {(2, -layout["corner"])}
+            self.assertTrue(cells <= gaps | niches)
+            for shelf in shelves:
+                meats = dict(shelf["items"])
+                self.assertEqual(len(meats), 3)
+                self.assertTrue(meats.keys() <= set(maze.PANTRY_MEATS))
+            for face in maze.DIR_ORDER:
+                commands = maze.pantry_structure_commands(face, (0, 0), layout)
+                blocks = [cmd for cmd in commands if maze.SHELF_BLOCK in cmd]
+                self.assertEqual(len(blocks), len(shelves))
+                for cmd in blocks:
+                    self.assertEqual(cmd.split()[2], "~1")
+                    self.assertEqual(cmd.count("Slot:"), 3)
+        self.assertEqual(counts, {2, 3, 4, 5})
+
+    def test_kitchen_furniture_and_food(self):
+        for side in (None, "left", "right"):
+            for seed in range(32):
+                layout = maze.roll_kitchen_layout(random.Random(seed), side)
+                f, r = layout["cauldron"]
+                self.assertTrue(any(abs(x-f) + abs(z-r) == 1 for x, z in layout["crafting_tables"]))
+                cells = [*layout["furnaces"], *layout["counter_cells"], *layout["crafting_tables"],
+                         (f, r), *((c["f"], c["r"]) for c in layout["chests"] + layout["candle_planks"])]
+                self.assertEqual(len(cells), len(set(cells)))
+                if side:
+                    opposite = 2 if side == "left" else -2
+                    self.assertNotIn((4, -opposite), cells)
+                    chests = {(c["f"], c["r"]) for c in layout["chests"]}
+                    self.assertEqual(len(chests), len(layout["furnaces"]))
+                    self.assertFalse(any(z == -opposite for _, z in chests))
+                    available = {(x, opposite) for x in range(2, 7)} - (set(cells) - chests)
+                    self.assertEqual(len(chests & available), min(len(chests), len(available)))
+                self.assertTrue({"pumpkin", "sugar", "egg", "wheat"} <= dict(layout["chests"][0]["items"]).keys())
+                self.assertTrue(layout["barrels"])
+                for barrel in layout["barrels"]:
+                    self.assertTrue(all(item.startswith("cooked_") for item, _ in barrel["items"]))
+
+    def test_blocked_sides(self):
+        for reserved in ({(4, -5)}, {(4, 5)}, {(4, 5), (4, -5)}):
+            rooms = [maze._room_geometry("kitchen", "east", (0, 0))]
+            maze._attach_pantry(rooms, 0, reserved, random.Random(42))
+            self.assertEqual(len(rooms), 3 - len(reserved))
+            self.assertEqual(len(rooms[0]["doors"]), len(rooms))
+            for room in rooms:
+                self.assertFalse(room["footprint"] & reserved)
 
 
 class ArmorLootTests(unittest.TestCase):
@@ -53,6 +190,27 @@ class ArmorLootTests(unittest.TestCase):
 
 
 class RoomPlanTests(unittest.TestCase):
+    @patch.object(maze, "_passes_per_floor", return_value=32)
+    @patch.object(maze, "_maze_worker_count", return_value=1)
+    def test_explicit_pantries(self, *_):
+        for kitchens, pantries in ((1, 0), (1, 1), (2, 1), (2, 2)):
+            rows = [("kitchen", None, kitchens)] + [("pantry", (3, 3), 1)] * pantries
+            with self.subTest(rows=rows):
+                rooms, total = maze._plan_maze_for_build(42, "east", None, room_plan=[rows])
+                self.assertEqual(total, kitchens + pantries)
+                self.assertEqual(total, maze.plan_count([rows]))
+                doors = {r["doors"][0]["cell"] for r in rooms if r["type"] == "pantry"}
+                self.assertEqual(len(doors), pantries)
+                self.assertEqual(doors, {door["cell"] for r in rooms if r["type"] == "kitchen"
+                                         for door in r["doors"][1:]})
+
+    def test_pantry_needs_own_kitchen_on_same_floor(self):
+        pantry = ("pantry", None, 1)
+        kitchen = ("kitchen", None, 1)
+        for plan in ([[pantry]], [[kitchen], [pantry]], [[kitchen, pantry, pantry]]):
+            with self.subTest(plan=plan), self.assertRaisesRegex(ValueError, "кладовой"):
+                maze.plan_count(plan)
+
     def test_saved_plan_round_trip(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "minotaurus" / "room-plan.json"
