@@ -62,17 +62,15 @@
 без окон. Вместо окна возможен выход на балкон с двойной дверью.
 Функция minotaurus:warehouse строит склад размером 7..10 x 7..10 x 4
 без окон: одна дверь, у стен сундуки со случайными вещами (3–15), вазы
-(5–10), 3–10 полок с инструментами и 1–5 блоков берёзовых досок со свечками.
-Функция minotaurus:kitchen строит кухню 5x5x5: одна дубовая дверь, 1–2 окна из решёток 1x1, верстаки под окнами (иначе берёзовые
-доски со свечками), 2–4 печи по углам с каменным забором от печи до
+(5–10), 3–10 полок с инструментами и 1–5 ящиков со светильниками.
+Функция minotaurus:kitchen строит кухню 5x5x5: одна дубовая дверь, 1–2 окна из решёток 1x1, верстаки под окнами (иначе ящики со светильниками), 2–4 печи по углам с каменным забором от печи до
 потолка и сундуками рядом, 2 блока гладкого камня по середине (нажимная
 плита и возможно рамка с едой), бочки с готовым мясом, котёл у верстака,
 фонарь по центру потолка и с вероятностью 50% боковая кладовая 3x3.
 Функция minotaurus:armory строит оружейную 5x5x3: железная дверь без
 кнопки снаружи (кнопка внутри), у стен сундуки со стрелами,
 снежками, перед дверью сундук с кнопкой, стойки со случайной
-бронёй, полки на стенах с мечами, копьями, луками и арбалетами и блок
-берёзовых досок с фонарём в случайном углу.
+бронёй, полки на стенах с мечами, копьями, луками и арбалетами и ящик со светильником в случайном углу.
 
 Использование:
     python3 minotaurus.py                  # открыть графический интерфейс
@@ -178,8 +176,8 @@ WAREHOUSE_TOOLS = (
 )
 WAREHOUSE_VASE_MIN = 5
 WAREHOUSE_VASE_MAX = 10
-WAREHOUSE_CANDLE_PLANK_MIN = 1
-WAREHOUSE_CANDLE_PLANK_MAX = 5
+WAREHOUSE_CRATE_MIN = 1
+WAREHOUSE_CRATE_MAX = 5
 VASE_SHERDS = tuple(
     f"{pattern}_pottery_sherd"
     for pattern in (
@@ -711,7 +709,8 @@ def roll_pantry_layout(rng: random.Random) -> dict:
     for f, r in shelf_cells:
         items = [(meat, rng.randint(8, 32)) for meat in rng.sample(PANTRY_MEATS, 3)]
         shelves.append({"f": f, "r": r, "items": items})
-    return {"corner": corner, "chests": chests, "shelves": shelves}
+    return {"corner": corner, "chests": chests, "shelves": shelves,
+            "barrel_loot": roll_crate_loot(rng)}
 
 
 def roll_kitchen_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
@@ -1048,8 +1047,6 @@ def bedroom_structure_commands(
         "# Окно из решёток напротив двери, высотой 2 блока",
         f"setblock {p(5, 1, 0)} minecraft:iron_bars[waterlogged=false]",
         f"setblock {p(5, 2, 0)} minecraft:iron_bars[waterlogged=false]",
-        "# Слева от кровати — блок берёзовых досок (свечи сверху)",
-        f"setblock {p(4, 0, -1)} minecraft:birch_planks",
         chest_comment,
         chest,
     ]
@@ -1151,35 +1148,105 @@ def bedroom_bed_commands(
     ]
 
 
-def bedroom_candles_commands(
+def _potion_entry(slot: int, effect: str) -> str:
+    return (
+        f'{{id:"minecraft:potion",count:1,Slot:{slot}b,'
+        f'components:{{"minecraft:potion_contents":{{potion:"minecraft:{effect}"}}}}}}'
+    )
+
+
+CRATE_BARREL = "barrel[facing=up]"
+CRATE_BASES = ("birch_planks", CRATE_BARREL)
+CRATE_LIGHTS = ("torch", "lantern", "candle")
+
+
+# Половина бочек без зелья, остальные поровну с лечением I или II.
+CRATE_POTIONS = (None, None, "healing", "strong_healing")
+
+
+def crate_loot_snbt(bottles: int, potion: str | None) -> str:
+    items = [chest_item_snbt("glass_bottle", bottles, 0)]
+    if potion:
+        items.append(_potion_entry(1, potion))
+    return "{Items:[" + ",".join(items) + "]}"
+
+
+def roll_crate_loot(rng: random.Random) -> str:
+    # Выбор добычи не должен сдвигать последовательность генерации комнат.
+    loot_rng = random.Random(copy.copy(rng).getrandbits(64))
+    return crate_loot_snbt(loot_rng.randint(1, 2), loot_rng.choice(CRATE_POTIONS))
+
+
+def roll_lit_crate(rng: random.Random, f: int, r: int, *, in_pile: bool = False) -> dict:
+    base = rng.choice(CRATE_BASES)
+    light = rng.choice(CRATE_LIGHTS)
+    if light == "candle":
+        light = f"{rng.choice(CANDLE_TYPES)}[candles={rng.randint(1, 4)},lit=true]"
+    loot = roll_crate_loot(rng) if base == CRATE_BARREL and not in_pile else ""
+    return dict(f=f, r=r, blocks=[base], light=light, loot=loot)
+
+
+def crate_commands(p, crate: dict) -> list[str]:
+    f, r = crate["f"], crate["r"]
+    commands = [
+        f"setblock {p(f, y, r)} minecraft:{block}"
+        for y, block in enumerate(crate["blocks"])
+    ]
+    if crate.get("loot"):
+        commands[0] += crate["loot"]
+    if crate["light"]:
+        commands.append(f"setblock {p(f, 1, r)} minecraft:{crate['light']}")
+    return commands
+
+
+def bedroom_crate_commands(
     rng: random.Random | None = None,
     face: str = "east",
     origin: tuple[int, int] = (0, 0),
 ) -> list[str]:
-    """Ставит на берёзовый блок случайные свечи (цвет и количество 1–4)."""
-    pos = rel(face, 4, 1, -1, origin)
+    p = lambda f, u, r: rel(face, f, u, r, origin)
     if rng is not None:
-        candle = rng.choice(CANDLE_TYPES)
-        count = rng.randint(1, 4)
-        return [
-            f"# Свечи на берёзовом блоке ({candle}, {count} шт.)",
-            f"setblock {pos} minecraft:{candle}[candles={count},lit=true]",
-        ]
+        return crate_commands(p, roll_lit_crate(rng, 4, -1))
+
     storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
-    commands = [
-        "# Случайные свечи на берёзовом блоке",
-        f"execute store result storage {storage} candle_color int 1 "
-        f"run random value 1..{len(CANDLE_TYPES)} {NAMESPACE}:bedroom_candle_color",
-        f"execute store result storage {storage} candle_count int 1 "
-        f"run random value 1..4 {NAMESPACE}:bedroom_candle_count",
-    ]
-    for color_index, candle in enumerate(CANDLE_TYPES, start=1):
-        for count in range(1, 5):
+    commands = ["# Ящик со светильником слева от кровати"]
+    for field, size in (("base", len(CRATE_BASES)), ("light", len(CRATE_LIGHTS)),
+                        ("bottles", 2), ("potion", len(CRATE_POTIONS)),
+                        ("candle_color", len(CANDLE_TYPES)), ("candle_count", 4)):
+        commands.append(
+            f"execute store result storage {storage} {field} int 1 "
+            f"run random value 1..{size} {NAMESPACE}:bedroom_{field}"
+        )
+    for index, base in enumerate(CRATE_BASES, 1):
+        if base == CRATE_BARREL:
+            for bottles in (1, 2):
+                for roll, potion in enumerate(CRATE_POTIONS, 1):
+                    commands.append(
+                        f"execute if data storage {storage} "
+                        f"{{base:{index},bottles:{bottles},potion:{roll}}} "
+                        f"run setblock {p(4, 0, -1)} minecraft:{base}"
+                        f"{crate_loot_snbt(bottles, potion)}"
+                    )
+            continue
+        commands.append(
+            f"execute if data storage {storage} {{base:{index}}} "
+            f"run setblock {p(4, 0, -1)} minecraft:{base}"
+        )
+    pos = p(4, 1, -1)
+    for index, light in enumerate(CRATE_LIGHTS, 1):
+        if light != "candle":
             commands.append(
-                f"execute if data storage {storage} "
-                f"{{candle_color:{color_index},candle_count:{count}}} "
-                f"run setblock {pos} minecraft:{candle}[candles={count},lit=true]"
+                f"execute if data storage {storage} {{light:{index}}} "
+                f"run setblock {pos} minecraft:{light}"
             )
+            continue
+        for color, candle in enumerate(CANDLE_TYPES, 1):
+            for count in range(1, 5):
+                commands.append(
+                    f"execute if data storage {storage} "
+                    f"{{light:{index},candle_color:{color},candle_count:{count}}} "
+                    f"run setblock {pos} minecraft:{candle}[candles={count},lit=true]"
+                )
     return commands
 
 
@@ -2704,10 +2771,53 @@ def warehouse_center(length: int, width: int) -> tuple[int, int]:
     return 2 + (length - 1) // 2, rmin + (width - 1) // 2
 
 
+def _warehouse_crate(rng: random.Random) -> str:
+    if rng.random() < 0.5:
+        return "birch_planks"
+    facing = rng.choice((*DIR_ORDER, "up", "down"))
+    return f"barrel[facing={facing}]"
+
+
+def _warehouse_pile(rng: random.Random, width: int, length: int) -> list[dict]:
+    """Планирует стопки ящиков в центре склада."""
+    if min(width, length) < 9:
+        return []
+    cf, cr = warehouse_center(length, width)
+    # Крест с несколькими угловыми ящиками образует связную кучу.
+    cells = [(cf, cr), (cf - 1, cr), (cf + 1, cr), (cf, cr - 1), (cf, cr + 1)]
+    corners = [(cf + df, cr + dr) for df in (-1, 1) for dr in (-1, 1)]
+    cells.extend(rng.sample(corners, rng.randint(0, 3)))
+    upper = rng.sample(cells, rng.randint(0, len(cells) // 2))
+    pile = []
+    for f, r in cells:
+        if (f, r) not in upper and rng.random() < 0.25:
+            pile.append(roll_lit_crate(rng, f, r, in_pile=True))
+        else:
+            height = 2 if (f, r) in upper else 1
+            blocks = [_warehouse_crate(rng) for _ in range(height)]
+            pile.append(dict(f=f, r=r, blocks=blocks, light=None))
+    return pile
+
+
+def _warehouse_cobwebs(rng: random.Random, width: int, length: int) -> list[tuple[int, int]]:
+    """Паутина растёт из углов вдоль стен под потолком."""
+    rmin, rmax = warehouse_r_extents(width)
+    corners = [(f, r) for f in (2, length + 1) for r in (rmin, rmax)]
+    candidates = corners.copy()
+    webs = []
+    for _ in range(rng.randint(1, 9)):
+        f, r = candidates.pop(rng.randrange(len(candidates)))
+        webs.append((f, r))
+        if (f, r) in corners:
+            candidates.extend([(f + (1 if f == 2 else -1), r),
+                               (f, r + (1 if r == rmin else -1))])
+    return webs
+
+
 def roll_warehouse_layout(
     rng: random.Random, width: int, length: int
 ) -> dict:
-    """Планирует сундуки, вазы и берёзовые доски со свечами у стен склада."""
+    """Планирует обстановку у стен и кучу ящиков в центре склада."""
     rmin, rmax = warehouse_r_extents(width)
     outer_far = length + 2
     # Клетки пола вплотную к стенам, кроме клетки прямо перед дверью.
@@ -2719,19 +2829,19 @@ def roll_warehouse_layout(
         and (f, r) != (2, 0)
     ]
     rng.shuffle(candidates)
-    plank_count = rng.randint(
-        WAREHOUSE_CANDLE_PLANK_MIN, WAREHOUSE_CANDLE_PLANK_MAX
+    crate_count = rng.randint(
+        WAREHOUSE_CRATE_MIN, WAREHOUSE_CRATE_MAX
     )
     vase_count = rng.randint(WAREHOUSE_VASE_MIN, WAREHOUSE_VASE_MAX)
     chest_max = min(
         WAREHOUSE_CHEST_MAX,
-        len(candidates) - plank_count - vase_count,
+        len(candidates) - crate_count - vase_count,
     )
     chest_count = rng.randint(WAREHOUSE_CHEST_MIN, chest_max)
     chest_cells = candidates[:chest_count]
     vase_cells = candidates[chest_count:chest_count + vase_count]
-    plank_cells = candidates[
-        chest_count + vase_count:chest_count + vase_count + plank_count
+    crate_cells = candidates[
+        chest_count + vase_count:chest_count + vase_count + crate_count
     ]
     chests = [
         {
@@ -2741,15 +2851,7 @@ def roll_warehouse_layout(
         }
         for f, r in sorted(chest_cells)
     ]
-    planks = [
-        {
-            "f": f,
-            "r": r,
-            "type": rng.choice(CANDLE_TYPES),
-            "count": rng.randint(1, 4),
-        }
-        for f, r in sorted(plank_cells)
-    ]
+    crates = [roll_lit_crate(rng, f, r) for f, r in sorted(crate_cells)]
     # На высоте 2 полки не мешают открывать сундуки и не задевают свечи.
     # Вне углов перед каждой полкой есть свободный блок.
     shelf_cells = [
@@ -2771,7 +2873,9 @@ def roll_warehouse_layout(
         "chests": chests,
         "vases": fill_vases(rng, vase_cells),
         "shelves": shelves,
-        "candle_planks": planks,
+        "crates": crates,
+        "pile": _warehouse_pile(rng, width, length),
+        "cobwebs": _warehouse_cobwebs(copy.copy(rng), width, length),
     }
 
 
@@ -2800,7 +2904,7 @@ def warehouse_structure_commands(
     Интерьер width x length x 4: пол из дубовых досок, стены, потолок,
     основание и подпол из каменного кирпича. Одна дверь посередине
     ближней стены, окон нет. У стен стоят сундуки со случайными вещами,
-    вазы и блоки берёзовых досок со свечками. Выше — полки с инструментами.
+    вазы и ящики со светильниками. Выше — полки с инструментами.
     """
     width = layout["width"]
     length = layout["length"]
@@ -2856,18 +2960,8 @@ def warehouse_structure_commands(
             f"setblock {p(f, 0, r)} {vase_block(item)}"
         )
 
-    planks = layout["candle_planks"]
-    commands.append(
-        f"# Берёзовые доски со свечками у стен ({len(planks)} шт., "
-        f"{WAREHOUSE_CANDLE_PLANK_MIN}–{WAREHOUSE_CANDLE_PLANK_MAX})"
-    )
-    for plank in planks:
-        f, r = plank["f"], plank["r"]
-        commands.append(f"setblock {p(f, 0, r)} minecraft:birch_planks")
-        commands.append(
-            f"setblock {p(f, 1, r)} minecraft:{plank['type']}"
-            f"[candles={plank['count']},lit=true]"
-        )
+    for crate in layout["crates"] + layout["pile"]:
+        commands.extend(crate_commands(p, crate))
     commands.append("# Полки с инструментами")
     for shelf in layout["shelves"]:
         f, r = shelf["f"], shelf["r"]
@@ -2876,6 +2970,8 @@ def warehouse_structure_commands(
             f"setblock {p(f, 2, r)} {SHELF_BLOCK}[facing={facing}]"
             f"{warehouse_chest_items_snbt(shelf['items'])}"
         )
+    for f, r in layout["cobwebs"]:
+        commands.append(f"setblock {p(f, WAREHOUSE_HEIGHT - 1, r)} minecraft:cobweb")
     return commands
 
 
@@ -2990,29 +3086,21 @@ def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None) -> d
 
     chests[0]["items"].extend((item, rng.randint(1, 8)) for item in KITCHEN_INGREDIENTS)
 
-    # Под окнами — верстаки, а если окна на стене нет — берёзовая доска
-    # со свечками на том же месте.
+    # Под окнами — верстаки, а если окна на стене нет — ящик со светильником на том же месте.
     wall_floor_spots = {
         "far": (outer_far - 1, 0),
         "left": (center_f, rmin),
         "right": (center_f, rmax),
     }
     crafting_tables: list[tuple[int, int]] = []
-    candle_planks: list[dict] = []
+    crates: list[dict] = []
     for wall, (f, r) in wall_floor_spots.items():
         if wall == pantry_side:
             continue
         if wall in windows:
             crafting_tables.append((f, r))
         else:
-            candle_planks.append(
-                {
-                    "f": f,
-                    "r": r,
-                    "type": rng.choice(CANDLE_TYPES),
-                    "count": rng.randint(1, 4),
-                }
-            )
+            crates.append(roll_lit_crate(rng, f, r))
 
     # У бокового окна ближний угол свободен от печи и сундука.
     f, r = crafting_tables[0]
@@ -3090,7 +3178,7 @@ def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None) -> d
         "chests": chests,
         "crafting_tables": crafting_tables,
         "cauldron": cauldron,
-        "candle_planks": candle_planks,
+        "crates": crates,
         "counter_cells": counter_cells,
         "pressure_plate": pressure_plate,
         "food_frame": food_frame,
@@ -3109,7 +3197,7 @@ def kitchen_structure_commands(
     Интерьер 5x5x5: пол из дубовых досок, стены, потолок, основание и
     подпол из каменного кирпича. Одна дубовая дверь
     посередине ближней стены. 1–2 окна из решёток 1x1, под окнами
-    верстаки (без окна — берёзовые доски со свечками). В углах 2–4 печи
+    верстаки (без окна — ящики со светильниками). В углах 2–4 печи
     (по краям глухих стен) с каменным забором от
     печи до потолка, у стен сундуки (много угля, много поленьев или
     посуда).
@@ -3202,19 +3290,8 @@ def kitchen_structure_commands(
     f, r = layout["cauldron"]
     commands.append(f"setblock {p(f, 0, r)} minecraft:cauldron")
 
-    # Там, где окна нет, — берёзовая доска со свечками.
-    if layout["candle_planks"]:
-        commands.append("# Там, где окна нет, — берёзовые доски со свечками")
-        for plank in layout["candle_planks"]:
-            commands.append(
-                f"setblock {p(plank['f'], 0, plank['r'])} "
-                "minecraft:birch_planks"
-            )
-            commands.append(
-                f"setblock {p(plank['f'], 1, plank['r'])} "
-                f"minecraft:{plank['type']}"
-                f"[candles={plank['count']},lit=true]"
-            )
+    for crate in layout["crates"]:
+        commands.extend(crate_commands(p, crate))
 
     # По середине — 2 блока гладкого камня.
     commands.append("# По середине — 2 блока гладкого камня")
@@ -3305,7 +3382,7 @@ def pantry_structure_commands(
         f"setblock {p(1, 1, 0)} minecraft:iron_door[half=upper,facing={face}]",
         f"setblock {p(0, 1, -corner)} minecraft:oak_button[face=wall,facing={OPPOSITE_DIRECTIONS[face]}]",
         f"setblock {p(2, 0, 0)} minecraft:oak_pressure_plate[powered=false]",
-        f"setblock {p(3, 0, corner)} minecraft:barrel[facing=up]",
+        f"setblock {p(3, 0, corner)} minecraft:barrel[facing=up]{layout['barrel_loot']}",
         f"setblock {p(3, 1, corner)} minecraft:soul_lantern",
     ]
     # Повторный запуск в той же точке не должен усиливать снегопад.
@@ -3536,7 +3613,7 @@ def roll_forge_layout(rng: random.Random, flag_color: str | None = None) -> dict
     corners = [(f, r) for f in (2, 10) for r in (-4, 4)]
     free = [cell for cell in singles if cell not in metal_cells]
     return dict(stations=stations, chests=chests, shelves=shelves,
-                barrels=rng.sample(free, rng.randint(1, 2)),
+                crates=[roll_lit_crate(rng, *cell) for cell in rng.sample(free, rng.randint(1, 2))],
                 flag_color=flag_color or rng.choice(BANNER_COLORS),
                 furnaces=rng.sample(corners, rng.randint(1, 4)))
 
@@ -3564,9 +3641,8 @@ def forge_structure_commands(
     commands.extend(chair_commands(
         face, origin, 9, 2, OPPOSITE_DIRECTIONS[face], layout["flag_color"], entity_tag
     ))
-    for f, r in layout["barrels"]:
-        commands.append(f"setblock {p(f, 0, r)} minecraft:barrel[facing=up]")
-        commands.append(f"setblock {p(f, 1, r)} minecraft:candle[candles=1,lit=true]")
+    for crate in layout["crates"]:
+        commands.extend(crate_commands(p, crate))
     # Верх вытяжки совпадает с потолком (y=5). Оба яруса под ним полые.
     for df, dr in ((-1, 0), (0, 1), (1, 0), (0, -1)):
         inward = _kitchen_direction_to_center(face, 6 + df, dr, 9, 9)
@@ -3624,22 +3700,15 @@ def _record_laboratory_stats(stats: dict | None, source: str) -> None:
         totals["glass_bottle"] += len(LABORATORY_SHELVES)
 
 
-def roll_laboratory_candles(rng: random.Random) -> dict[int, tuple[str, int]]:
+def roll_laboratory_crates(rng: random.Random) -> dict[int, dict]:
     return {
-        r: (rng.choice(CANDLE_TYPES), rng.randint(1, 4))
+        r: roll_lit_crate(rng, 4, r)
         for r in (-2, 2) if rng.random() < 0.5
     }
 
 
-def _potion_entry(slot: int, effect: str) -> str:
-    return (
-        f'{{id:"minecraft:potion",count:1,Slot:{slot}b,'
-        f'components:{{"minecraft:potion_contents":{{potion:"minecraft:{effect}"}}}}}}'
-    )
-
-
 def laboratory_structure_commands(
-    face: str, origin: tuple[int, int], candles: dict[int, tuple[str, int]] | None = None,
+    face: str, origin: tuple[int, int], crates: dict[int, dict] | None = None,
 ) -> list[str]:
     """Лаборатория с интерьером 5×5×4 и одной дверью."""
     p = lambda f, u, r: rel(face, f, u, r, origin)
@@ -3654,10 +3723,10 @@ def laboratory_structure_commands(
         f"setblock {p(6, 1, 0)} minecraft:brewing_stand",
     ]
     for r in (-2, 2):
-        commands.append(f"setblock {p(4, 0, r)} minecraft:birch_planks")
-        if candles and r in candles:
-            color, count = candles[r]
-            commands.append(f"setblock {p(4, 1, r)} minecraft:{color}[candles={count},lit=true]")
+        if crates and r in crates:
+            commands.extend(crate_commands(p, crates[r]))
+        else:
+            commands.append(f"setblock {p(4, 0, r)} minecraft:birch_planks")
     for r, left, right in LABORATORY_SHELVES:
         entries = ",".join((
             _potion_entry(0, left),
@@ -3708,12 +3777,12 @@ def _armory_wall_facing(
 
 
 def roll_armory_layout(rng: random.Random) -> dict:
-    """Планирует сундуки, стойки брони, полки и угол с фонарём."""
+    """Планирует сундуки, стойки брони, полки и угол с ящиком."""
     length, width = ARMORY_LENGTH, ARMORY_WIDTH
     rmin, rmax = armory_r_extents(width)
     outer_far = length + 2
 
-    # Случайный угол для блока берёзовых досок с фонарём.
+    # Случайный угол для ящика со светильником.
     corners = [
         (2, rmin),
         (2, rmax),
@@ -3722,7 +3791,7 @@ def roll_armory_layout(rng: random.Random) -> dict:
     ]
     corner = rng.choice(corners)
 
-    # Клетки пола вдоль стен, кроме прохода от двери, угла с фонарём и
+    # Клетки пола вдоль стен, кроме прохода от двери, угла с ящиком и
     # места под кнопкой внутри справа от двери.
     wall_cells = [
         (f, r)
@@ -3773,7 +3842,7 @@ def roll_armory_layout(rng: random.Random) -> dict:
     return {
         "width": width,
         "length": length,
-        "corner": corner,
+        "crate": roll_lit_crate(rng, *corner),
         "chests": chests,
         "armor_stands": armor_stands,
         "shelves": shelves,
@@ -3792,8 +3861,7 @@ def armory_structure_commands(
     подпол из каменного кирпича. Железная дверь посередине ближней
     стены, кнопка только внутри (снаружи кнопки нет). У стен сундуки
     со стрелами и снежками; стойки со случайной бронёй; на стенах
-    полки с мечами, копьями, луками и арбалетами; в случайном углу блок берёзовых досок
-    с фонарём.
+    полки с мечами, копьями, луками и арбалетами; в случайном углу ящик со светильником.
     """
     length, width = ARMORY_LENGTH, ARMORY_WIDTH
     rmin, rmax = armory_r_extents(width)
@@ -3823,14 +3891,7 @@ def armory_structure_commands(
         f"minecraft:oak_button[face=wall,facing={face},powered=false]",
     ]
 
-    # В случайном углу — блок берёзовых досок с фонарём.
-    corner_f, corner_r = layout["corner"]
-    commands += [
-        "# В случайном углу — блок берёзовых досок с фонарём",
-        f"setblock {p(corner_f, 0, corner_r)} minecraft:birch_planks",
-        f"setblock {p(corner_f, 1, corner_r)} "
-        "minecraft:lantern[hanging=false,waterlogged=false]",
-    ]
+    commands.extend(crate_commands(p, layout["crate"]))
 
     if "entrance_chest" in layout:
         # В коридоре сундук утоплен в пол и не перекрывает проход.
@@ -6129,7 +6190,7 @@ def _room_build_commands(
             + bedroom_cobweb_commands(rng, face, origin)
             + bedroom_clock_commands(rng, face, origin, MAZE_ENTITY_TAG)
             + bedroom_bed_commands(placement["bed_color"], face, origin)
-            + bedroom_candles_commands(rng, face, origin)
+            + bedroom_crate_commands(rng, face, origin)
             + bedroom_armor_commands(
                 rng, face, origin, MAZE_ENTITY_TAG, placement.get("armor_loot")
             )
@@ -6155,7 +6216,7 @@ def _room_build_commands(
     if room_type == "forge":
         return forge_structure_commands(face, origin, placement["forge"], MAZE_ENTITY_TAG)
     if room_type == "laboratory":
-        return laboratory_structure_commands(face, origin, placement.get("laboratory_candles"))
+        return laboratory_structure_commands(face, origin, placement.get("laboratory_crates"))
     if room_type == "armory":
         return armory_structure_commands(
             face, origin, placement["armory"], MAZE_ENTITY_TAG
@@ -6638,7 +6699,7 @@ def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed,
         elif placement["type"] == "forge":
             placement["forge"] = roll_forge_layout(layout_rng, resolved_flag_color)
         elif placement["type"] == "laboratory":
-            placement["laboratory_candles"] = roll_laboratory_candles(layout_rng)
+            placement["laboratory_crates"] = roll_laboratory_crates(layout_rng)
     distribute_door_buttons(placements, chest_rng)
     counted = MAZE_ROOM_TYPES if room_plan is None else (*MAZE_ROOM_TYPES, "pantry")
     return _separate_balconies(placements), sum(r["type"] in counted for r in placements)
@@ -6740,7 +6801,7 @@ def _transform_placements(
                 "barracks": placement.get("barracks"),
                 "forge": placement.get("forge"),
                 "armory": placement.get("armory"),
-                "laboratory_candles": placement.get("laboratory_candles"),
+                "laboratory_crates": placement.get("laboratory_crates"),
                 "living_room": placement.get("living_room"),
             }
         )
@@ -7969,7 +8030,7 @@ def generate_bedroom_commands(
     commands += bedroom_cobweb_commands(rng, face)
     commands += bedroom_clock_commands(rng, face)
     commands += bedroom_bed_commands(color or random.Random(loot_seed).choice(BANNER_COLORS), face)
-    commands += bedroom_candles_commands(rng, face)
+    commands += bedroom_crate_commands(rng, face)
     commands += bedroom_armor_commands(rng, face, loot=armor_loot)
     return commands
 
@@ -8140,14 +8201,14 @@ def write_datapack(
     maze_yard2_seed = random.Random(f"{build_seed}:{MAZE_YARD2_FUNCTION_NAME}").getrandbits(64)
     bridge_length = random.Random(build_seed).randint(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH)
     forge = roll_forge_layout(random.Random(build_seed), flag_color)
-    laboratory_candles = roll_laboratory_candles(random.Random(build_seed))
+    laboratory_crates = roll_laboratory_crates(random.Random(build_seed))
     stage(91, "Сборка функций комнат")
     for face in DIR_ORDER:
         counts = stats if face == canonical_face else None
         _record_laboratory_stats(counts, LABORATORY_FUNCTION_NAME)
         rooms = {
             "forge": forge_structure_commands(face, (0, 0), forge),
-            LABORATORY_FUNCTION_NAME: laboratory_structure_commands(face, (0, 0), laboratory_candles),
+            LABORATORY_FUNCTION_NAME: laboratory_structure_commands(face, (0, 0), laboratory_crates),
             BEDROOM_FUNCTION_NAME: generate_bedroom_commands(
                 seed, face, counts, build_seed=build_seed, color=flag_color
             ),

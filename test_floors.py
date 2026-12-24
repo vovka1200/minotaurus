@@ -13,6 +13,110 @@ import minotaurus as maze
 PATH_BLOCKS = ("minecraft:dirt_path", "minecraft:gravel")
 
 
+class CrateTests(unittest.TestCase):
+    def test_barrel_loot(self):
+        rng = random.Random(23)
+        outcomes = set()
+        for _ in range(200):
+            crate = maze.roll_lit_crate(rng, 4, -1)
+            base = maze.crate_commands(lambda f, y, r: f"{f} {y} {r}", crate)[0]
+            if crate["blocks"] == ["birch_planks"]:
+                self.assertNotIn("Items", base)
+                continue
+            bottles = re.search(r'id:"minecraft:glass_bottle",count:([12]),Slot:0b', base)
+            self.assertIsNotNone(bottles)
+            potions = re.findall(r'potion:"minecraft:(\w+)"', base)
+            self.assertLessEqual(len(potions), 1)
+            self.assertEqual(base.count("Slot:"), 1 + len(potions))
+            outcomes.add((int(bottles[1]), *potions))
+        self.assertEqual(outcomes, {(n, *p) for n in (1, 2)
+                                    for p in ((), ("healing",), ("strong_healing",))})
+
+    def test_lit_crates(self):
+        rng = random.Random(42)
+        variants = set()
+        counts = set()
+        for _ in range(300):
+            crate = maze.roll_lit_crate(rng, 4, -1)
+            base, = crate["blocks"]
+            light = crate["light"]
+            if "candle" in light:
+                color, count = light.split("[candles=")
+                self.assertIn(color, maze.CANDLE_TYPES)
+                self.assertRegex(count, r"^[1-4],lit=true\]$")
+                counts.add(int(count[0]))
+                light = "candle"
+            variants.add((base, light))
+        self.assertEqual(counts, {1, 2, 3, 4})
+        self.assertEqual(variants, set(product(("birch_planks", "barrel[facing=up]"),
+                                               ("torch", "lantern", "candle"))))
+
+
+class WarehouseTests(unittest.TestCase):
+    def test_ceiling_cobwebs(self):
+        counts = set()
+        for width, length in product(range(7, 11), repeat=2):
+            corners = set(product((2, length + 1), maze.warehouse_r_extents(width)))
+            for seed in range(20):
+                layout = maze.roll_warehouse_layout(random.Random(seed), width, length)
+                webs = set(layout["cobwebs"])
+                counts.add(len(webs))
+                self.assertEqual(len(webs), len(layout["cobwebs"]))
+                for f, r in webs:
+                    self.assertTrue(any(abs(f - cf) + abs(r - cr) <= 1
+                                        for cf, cr in corners & webs))
+                face = maze.DIR_ORDER[seed % 4]
+                origin = (13, -7)
+                commands = maze.warehouse_structure_commands(face, origin, layout)
+                self.assertCountEqual(
+                    [cmd for cmd in commands if "minecraft:cobweb" in cmd],
+                    [f"setblock {maze.rel(face, f, 3, r, origin)} minecraft:cobweb"
+                     for f, r in webs],
+                )
+        self.assertEqual(counts, set(range(1, 10)))
+
+    def test_center_pile(self):
+        materials = [set(), set()]
+        heights = set()
+        lighting = set()
+        for width, length in product(range(7, 11), repeat=2):
+            for seed in range(12):
+                layout = maze.roll_warehouse_layout(random.Random(seed), width, length)
+                pile = layout["pile"]
+                commands = maze.warehouse_structure_commands("east", (0, 0), layout)
+                self.assertEqual(bool(pile), min(width, length) >= 9)
+                if not pile:
+                    continue
+                cf, cr = maze.warehouse_center(length, width)
+                cells = {(c["f"], c["r"]) for c in pile}
+                self.assertIn((cf, cr), cells)
+                self.assertEqual(len(cells), len(pile))
+                heights.add(max(len(c["blocks"]) for c in pile))
+                for crate in pile:
+                    f, r = crate["f"], crate["r"]
+                    self.assertFalse(crate.get("loot"))
+                    blocks, light = crate["blocks"], crate["light"]
+                    height = len(blocks)
+                    for y, block in enumerate(blocks):
+                        materials[y].add(block)
+                        pos = maze.rel("east", f, y, r, (0, 0))
+                        self.assertIn(f"setblock {pos} minecraft:{block}", commands)
+                    self.assertLessEqual(max(abs(f - cf), abs(r - cr)), 1)
+                    self.assertIn(height, (1, 2))
+                    pos = maze.rel("east", f, 1, r, (0, 0))
+                    lighting.add(bool(light))
+                    if light:
+                        self.assertIn(blocks[0], maze.CRATE_BASES)
+                        self.assertEqual(height, 1)
+                        self.assertIn(f"setblock {pos} minecraft:{light}", commands)
+        expected = {"birch_planks"} | {
+            f"barrel[facing={face}]" for face in (*maze.DIR_ORDER, "up", "down")
+        }
+        self.assertEqual(materials, [expected, expected])
+        self.assertEqual(heights, {1, 2})
+        self.assertEqual(lighting, {True, False})
+
+
 class PantryTests(unittest.TestCase):
     def test_pantry_sides_and_storage(self):
         for face in maze.DIR_ORDER:
@@ -35,6 +139,7 @@ class PantryTests(unittest.TestCase):
                     self.assertTrue(all(32 <= items[m] <= 64 for m in maze.PANTRY_MEATS))
                     self.assertTrue({"apple", "red_mushroom", "brown_mushroom"} <= items.keys())
                 commands = "\n".join(maze._room_build_commands(pantry, None))
+                self.assertIn('minecraft:barrel[facing=up]{Items:[{id:"minecraft:glass_bottle"', commands)
                 self.assertEqual(commands.count("minecraft:oak_button["), 1)
                 self.assertEqual(commands.count("minecraft:oak_pressure_plate["), 1)
                 outside = maze.rel(pantry["face"], 0, 1, -layout["corner"], pantry["origin"])
@@ -124,7 +229,7 @@ class PantryTests(unittest.TestCase):
                 f, r = layout["cauldron"]
                 self.assertTrue(any(abs(x-f) + abs(z-r) == 1 for x, z in layout["crafting_tables"]))
                 cells = [*layout["furnaces"], *layout["counter_cells"], *layout["crafting_tables"],
-                         (f, r), *((c["f"], c["r"]) for c in layout["chests"] + layout["candle_planks"])]
+                         (f, r), *((c["f"], c["r"]) for c in layout["chests"] + layout["crates"])]
                 self.assertEqual(len(cells), len(set(cells)))
                 if side:
                     opposite = 2 if side == "left" else -2
@@ -448,7 +553,7 @@ class DecorColorTests(unittest.TestCase):
     def test_room_colors_leave_candles_unchanged(self):
         import maze_preview
 
-        for seed in (None, 42):
+        for seed in (None, 5):  # При seed=5 у кровати стоят свечи.
             baseline = None
             for color in maze.BANNER_COLORS:
                 bedroom = maze.generate_bedroom_commands(seed, color=color)
@@ -585,8 +690,9 @@ class ForgeTests(unittest.TestCase):
                 self.assertEqual(neighbors, [accessory])
             self.assertIn(len(layout["furnaces"]), range(1, 5))
             chests = layout["chests"]
-            self.assertIn(len(layout["barrels"]), (1, 2))
-            occupied = [(10, 3), (10, 2), (9, 2), *layout["barrels"], *layout["furnaces"]]
+            crates = [(c["f"], c["r"]) for c in layout["crates"]]
+            self.assertIn(len(crates), (1, 2))
+            occupied = [(10, 3), (10, 2), (9, 2), *crates, *layout["furnaces"]]
             occupied.extend((c["f"], c["r"]) for c in chests)
             occupied.extend(cell for pair, _ in stations for cell in pair)
             self.assertEqual(len(occupied), len(set(occupied)))
@@ -625,9 +731,9 @@ class ForgeTests(unittest.TestCase):
             cushion, = [cmd for cmd in commands if "summon minecraft:cushion" in cmd]
             self.assertIn('color:"blue"', cushion)
             self.assertIn(maze.MAZE_ENTITY_TAG, cushion)
-            for f, r in room["forge"]["barrels"]:
-                self.assertIn(f"setblock {p(f, 0, r)} minecraft:barrel[facing=up]", commands)
-                self.assertIn(f"setblock {p(f, 1, r)} minecraft:candle[candles=1,lit=true]", commands)
+            for crate in room["forge"]["crates"]:
+                for cmd in maze.crate_commands(p, crate):
+                    self.assertIn(cmd, commands)
             materials = maze._material_map("bricks", "birch_planks", "default")
             build = maze._function_text(commands, materials)
             self.assertIn(f"fill {p(1, -2, -5)} {p(11, 5, 5)} minecraft:bricks", build)
@@ -669,17 +775,15 @@ class ForgeTests(unittest.TestCase):
 
 
 class LaboratoryTests(unittest.TestCase):
-    def test_optional_candles(self):
+    def test_optional_lighting(self):
         sizes = set()
         for seed in range(30):
-            candles = maze.roll_laboratory_candles(random.Random(seed))
-            sizes.add(len(candles))
-            commands = maze.laboratory_structure_commands("east", (0, 0), candles)
-            self.assertEqual(sum("lit=true" in cmd for cmd in commands), len(candles))
-            for r, (color, count) in candles.items():
-                self.assertIn(count, range(1, 5))
-                self.assertIn(f"setblock ~4 ~0 ~{r} minecraft:birch_planks", commands)
-                self.assertIn(f"setblock ~4 ~1 ~{r} minecraft:{color}[candles={count},lit=true]", commands)
+            crates = maze.roll_laboratory_crates(random.Random(seed))
+            sizes.add(len(crates))
+            commands = maze.laboratory_structure_commands("east", (0, 0), crates)
+            for r, crate in crates.items():
+                self.assertIn(f"setblock ~4 ~0 ~{r} minecraft:{crate['blocks'][0]}{crate['loot']}", commands)
+                self.assertIn(f"setblock ~4 ~1 ~{r} minecraft:{crate['light']}", commands)
         self.assertEqual(sizes, {0, 1, 2})
 
     def test_structure_and_supplies(self):
