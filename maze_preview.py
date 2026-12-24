@@ -115,14 +115,15 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, stage=None):
         end = 7 if parts[0] == "fill" else 4
         coords = [int(token[1:] or 0) for token in parts[1:end]]
         x, y, z = coords[:3]
-        if parts[0] == "setblock" and parts[-1] == "keep" and (x, y + height, z) in blocks:
-            continue
+        keep = parts[-1] == "keep"
         u, v, w = coords[-3:]
         material = parts[end].split("[")[0].split("{")[0].removeprefix("minecraft:")
         for i in range(min(x, u), max(x, u) + 1):
             for j in range(min(y, v) + height, max(y, v) + height + 1):
                 for k in range(min(z, w), max(z, w) + 1):
                     key = (i, j, k)
+                    if keep and key in blocks:
+                        continue
                     if material == "air":
                         blocks.pop(key, None)
                     else:

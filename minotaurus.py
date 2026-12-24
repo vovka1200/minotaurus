@@ -4720,6 +4720,116 @@ def fountain_commands(p, size, path):
     return commands
 
 
+def _hedge_tree(rows, cols, entrance, exit_nodes, rng):
+    """Рёбра дерева проходов. Дверь между узлами требует ребра вдоль стены."""
+    nodes = range(rows * cols)
+    neighbors = []
+    for node in nodes:
+        i, j = divmod(node, cols)
+        neighbors.append([x * cols + y for x, y in
+                          ((i-1, j), (i+1, j), (i, j-1), (i, j+1))
+                          if 0 <= x < rows and 0 <= y < cols])
+
+    # Короткие отрезки у дверей не считаем полноценными тупиками.
+    doors = set(entrance) | set(exit_nodes)
+    available = set(nodes) - doors
+    reserve = max(2, round(len(nodes) / 5))
+    min_forks = max(1, len(nodes) // 12)
+    variants = [(a, b) for a in entrance for b in exit_nodes]
+    rng.shuffle(variants)
+
+    def distance(a, b):
+        return abs(a // cols - b // cols) + abs(a % cols - b % cols)
+
+    forks = []
+
+    def choose_forks():
+        # Выбираем разные развилки внутри маршрута. Каждый новый проход
+        # присоединяется только к одной точке, поэтому обходов не возникает.
+        forks.clear()
+        free = remaining - {end}
+        for v in path[1:-1]:
+            options = [w for w in neighbors[v] if w in free]
+            if options:
+                w = rng.choice(options)
+                forks.append((v, w))
+                free.remove(w)
+        return len(forks) >= min_forks
+
+    def search(node):
+        nonlocal budget
+        budget -= 1
+        if node == end:
+            return choose_forks()
+        if len(path) + distance(node, end) > target:
+            return False
+        remaining.remove(node)
+        seen = {end}
+        pending = [end]
+        while pending:
+            for w in neighbors[pending.pop()]:
+                if w in remaining and w not in seen:
+                    seen.add(w)
+                    pending.append(w)
+        if len(path) + len(seen) < target:
+            remaining.add(node)
+            return False
+        options = [v for v in neighbors[node] if v in remaining]
+        rng.shuffle(options)
+        options.sort(key=lambda v: sum(w in remaining for w in neighbors[v]))
+        for v in options:
+            if v == end and len(path) + 1 != target:
+                continue
+            path.append(v)
+            if budget > 0 and search(v):
+                return True
+            path.pop()
+        remaining.add(node)
+        return False
+
+    # Сначала пробуем самый длинный путь с запасом места для тупиков.
+    for target in range(len(available) + 2 - reserve, 0, -1):
+        for start, end in variants:
+            if (target - 1 - distance(start, end)) % 2:
+                continue
+            remaining = available | {start, end}
+            # При неудачном порядке соседей выгоднее попробовать другой.
+            # Растущий лимит позволяет закончить и полный перебор.
+            limit_steps = 500
+            while True:
+                budget = limit_steps
+                path = [start]
+                found = search(start)
+                if found or budget > 0:
+                    break
+                limit_steps *= 2
+            if found:
+                break
+        else:
+            continue
+        break
+    else:
+        raise ValueError("Не удалось проложить маршрут с развилками")
+
+    edges = list(zip(path, path[1:]))
+    for door in (entrance, exit_nodes):
+        if len(door) == 2:
+            edges.append(door)
+    branches = rng.sample(forks, min_forks)
+    edges.extend(branches)
+    main = set(path) | doors
+    visited = main | {w for _, w in branches}
+    while len(visited) < len(nodes):
+        # Сначала удлиняем ложные ходы, чтобы игрок не сразу видел тупик.
+        options = [(v, w) for v in nodes if v in visited
+                   for w in neighbors[v] if w not in visited]
+        extensions = [(v, w) for v, w in options if v not in main]
+        a, b = rng.choice(extensions or options)
+        edges.append((a, b))
+        visited.add(b)
+    return edges
+
+
 def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, interior=True):
     f0, f1, r0, r1 = bounds
     width, thickness, height = HEDGE_MAZES[kind]
@@ -4738,44 +4848,39 @@ def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, interior=True):
     f0, f1 = f0 + pad_f, f1 - pad_f
     r0, r1 = r0 + pad_r, r1 - pad_r
 
-    # Узел задаёт угол квадрата прохода. При движении сдвигаем квадрат на один блок.
-    stack = [(f0, r0)]
-    visited = set(stack)
-    route = set(stack)
+    rows = (f1 - f0) // step + 1
+    cols = (r1 - r0) // step + 1
+    route = set()
+
+    def corner(node):
+        i, j = divmod(node, cols)
+        return f0 + i * step, r0 + j * step
 
     def connect(f, r, a, b):
         route.update((x, z) for x in range(min(f, a), max(f, a) + 1)
                      for z in range(min(r, b), max(r, b) + 1))
 
-    while stack:
-        f, r = stack[-1]
-        options = [(a, b) for a, b in ((f-step, r), (f+step, r), (f, r-step), (f, r+step))
-                   if f0 <= a <= f1 and r0 <= b <= r1 and (a, b) not in visited]
-        if not options:
-            stack.pop()
-            continue
-        a, b = rng.choice(options)
-        connect(f, r, a, b)
-        visited.add((a, b))
-        stack.append((a, b))
-
-    # Если проём между узлами, соединяем их вдоль стены.
-    doors = ((1, 0), exit_cell)
-    for f, r in doors:
+    def door_nodes(f, r):
+        # Проём напротив изгороди попадает между соседними узлами.
         if f < f0 or f > f1:
             edge = f0 if f < f0 else f1 - width + 1
-            if (r - r0) % step >= width:
-                start = r - (r - r0) % step
-                connect(edge, start, edge, start + step)
             if pad_f:
                 connect(edge, r - 1, edge + (-pad_f if f < f0 else pad_f), r - 1)
+            offset, gap = divmod(r - r0, step)
+            node = (0 if f < f0 else rows - 1) * cols + offset
+            stride = 1
         else:
             edge = r0 if r < r0 else r1 - width + 1
-            if (f - f0) % step >= width:
-                start = f - (f - f0) % step
-                connect(start, edge, start + step, edge)
             if pad_r:
                 connect(f - 1, edge, f - 1, edge + (-pad_r if r < r0 else pad_r))
+            offset, gap = divmod(f - f0, step)
+            node = offset * cols + (0 if r < r0 else cols - 1)
+            stride = cols
+        return (node, node + stride) if gap >= width else (node,)
+
+    doors = ((1, 0), exit_cell)
+    for a, b in _hedge_tree(rows, cols, door_nodes(*doors[0]), door_nodes(*doors[1]), rng):
+        connect(*corner(a), *corner(b))
 
     f0, f1, r0, r1 = bounds
     passages = {(f + df, r + dr) for f, r in route
@@ -6950,10 +7055,10 @@ def _inline_block_height(line: str) -> str:
     if not line.startswith("execute positioned ~ ~"):
         return line
     prefix, _, command = line.partition(" run ")
-    if not command.startswith(("setblock ", "fill ")):
+    if not _BLOCK_COMMAND.fullmatch(command):
         return line
     tokens = prefix.split()
-    if len(tokens) != 5 or tokens[4] != "~":
+    if len(tokens) != 5 or tokens[4] != "~" or not re.fullmatch(r"~(?:-?\d+)?", tokens[3]):
         return line
     y = int(tokens[3][1:] or 0)
     parts = command.split(" ", 7 if command.startswith("fill ") else 4)
@@ -6962,51 +7067,101 @@ def _inline_block_height(line: str) -> str:
     return " ".join(parts)
 
 
-# Только простые блоки без NBT, состояния, режима keep и зависимостей от опоры.
-_MERGE_BLOCKS = {"minecraft:" + name for name in (
-    "stone_bricks", "air", "oak_planks", "birch_planks", "cobweb", "smooth_stone",
-)}
+# Отдельные комнаты используют один и тот же якорь для всех команд направления.
+_YAW_PREFIX = re.compile(
+    r"execute if entity @s\[y_rotation=[.0-9-]+\] positioned ~ ~0\.5 ~ align xyz run "
+)
+_BLOCK_COMMAND = re.compile(
+    r"(?:setblock ((?:~(?:-?\d+)? ){3})|fill ((?:~(?:-?\d+)? ){6}))(.+)"
+)
+_STAIRS = r"minecraft:[a-z_]+_stairs"
+_MERGE_STATE = re.compile(
+    rf"(?:{_STAIRS}\[facing=(?:east|west|north|south),half=bottom\](?: keep)?"
+    rf"|minecraft:[a-z_]+_leaves\[persistent=true\]"
+    r"|minecraft:air replace minecraft:[a-z_]+)"
+)
+
+
+def _can_move_block(boxes, start, end):
+    """Можно ли выполнить команду end сразу после start без изменения результата?"""
+    low, high, _ = boxes[end]
+    for i in range(start + 1, end):
+        other = boxes.get(i)
+        if other is None:
+            continue
+        a, b, material = other
+        # У декора и блоков с NBT не меняем также соседей (опоры, двери и т.п.).
+        margin = 0 if material else 1
+        if all(a[d] <= high[d] + margin and low[d] <= b[d] + margin for d in range(3)):
+            return False
+    return True
+
+
+def _merge_region(lines, boxes, prefix):
+    """В пределах одного контекста execute ищем полные общие грани и перекрытия."""
+    changed = True
+    while changed:
+        changed = False
+        for axis in (0, 2, 1):
+            rows = defaultdict(list)
+            for i, (low, high, block) in boxes.items():
+                if block:
+                    cross = tuple((low[d], high[d]) for d in range(3) if d != axis)
+                    rows[block, cross].append((low[axis], i))
+            for row in rows.values():
+                if len(row) < 2:
+                    continue
+                row.sort()
+                prev = row[0][1]
+                for offset, i in row[1:]:
+                    a, b, block = boxes[prev]
+                    if offset > b[axis] + 1:
+                        prev = i
+                        continue
+                    high = tuple(map(max, b, boxes[i][1]))
+                    first, last = sorted((prev, i))
+                    if (math.prod(v - u + 1 for u, v in zip(a, high)) > 32768
+                            or not _can_move_block(boxes, first, last)):
+                        prev = i
+                        continue
+                    boxes[first] = (a, high, block)
+                    del boxes[last]
+                    coords = " ".join(f"~{v}" for v in (*a, *high))
+                    lines[first] = f"{prefix}fill {coords} {block}"
+                    lines[last] = None
+                    prev = first
+                    changed = True
 
 
 def _merge_blocks(commands: list[str]) -> list[str]:
-    """Объединяем только последовательные объёмы с общей полной гранью."""
-    result = []
-    pending = []
-
-    for line in commands:
-        command = _inline_block_height(line)
-        parts = command.split(" ", 7)
-        if not (parts[-1] in _MERGE_BLOCKS and (
-            (parts[0] == "setblock" and len(parts) == 5) or
-            (parts[0] == "fill" and len(parts) == 8)
-        )):
-            pending.clear()
-            result.append(command)
+    """Оптимизирует строки одной mcfunction, не переставляя команды через неизвестные операции."""
+    lines = list(commands)
+    boxes = {}
+    prefix = ""
+    for i, line in enumerate(commands):
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        block = parts[-1]
-        xyz = [int(token[1:] or 0) for token in parts[1:-1]]
+        yaw = _YAW_PREFIX.match(line)
+        context = yaw[0] if yaw else ""
+        command = _inline_block_height(line[len(context):])
+        match = _BLOCK_COMMAND.fullmatch(command)
+        if not match or context != prefix:
+            if boxes:
+                _merge_region(lines, boxes, prefix)
+                boxes.clear()
+            prefix = context
+            if not match:
+                continue
+        lines[i] = context + command
+        xyz = [int(token[1:] or 0) for token in (match[1] or match[2]).split()]
         bounds = list(zip(xyz[:3], xyz[-3:]))
-        box = (tuple(map(min, bounds)), tuple(map(max, bounds)))
-        while pending and pending[-1][1] == block:
-            prev = pending[-1][0]
-            axes = [i for i in range(3) if prev[0][i] != box[0][i] or prev[1][i] != box[1][i]]
-            if len(axes) != 1:
-                break
-            axis = axes[0]
-            if prev[1][axis] + 1 != box[0][axis] and box[1][axis] + 1 != prev[0][axis]:
-                break
-            low = tuple(map(min, prev[0], box[0]))
-            high = tuple(map(max, prev[1], box[1]))
-            if math.prod(b - a + 1 for a, b in zip(low, high)) > 32768:
-                break
-            pending.pop()
-            result.pop()
-            box = (low, high)
-            coords = " ".join(f"~{v}" for v in (*low, *high))
-            command = f"fill {coords} {block}"
-        pending.append((box, block))
-        result.append(command)
-    return result
+        block = match[3]
+        if block not in _MERGE_BLOCKS and not _MERGE_STATE.fullmatch(block):
+            block = None
+        boxes[i] = (tuple(map(min, bounds)), tuple(map(max, bounds)), block)
+    if boxes:
+        _merge_region(lines, boxes, prefix)
+    return [line for line in lines if line is not None]
 
 
 def _maze_room_commands(
@@ -7577,15 +7732,13 @@ def operation_summary(operations: dict[str, dict[str, int]]) -> tuple[str, str]:
     return summary, warning
 
 
-def _direction_commands(name, variants, bodies, stage=_ignore_stage):
+def _direction_commands(name, variants, bodies):
     if bodies is None:
         # Совместимость с API, возвращающим одну автономную функцию.
         return _inline_yaw_commands(variants)
     commands = []
-    start = 77 if name == FUNCTION_NAME else 85
-    for i, (face, lines) in enumerate(variants.items()):
-        stage(start + i, f"Объединение команд {name} · направление {i+1}/4")
-        bodies[face] = _merge_blocks(lines)
+    bodies.update(variants)
+    for face in variants:
         commands.append(
             f"execute if entity @s[y_rotation={YAW_RANGES[face]}] {_anchor_prefix()} "
             f"run function {NAMESPACE}:{name}_{face}"
@@ -7593,8 +7746,19 @@ def _direction_commands(name, variants, bodies, stage=_ignore_stage):
     return commands
 
 
-def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage, *, interior=True):
-    """Для каждой команды возвращает точку входа и четыре тела по направлениям."""
+def _optimize_functions(functions, stage=_ignore_stage, materials=None):
+    """Оптимизирует готовые строки каждой функции после замены материалов."""
+    percent = 82
+    for name, (entry, bodies) in functions.items():
+        entry[:] = _merge_blocks(_function_text(entry, materials).splitlines())
+        for i, (face, lines) in enumerate(bodies.items(), start=1):
+            if name in (FUNCTION_NAME, DEMAZE_FUNCTION_NAME):
+                stage(percent, f"Оптимизация команд {name} · направление {i}/{len(bodies)}")
+                percent += 1
+            bodies[face] = _merge_blocks(_function_text(lines, materials).splitlines())
+
+
+def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior):
     build, remove = {}, {}
     maze, _ = _maze_commands(
         seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior,
@@ -7603,6 +7767,13 @@ def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_sta
         seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage,
     )
     return {FUNCTION_NAME: (maze, build), DEMAZE_FUNCTION_NAME: (demaze, remove)}
+
+
+def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage, *, interior=True):
+    """Для проверки лабиринта без сборки остальных функций датапака."""
+    functions = _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, interior=interior)
+    _optimize_functions(functions, stage)
+    return functions
 
 
 def function_costs(entry, bodies):
@@ -8049,7 +8220,7 @@ def _maze_commands(
         variant_commands[direction] = _maze_variant_commands(
             variants[direction], seed, direction, planned_rooms, fill_under, interior=interior
         )
-    commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies, stage)
+    commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies)
     return commands, planned_rooms
 
 
@@ -8087,7 +8258,7 @@ def _demaze_commands(
     ]
     variant_commands: dict[str, list[str]] = {}
     for i, direction in enumerate(DIR_ORDER):
-        stage(81 + i, f"Команды удаления · направление {i+1}/4")
+        stage(77 + i, f"Команды удаления · направление {i+1}/4")
         body = ["# Очищаем объёмы помещений и лестниц с учётом перепадов высоты"]
         for placement in variants[direction]:
             bottom, top = _vertical_bounds(placement)
@@ -8114,7 +8285,7 @@ def _demaze_commands(
         body += _roof_commands(variants[direction], remove=True)
         body += _fill_under_commands(variants[direction], "minecraft:air", fill_under=fill_under)
         variant_commands[direction] = body
-    commands += _direction_commands(DEMAZE_FUNCTION_NAME, variant_commands, bodies, stage)
+    commands += _direction_commands(DEMAZE_FUNCTION_NAME, variant_commands, bodies)
     return commands, planned_rooms
 
 
@@ -8204,6 +8375,8 @@ WALL_BLOCKS = {**STONE_BLOCKS, **PLANKS}
 FLOOR_BLOCKS = {**PLANKS, **STONE_BLOCKS, "smooth_stone": "Гладкий камень"}
 STAIR_MATERIALS = {**WOOD_TYPES, **STONE_BLOCKS}
 
+_MERGE_BLOCKS = {"minecraft:" + name for name in (*FLOOR_BLOCKS, "air", "cobweb")}
+
 # Блоки постройки и фильтры удаления крыши, без предметов в сундуках.
 _PLACED_BLOCK = re.compile(
     r"(?m)^(?:execute [^\n]*? run )?(?:fill (?:~[-0-9]* ){6}|setblock (?:~[-0-9]* ){3})"
@@ -8252,30 +8425,23 @@ def _function_text(commands, materials):
     return _PLACED_BLOCK.sub(replace_block, content)
 
 
-def _write_pantry_snow(datapack_dir: Path, function_dir: Path) -> list[Path]:
+def _pantry_snow_functions():
     """Один таймер для всех кладовых, один бросок на кладовую независимо от числа игроков."""
     timer = f"{NAMESPACE}:pantry_snow"
     burst = f"{NAMESPACE}:pantry_flakes"
     marker = f"@e[type=minecraft:marker,tag={PANTRY_SNOW_TAG}]"
-    load = datapack_dir / "data/minecraft/tags/function/load.json"
-    load.parent.mkdir(parents=True, exist_ok=True)
-    load.write_text(json.dumps({"values": [timer]}) + "\n", encoding="utf-8")
-    snow = function_dir / "pantry_snow.mcfunction"
-    snow.write_text(
-        f"schedule function {timer} 5s replace\n"
-        f"execute as {marker} at @s unless block ~ ~2 ~ minecraft:snow_block run kill @s\n"
-        f"execute at {marker} if entity @a[distance=..10] run function {burst}\n",
-        encoding="utf-8",
-    )
-    flakes = function_dir / "pantry_flakes.mcfunction"
+    snow = [
+        f"schedule function {timer} 5s replace",
+        f"execute as {marker} at @s unless block ~ ~2 ~ minecraft:snow_block run kill @s",
+        f"execute at {marker} if entity @a[distance=..10] run function {burst}",
+    ]
     commands = [f"execute store result storage {burst} count int 1 run random value 1..3"]
     for count in range(1, 4):
         commands.append(
             f"execute if data storage {burst} {{count:{count}}} run "
             f"particle minecraft:snowflake ~ ~1.35 ~ 0.18 0 0.18 0 {count} normal @a[distance=..10]"
         )
-    flakes.write_text("\n".join(commands) + "\n", encoding="utf-8")
-    return [load, snow, flakes]
+    return {"pantry_snow": (snow, {}), "pantry_flakes": (commands, {})}
 
 
 def write_datapack(
@@ -8321,24 +8487,9 @@ def write_datapack(
         seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors,
         retry=retry, stage=stage, room_plan=room_plan, roof_exit=roof_exit, fill_under=fill_under,
     )
-    functions = maze_functions(seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior)
-    stage(89, "Подсчёт операций")
-    operations = {name: function_costs(*pair) for name, pair in functions.items()}
-    if stats is not None:
-        stats["maze"]["operations"] = operations
-    else:
-        _, warning = operation_summary(operations)
-        if warning:
-            print(f"Предупреждение! {warning}", file=sys.stderr)
-    stage(90, "Запись функций лабиринта")
-    materials = _material_map(wall, floor, wood, stairs)
-    paths = [meta_path, *_write_pantry_snow(datapack_dir, function_dir)]
-    for name, (entry, bodies) in functions.items():
-        files = {name: entry, **{f"{name}_{face}": lines for face, lines in bodies.items()}}
-        for stem, lines in files.items():
-            path = function_dir / f"{stem}.mcfunction"
-            path.write_text(_function_text(lines, materials), encoding="utf-8")
-            paths.append(path)
+    functions = _generate_maze_functions(
+        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior,
+    )
     # Одно зерно для всех поворотов. Для декора, который выбирает сама
     # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
     build_seed = seed if seed is not None else random.getrandbits(64)
@@ -8350,7 +8501,7 @@ def write_datapack(
     bridge_length = random.Random(build_seed).randint(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH)
     forge = roll_forge_layout(random.Random(build_seed), flag_color)
     laboratory_crates = roll_laboratory_crates(random.Random(build_seed))
-    stage(91, "Сборка функций комнат")
+    stage(81, "Сборка функций комнат и служебных команд")
     for face in DIR_ORDER:
         counts = stats if face == canonical_face else None
         _record_laboratory_stats(counts, LABORATORY_FUNCTION_NAME)
@@ -8398,14 +8549,40 @@ def write_datapack(
         for name, commands in rooms.items():
             variants.setdefault(name, {})[face] = commands
 
-    stage(92, "Запись функций комнат")
+    standalone = _pantry_snow_functions()
     for name, directions in variants.items():
-        path = function_dir / f"{name}.mcfunction"
-        commands = [f"# {NAMESPACE}:{name}, версия генератора {VERSION}"]
+        header = [f"# {NAMESPACE}:{name}, версия генератора {VERSION}"]
         if seed is not None:
-            commands.append(f"# Seed: {seed}")
-        commands += _inline_yaw_commands(directions)
-        path.write_text(_function_text(commands, materials), encoding="utf-8")
+            header.append(f"# Seed: {seed}")
+        standalone[name] = (header + _inline_yaw_commands(directions), {})
+
+    materials = _material_map(wall, floor, wood, stairs)
+    _optimize_functions(functions, stage, materials)
+    stage(90, "Оптимизация команд комнат и служебных функций")
+    _optimize_functions(standalone, materials=materials)
+    stage(91, "Подсчёт операций")
+    operations = {name: function_costs(*pair) for name, pair in functions.items()}
+    if stats is not None:
+        stats["maze"]["operations"] = operations
+    else:
+        _, warning = operation_summary(operations)
+        if warning:
+            print(f"Предупреждение! {warning}", file=sys.stderr)
+
+    stage(92, "Запись функций датапака")
+    load = datapack_dir / "data/minecraft/tags/function/load.json"
+    load.parent.mkdir(parents=True, exist_ok=True)
+    load.write_text(json.dumps({"values": [f"{NAMESPACE}:pantry_snow"]}) + "\n", encoding="utf-8")
+    paths = [meta_path, load]
+    files = {}
+    for name, (entry, bodies) in functions.items():
+        files[name] = entry
+        files.update({f"{name}_{face}": lines for face, lines in bodies.items()})
+    for name, (entry, _) in standalone.items():
+        files[name] = entry
+    for name, lines in files.items():
+        path = function_dir / f"{name}.mcfunction"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         paths.append(path)
     return paths
 

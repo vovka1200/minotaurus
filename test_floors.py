@@ -159,12 +159,39 @@ class PantryTests(unittest.TestCase):
                 commands = maze.generate_kitchen_commands(seed, face)
                 self.assertEqual(sum("minecraft:soul_lantern" in c for c in commands), expected)
 
+    def test_datapack_optimizes_rooms_and_service_functions(self):
+        room = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
+        room["y"] = 0
+        built = (0, {face: [room] for face in maze.DIR_ORDER})
+        lines = ["setblock ~0 ~ ~ minecraft:stone_bricks", "setblock ~1 ~ ~ minecraft:oak_planks"]
+        merged = "fill ~0 ~0 ~0 ~1 ~0 ~0 minecraft:bricks"
+        stages = []
+        with (
+            TemporaryDirectory() as folder,
+            patch.object(maze, "_build_maze_variants", return_value=built),
+            patch.object(maze, "generate_corridor_commands", return_value=lines),
+            patch.object(maze, "_pantry_snow_functions", return_value={"pantry_snow": (lines.copy(), {})}),
+        ):
+            maze.write_datapack(Path(folder), seed=42, wall="bricks", floor="bricks",
+                                stage=lambda n, label: stages.append(n))
+            functions = Path(folder) / "data" / maze.NAMESPACE / "function"
+            corridor = (functions / "corridor_type1.mcfunction").read_text()
+            self.assertEqual(stages, list(range(73, 93)))
+            for face in maze.DIR_ORDER:
+                self.assertIn(f"@s[y_rotation={maze.YAW_RANGES[face]}] {maze._anchor_prefix()} run {merged}", corridor)
+            self.assertEqual((functions / "pantry_snow.mcfunction").read_text(), merged + "\n")
+
     def test_pantry_snow(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             functions = root / "data/minotaurus/function"
-            functions.mkdir(parents=True)
-            load, timer, burst = maze._write_pantry_snow(root, functions)
+            room = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
+            room["y"] = 0
+            built = (0, {face: [room] for face in maze.DIR_ORDER})
+            with patch.object(maze, "_build_maze_variants", return_value=built):
+                _, load, *_ = maze.write_datapack(root, seed=42)
+            timer = functions / "pantry_snow.mcfunction"
+            burst = functions / "pantry_flakes.mcfunction"
             self.assertEqual(load, root / "data/minecraft/tags/function/load.json")
             self.assertEqual(json.loads(load.read_text())["values"], ["minotaurus:pantry_snow"])
             schedule = timer.read_text()
@@ -1011,15 +1038,21 @@ class PreviewTests(unittest.TestCase):
         from maze_preview import MazeView, surface_blocks
 
         stages = []
+        labels = []
         def report(percent, label):
             self.assertTrue(label)
             stages.append(percent)
+            labels.append(label.split(" · ")[0])
 
         room = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
         room["y"] = 0
         built = (0, {face: [room] for face in maze.DIR_ORDER})
         functions = maze.maze_functions(42, 0, built, False, stage=report)
-        self.assertEqual(stages, list(range(73, 89)))
+        self.assertEqual(stages, [*range(73, 81), *range(82, 90)])
+        self.assertEqual(labels, (
+            ["Команды строительства"] * 4 + ["Команды удаления"] * 4
+            + ["Оптимизация команд maze"] * 4 + ["Оптимизация команд demaze"] * 4
+        ))
         commands = functions[maze.FUNCTION_NAME][1]["east"]
         groups = {}
         regions = [(room["type"], -2, 4, room["footprint"])]
@@ -1897,6 +1930,50 @@ class FloorTests(unittest.TestCase):
                 (x, z), (xx, zz) = [d["cell"] for d in room["doors"]]
                 self.assertEqual(len(paths), abs(x-xx) + abs(z-zz) + 1)
 
+    def test_hedge_tree(self):
+        for rows, cols in product(range(3, 10), repeat=2):
+            entrance = tuple(range((cols - 1) // 2, cols // 2 + 1))
+            middle = range((rows - 1) // 2, rows // 2 + 1)
+            exits = (tuple((rows - 1) * cols + j for j in entrance),
+                     tuple(i * cols for i in middle),
+                     tuple(i * cols + cols - 1 for i in middle))
+            for exit_nodes in exits:
+                with self.subTest(rows=rows, cols=cols, exit_nodes=exit_nodes):
+                    edges = maze._hedge_tree(rows, cols, entrance, exit_nodes, random.Random(42))
+                    self.assertEqual(len(edges), rows * cols - 1)
+                    graph = [[] for _ in range(rows * cols)]
+                    for a, b in edges:
+                        self.assertEqual(abs(a // cols - b // cols) + abs(a % cols - b % cols), 1)
+                        graph[a].append(b)
+                        graph[b].append(a)
+                    for door in (entrance, exit_nodes):
+                        if len(door) == 2:
+                            self.assertIn(door[1], graph[door[0]])
+                    distance = dict.fromkeys(entrance, 0)
+                    queue = list(entrance)
+                    for v in queue:
+                        for w in graph[v]:
+                            if w not in distance:
+                                distance[w] = distance[v] + 1
+                                queue.append(w)
+                    self.assertEqual(len(distance), rows * cols)
+                    # Восстанавливаем правильный путь независимо от порядка рёбер.
+                    v = min(exit_nodes, key=distance.get)
+                    path = [v]
+                    while distance[v]:
+                        v = next(w for w in graph[v] if distance[w] == distance[v] - 1)
+                        path.append(v)
+                    size = rows * cols
+                    off_path = set(range(size)) - set(path) - set(entrance) - set(exit_nodes)
+                    self.assertGreaterEqual(len(off_path), max(2, round(size / 5)))
+                    forks = sum(len(graph[v]) >= 3 for v in path[1:-1])
+                    self.assertGreaterEqual(forks, max(1, size // 12))
+                    self.assertTrue(any(len(graph[v]) == 1 for v in off_path))
+                    if rows == cols:
+                        # Максимальная длина при сохранении места под тупики.
+                        expected = {3: 7, 4: 11, 5: 19, 6: 27, 7: 39, 8: 49, 9: 65}
+                        self.assertEqual(len(path), expected[rows])
+
     def test_hedge_maze(self):
         from maze_preview import surface_blocks
 
@@ -1926,6 +2003,8 @@ class FloorTests(unittest.TestCase):
             varieties.update(leaves)
             self.assertEqual(paths - room["interior"], doors)
             self.assertEqual(bushes, room["interior"] - paths)
+            edges = sum((x+1, z) in paths for x, z in paths) + sum((x, z+1) in paths for x, z in paths)
+            self.assertEqual(edges, len(paths) - 1)
             pending = [doors.pop()]
             while pending:
                 x, z = pending.pop()
@@ -2614,137 +2693,148 @@ class FloorTests(unittest.TestCase):
                             for r in plan
                         ))
 
-    def test_connections_and_room_counts(self):
-        for floors in (1, 2, 3, 4):
-            with patch.object(maze, "_maze_worker_count", return_value=1):
-                total, variants = maze._build_maze_variants(40 + floors, "east", maze.MAZE_MIN_ROOMS, floors=floors)
-            self.assertEqual(total, {1: 9, 2: 10, 3: 11, 4: 13}[floors])
-            stats = {}
-            maze._maze_commands(40 + floors, "east", maze.MAZE_MIN_ROOMS, stats, built=(total, variants))
-            arrows = Counter()
-            buttons = 0
-            doors = 0
-            for room in variants["east"]:
-                if room["type"] in ("armory", "warehouse", "library", "kitchen"):
-                    for cmd in maze._room_build_commands(room, random.Random(42)):
-                        for count in re.findall(r'minecraft:arrow",count:(\d+)', cmd):
-                            arrows[room["floor_y"]] += int(count)
-                        doors += "minecraft:iron_door[half=lower" in cmd
-                        if 'id:"minecraft:oak_button"' in cmd:
-                            self.assertIn("minecraft:chest[", cmd)
-                            self.assertEqual(cmd.count('id:"minecraft:oak_button"'), 1)
-                            self.assertIn('id:"minecraft:oak_button",count:1,', cmd)
-                            self.assertIn(maze.BUTTON_WALL, cmd)
-                            buttons += 1
-            self.assertEqual(buttons, doors)
-            self.assertEqual(arrows, {i * maze.FLOOR_HEIGHT: 64 for i in range(floors)})
-            markers = stats["maze"]["markers"]
-            self.assertEqual(set(markers), {"entrance", "exit"})
-            self.assertEqual(markers["entrance"][1], 0.5)
-            self.assertEqual(markers["exit"][1], (floors - 1) * maze.FLOOR_HEIGHT + 0.5)
-            yard_counts = stats["maze"]["courtyard_counts"]
-            self.assertEqual(sum(stats["maze"]["room_counts"].values()), total)
-            for kind, name in maze.MAZE_COURTYARD_TYPES.items():
-                self.assertGreaterEqual(yard_counts[kind], 1)
-                self.assertIn(f"{name:<10}  {yard_counts[kind]:>4}  —", maze._format_chest_stats(stats))
-            for face, rooms in variants.items():
-                with self.subTest(floors=floors, face=face):
-                    required = {*maze.MAZE_ROOM_TYPES, *maze.MAZE_CORRIDOR_ROOM_TYPES}
-                    if floors == 1:
-                        self.assertFalse(any(r["type"] in maze.STAIRCASE_TYPES for r in rooms))
-                        self.assertEqual({r["y"] for r in rooms}, {0})
-                    else:
-                        required.add(maze.STAIRCASE3_FUNCTION_NAME)
-                    self.assertFalse(required.difference(r["type"] for r in rooms))
-                    bridges = [r for r in rooms if r["type"] == maze.BRIDGE_FUNCTION_NAME]
-                    self.assertEqual(sorted(r["y"] for r in bridges),
-                                     [i * maze.FLOOR_HEIGHT for i in range(1, floors)])
-                    for bridge in bridges:
-                        self.assertTrue(5 <= bridge["length"] <= 15)
-                        self.assertEqual(len(bridge["interior"]), 3 * bridge["length"])
-                        self.assertTrue(all(d["used"] for d in bridge["doors"]))
-                    yards = [r for r in rooms if r["type"] in maze.MAZE_COURTYARD_TYPES]
-                    self.assertEqual(Counter(r["type"] for r in yards), yard_counts)
-                    if floors == 4:
-                        self.assertTrue(any(yard["y"] == 0 for yard in yards))
-                    for yard in yards:
+    def test_connections_and_room_counts_1(self):
+        self._check_connections_and_room_counts(1)
+
+    def test_connections_and_room_counts_2(self):
+        self._check_connections_and_room_counts(2)
+
+    def test_connections_and_room_counts_3(self):
+        self._check_connections_and_room_counts(3)
+
+    def test_connections_and_room_counts_4(self):
+        self._check_connections_and_room_counts(4)
+
+    def _check_connections_and_room_counts(self, floors):
+        with patch.object(maze, "_maze_worker_count", return_value=1):
+            total, variants = maze._build_maze_variants(40 + floors, "east", maze.MAZE_MIN_ROOMS, floors=floors)
+        self.assertEqual(total, {1: 9, 2: 10, 3: 11, 4: 13}[floors])
+        stats = {}
+        maze._maze_commands(40 + floors, "east", maze.MAZE_MIN_ROOMS, stats, built=(total, variants))
+        arrows = Counter()
+        buttons = 0
+        doors = 0
+        for room in variants["east"]:
+            if room["type"] in ("armory", "warehouse", "library", "kitchen"):
+                for cmd in maze._room_build_commands(room, random.Random(42)):
+                    for count in re.findall(r'minecraft:arrow",count:(\d+)', cmd):
+                        arrows[room["floor_y"]] += int(count)
+                    doors += "minecraft:iron_door[half=lower" in cmd
+                    if 'id:"minecraft:oak_button"' in cmd:
+                        self.assertIn("minecraft:chest[", cmd)
+                        self.assertEqual(cmd.count('id:"minecraft:oak_button"'), 1)
+                        self.assertIn('id:"minecraft:oak_button",count:1,', cmd)
+                        self.assertIn(maze.BUTTON_WALL, cmd)
+                        buttons += 1
+        self.assertEqual(buttons, doors)
+        self.assertEqual(arrows, {i * maze.FLOOR_HEIGHT: 64 for i in range(floors)})
+        markers = stats["maze"]["markers"]
+        self.assertEqual(set(markers), {"entrance", "exit"})
+        self.assertEqual(markers["entrance"][1], 0.5)
+        self.assertEqual(markers["exit"][1], (floors - 1) * maze.FLOOR_HEIGHT + 0.5)
+        yard_counts = stats["maze"]["courtyard_counts"]
+        self.assertEqual(sum(stats["maze"]["room_counts"].values()), total)
+        for kind, name in maze.MAZE_COURTYARD_TYPES.items():
+            self.assertGreaterEqual(yard_counts[kind], 1)
+            self.assertIn(f"{name:<10}  {yard_counts[kind]:>4}  —", maze._format_chest_stats(stats))
+        for face, rooms in variants.items():
+            with self.subTest(floors=floors, face=face):
+                required = {*maze.MAZE_ROOM_TYPES, *maze.MAZE_CORRIDOR_ROOM_TYPES}
+                if floors == 1:
+                    self.assertFalse(any(r["type"] in maze.STAIRCASE_TYPES for r in rooms))
+                    self.assertEqual({r["y"] for r in rooms}, {0})
+                else:
+                    required.add(maze.STAIRCASE3_FUNCTION_NAME)
+                self.assertFalse(required.difference(r["type"] for r in rooms))
+                bridges = [r for r in rooms if r["type"] == maze.BRIDGE_FUNCTION_NAME]
+                self.assertEqual(sorted(r["y"] for r in bridges),
+                                 [i * maze.FLOOR_HEIGHT for i in range(1, floors)])
+                for bridge in bridges:
+                    self.assertTrue(5 <= bridge["length"] <= 15)
+                    self.assertEqual(len(bridge["interior"]), 3 * bridge["length"])
+                    self.assertTrue(all(d["used"] for d in bridge["doors"]))
+                yards = [r for r in rooms if r["type"] in maze.MAZE_COURTYARD_TYPES]
+                self.assertEqual(Counter(r["type"] for r in yards), yard_counts)
+                if floors == 4:
+                    self.assertTrue(any(yard["y"] == 0 for yard in yards))
+                for yard in yards:
+                    for other in rooms:
+                        if other["floor_y"] <= yard["y"]:
+                            continue
+                        if yard["footprint"] & other["footprint"]:
+                            bottom, _ = maze._vertical_bounds(other)
+                            self.assertGreater(bottom - (yard["y"] + 5) - 1, maze.FLOOR_HEIGHT)
+                    self.assertTrue(all(d["used"] for d in yard["doors"]))
+                for index, room in enumerate(rooms):
+                    if room["type"] == maze.STAIRCASE3_FUNCTION_NAME:
+                        child = rooms[index + 1]
+                        self.assertEqual(room["doors"][1]["cell"], child["doors"][0]["cell"])
+                        self.assertEqual(child["y"], room["y"] + room["rise"])
+                        self.assertEqual(child["floor_y"], room["y"])
+                        self.assertGreaterEqual(room["length"], 4)
+                        self.assertEqual(len(room["interior"]), room["length"])
+                    if room["type"] == "living_room":
                         for other in rooms:
-                            if other["floor_y"] <= yard["y"]:
-                                continue
-                            if yard["footprint"] & other["footprint"]:
-                                bottom, _ = maze._vertical_bounds(other)
-                                self.assertGreater(bottom - (yard["y"] + 5) - 1, maze.FLOOR_HEIGHT)
-                        self.assertTrue(all(d["used"] for d in yard["doors"]))
-                    for index, room in enumerate(rooms):
-                        if room["type"] == maze.STAIRCASE3_FUNCTION_NAME:
-                            child = rooms[index + 1]
-                            self.assertEqual(room["doors"][1]["cell"], child["doors"][0]["cell"])
-                            self.assertEqual(child["y"], room["y"] + room["rise"])
-                            self.assertEqual(child["floor_y"], room["y"])
-                            self.assertGreaterEqual(room["length"], 4)
-                            self.assertEqual(len(room["interior"]), room["length"])
-                        if room["type"] == "living_room":
-                            for other in rooms:
-                                low, high = maze._vertical_bounds(other)
-                                if other is not room and low <= room["y"]+3 and high >= room["y"]+1:
-                                    self.assertFalse(room["protected"] & other["footprint"])
-                    layouts = set()
-                    for level in range(floors):
-                        corridors = [
-                            r for r in rooms if r["y"] == level * maze.FLOOR_HEIGHT
-                            and r["type"] in maze.MAZE_CORRIDOR_ROOM_TYPES
-                        ]
-                        # Убираем перенос и поворот по первому коридору.
-                        first = corridors[0]
-                        steps = -maze.DIR_INDEX[first["face"]]
-                        x, z = maze._rotate_cell(first["origin"], steps)
-                        normalized = maze._transform_placements(
-                            corridors, first["face"], maze.DIR_ORDER[0], (-x, -z)
-                        )
-                        layouts.add(maze._corridor_layout(normalized))
-                    self.assertEqual(len(layouts), floors)
-                    kinds = Counter(r["type"] for r in rooms if r["type"] in maze.MAZE_ROOM_TYPES)
-                    self.assertEqual(set(kinds), set(maze.MAZE_ROOM_TYPES))
-                    self.assertEqual(kinds["library"] + kinds["warehouse"], total - (maze.MAZE_MIN_ROOMS - 2))
-                    for level in range(floors):
-                        libraries = [r for r in rooms if r["type"] == "library"
-                                     and r["floor_y"] == level * maze.FLOOR_HEIGHT]
-                        self.assertTrue(1 <= len(libraries) <= 3)
-                        self.assertTrue(any("minecraft:enchanting_table" in cmd
-                                            for r in libraries
-                                            for cmd in maze._room_build_commands(r, None)))
-                    counts = Counter(
-                        r["floor_y"] for r in rooms if r["type"] in maze.MAZE_ROOM_TYPES
+                            low, high = maze._vertical_bounds(other)
+                            if other is not room and low <= room["y"]+3 and high >= room["y"]+1:
+                                self.assertFalse(room["protected"] & other["footprint"])
+                layouts = set()
+                for level in range(floors):
+                    corridors = [
+                        r for r in rooms if r["y"] == level * maze.FLOOR_HEIGHT
+                        and r["type"] in maze.MAZE_CORRIDOR_ROOM_TYPES
+                    ]
+                    # Убираем перенос и поворот по первому коридору.
+                    first = corridors[0]
+                    steps = -maze.DIR_INDEX[first["face"]]
+                    x, z = maze._rotate_cell(first["origin"], steps)
+                    normalized = maze._transform_placements(
+                        corridors, first["face"], maze.DIR_ORDER[0], (-x, -z)
                     )
-                    self.assertEqual(counts, Counter(maze.FLOOR_HEIGHT * (i % floors) for i in range(total)))
-                    roles = sorted(
-                        (d["role"], r["y"]) for r in rooms for d in r["doors"] if d["role"]
-                    )
-                    self.assertEqual(roles, [("entrance", 0), ("exit", maze.FLOOR_HEIGHT * (floors - 1))])
-                    stairs = [r for r in rooms if r["type"] in maze.SPIRAL_STAIRCASE_TYPES]
-                    self.assertEqual(len({r["type"] for r in stairs}), min(2, floors - 1))
-                    heights = [r["floor_y"] for r in rooms]
-                    self.assertEqual(heights, sorted(heights, reverse=True))
-                    self.assertCountEqual([r["y"] for r in stairs], range(0, maze.FLOOR_HEIGHT * (floors - 1), maze.FLOOR_HEIGHT))
-                    openings = Counter(
-                        (r["y"], frozenset(maze._door_cells(d)))
-                        for r in rooms if r["type"] == maze.CORRIDOR4_FUNCTION_NAME
-                        for d in r["doors"] if d["used"] and d["extra_cells"]
-                    )
-                    expected = Counter()
-                    for room in rooms:
-                        cells = frozenset(maze._door_cells(room["doors"][0]))
-                        if room["type"] in ("living_room", *maze.SPIRAL_STAIRCASE_TYPES):
-                            expected[room["y"], cells] += 1
-                        if room["type"] in maze.SPIRAL_STAIRCASE_TYPES:
-                            if room["type"] == maze.STAIRCASE2_FUNCTION_NAME:
-                                x, z = room["origin"]
-                                fx, fz, rx, rz = maze.FACE_VECTORS[room["face"]]
-                                cells = frozenset(
-                                    (x + f * fx - rx, z + f * fz - rz) for f in (2, 3)
-                                )
-                            expected[room["y"] + maze.FLOOR_HEIGHT, cells] += 1
-                    self.assertEqual(openings, expected)
+                    layouts.add(maze._corridor_layout(normalized))
+                self.assertEqual(len(layouts), floors)
+                kinds = Counter(r["type"] for r in rooms if r["type"] in maze.MAZE_ROOM_TYPES)
+                self.assertEqual(set(kinds), set(maze.MAZE_ROOM_TYPES))
+                self.assertEqual(kinds["library"] + kinds["warehouse"], total - (maze.MAZE_MIN_ROOMS - 2))
+                for level in range(floors):
+                    libraries = [r for r in rooms if r["type"] == "library"
+                                 and r["floor_y"] == level * maze.FLOOR_HEIGHT]
+                    self.assertTrue(1 <= len(libraries) <= 3)
+                    self.assertTrue(any("minecraft:enchanting_table" in cmd
+                                        for r in libraries
+                                        for cmd in maze._room_build_commands(r, None)))
+                counts = Counter(
+                    r["floor_y"] for r in rooms if r["type"] in maze.MAZE_ROOM_TYPES
+                )
+                self.assertEqual(counts, Counter(maze.FLOOR_HEIGHT * (i % floors) for i in range(total)))
+                roles = sorted(
+                    (d["role"], r["y"]) for r in rooms for d in r["doors"] if d["role"]
+                )
+                self.assertEqual(roles, [("entrance", 0), ("exit", maze.FLOOR_HEIGHT * (floors - 1))])
+                stairs = [r for r in rooms if r["type"] in maze.SPIRAL_STAIRCASE_TYPES]
+                self.assertEqual(len({r["type"] for r in stairs}), min(2, floors - 1))
+                heights = [r["floor_y"] for r in rooms]
+                self.assertEqual(heights, sorted(heights, reverse=True))
+                self.assertCountEqual([r["y"] for r in stairs], range(0, maze.FLOOR_HEIGHT * (floors - 1), maze.FLOOR_HEIGHT))
+                openings = Counter(
+                    (r["y"], frozenset(maze._door_cells(d)))
+                    for r in rooms if r["type"] == maze.CORRIDOR4_FUNCTION_NAME
+                    for d in r["doors"] if d["used"] and d["extra_cells"]
+                )
+                expected = Counter()
+                for room in rooms:
+                    cells = frozenset(maze._door_cells(room["doors"][0]))
+                    if room["type"] in ("living_room", *maze.SPIRAL_STAIRCASE_TYPES):
+                        expected[room["y"], cells] += 1
+                    if room["type"] in maze.SPIRAL_STAIRCASE_TYPES:
+                        if room["type"] == maze.STAIRCASE2_FUNCTION_NAME:
+                            x, z = room["origin"]
+                            fx, fz, rx, rz = maze.FACE_VECTORS[room["face"]]
+                            cells = frozenset(
+                                (x + f * fx - rx, z + f * fz - rz) for f in (2, 3)
+                            )
+                        expected[room["y"] + maze.FLOOR_HEIGHT, cells] += 1
+                self.assertEqual(openings, expected)
 
 
 if __name__ == "__main__":

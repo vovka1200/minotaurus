@@ -52,6 +52,44 @@ class CommandChecks(unittest.TestCase):
         ]
         self.assertEqual(check.maze._merge_blocks(lines), lines)
 
+    def test_merge_across_room_comments_and_independent_commands(self):
+        for block in ("stone_bricks", "oak_planks", "air", "deepslate_bricks"):
+            lines = [
+                f"fill ~5 ~0 ~2 ~1 ~3 ~0 minecraft:{block}",
+                "setblock ~2 ~6 ~1 minecraft:glass",
+                "# Комната 2",
+                f"execute positioned ~ ~2 ~ run fill ~5 ~-2 ~0 ~9 ~1 ~2 minecraft:{block}",
+            ]
+            self.assertEqual(check.maze._merge_blocks(lines), [
+                f"fill ~1 ~0 ~0 ~9 ~3 ~2 minecraft:{block}", *lines[1:3],
+            ])
+
+    def test_merge_respects_intermediate_writes_and_execute(self):
+        for middle in ("setblock ~1 ~0 ~0 minecraft:air", "setblock ~1 ~1 ~0 minecraft:torch",
+                       "execute if block ~1 ~0 ~0 minecraft:air run say empty", "function example:other"):
+            lines = ["setblock ~0 ~0 ~0 minecraft:stone_bricks", middle,
+                     "setblock ~1 ~0 ~0 minecraft:stone_bricks"]
+            self.assertEqual(check.maze._merge_blocks(lines), lines)
+
+    def test_merge_teeth_leaves_and_filtered_removal(self):
+        for block in ("minecraft:stone_brick_stairs[facing=north,half=bottom]",
+                      "minecraft:brick_stairs[facing=east,half=bottom] keep",
+                      "minecraft:birch_leaves[persistent=true]",
+                      "minecraft:air replace minecraft:stone_brick_stairs"):
+            lines = [f"fill ~{x} ~4 ~0 ~{x} ~4 ~0 {block}" for x in (2, 0, 1)]
+            self.assertEqual(check.maze._merge_blocks(lines), [f"fill ~0 ~4 ~0 ~2 ~4 ~0 {block}"])
+        stairs = "minecraft:stone_brick_stairs[facing=east,half=bottom]"
+        for other in (stairs + " keep", stairs.replace("east", "west")):
+            lines = [f"setblock ~0 ~0 ~0 {stairs}", f"setblock ~1 ~0 ~0 {other}"]
+            self.assertEqual(check.maze._merge_blocks(lines), lines)
+
+    def test_preview_keeps_existing_blocks_in_merged_fill(self):
+        from maze_preview import surface_blocks
+        lines = ["setblock ~1 ~0 ~0 minecraft:stone",
+                 "fill ~0 ~0 ~0 ~2 ~0 ~0 minecraft:brick_stairs[facing=east,half=bottom] keep"]
+        self.assertEqual({x: block for x, _, _, _, block in surface_blocks(lines, "")},
+                         {0: "brick_stairs", 1: "stone", 2: "brick_stairs"})
+
     def test_inline_height_preserves_nbt(self):
         block = 'minecraft:chest{CustomName:"test ~2 run test"}'
         lines = ["execute positioned ~ ~7 ~ run fill ~2 ~-1 ~3 ~4 ~ ~5 minecraft:air",
@@ -59,6 +97,22 @@ class CommandChecks(unittest.TestCase):
         self.assertEqual(check.maze._merge_blocks(lines), [
             "fill ~2 ~6 ~3 ~4 ~7 ~5 minecraft:air", f"setblock ~1 ~0 ~3 {block}"
         ])
+
+    def test_optimization_runs_separately_from_dispatch(self):
+        lines = ["execute positioned ~ ~3 ~ run setblock ~ ~ ~ minecraft:air",
+                 "setblock ~1 ~3 ~ minecraft:air"]
+        variants = {face: lines for face in check.maze.DIR_ORDER}
+        functions = {}
+        for name in ("maze", "demaze"):
+            bodies = {}
+            entry = check.maze._direction_commands(name, variants, bodies)
+            self.assertEqual(bodies, variants)
+            functions[name] = (entry, bodies)
+
+        check.maze._optimize_functions(functions)
+        for _, bodies in functions.values():
+            for face in variants:
+                self.assertEqual(bodies[face], ["fill ~0 ~3 ~0 ~1 ~3 ~0 minecraft:air"])
 
     def test_dispatch_cost_includes_only_selected_body(self):
         bodies = {}
