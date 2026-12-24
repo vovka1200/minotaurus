@@ -7710,9 +7710,11 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
         fx, fz = DIR_VECTORS[room["face"]]
         mid = corridor_door_forward(room["length"])
         cx, cz = ox + mid * fx, oz + mid * fz
-        for (x, z), low in free.items():
-            if max(abs(x - cx), abs(z - cz)) <= 1:
-                fill_ranges[low, top].append((x, z))
+        pillar = [(x, z) for x in range(cx - 1, cx + 2) for z in range(cz - 1, cz + 2)]
+        if not all(cell in free for cell in pillar):
+            continue
+        for cell in pillar:
+            fill_ranges[free[cell], top].append(cell)
 
         # Четыре стороны юбки, каждая включает один внешний угол.
         for facing, (dx, dz, rx, rz) in FACE_VECTORS.items():

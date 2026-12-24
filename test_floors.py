@@ -1809,6 +1809,19 @@ class FloorTests(unittest.TestCase):
                 self.assertEqual(maze._fill_under_commands(rooms, "minecraft:air", fill_under=enabled),
                                  [c.rsplit(" ", 1)[0] + " minecraft:air" for c in build])
 
+    def test_square_yard_skips_partial_pillar_and_skirt(self):
+        # Сид 42, 18 этажей, 60 комнат. Коридор занимает край основания 3×3.
+        yard = maze._room_geometry(maze.COURTYARD3_FUNCTION_NAME, "south", (-17, -27), 11)
+        yard["y"] = 56
+        corridor = maze._room_geometry("corridor_type4", "north", (-21, -18), 6)
+        corridor["y"] = 49
+        lower = dict(type="bedroom", footprint={(-10, -24)}, protected={(-11, -24)}, doors=[])
+        for enabled in (False, True):
+            for material in ("stone", "air"):
+                commands = maze._fill_under_commands(
+                    [yard, corridor, lower], material, fill_under=enabled)
+                self.assertEqual(commands, [])
+
     def test_square_yard_pillar_respects_window_at_center(self):
         lower = dict(type="bedroom", footprint={(6, 1)}, protected={(6, 0)}, doors=[])
         yard = maze._room_geometry(maze.COURTYARD5_FUNCTION_NAME, "east", (0, 0), 9)
