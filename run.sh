@@ -47,4 +47,13 @@ if ! check_dependencies "$@"; then
     check_dependencies "$@"
 fi
 
+if (( $# == 0 )); then
+    # Терминал может закрыться ещё до запуска дочернего процесса.
+    trap '' HUP
+    log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/minotaurus"
+    mkdir -p "$log_dir"
+    setsid "$python" "$dir/minotaurus.py" </dev/null >"$log_dir/run.log" 2>&1 &
+    exit 0
+fi
+
 exec "$python" "$dir/minotaurus.py" "$@"

@@ -18,6 +18,7 @@ if not exist "%BIN%\python.exe" goto setup
 if not errorlevel 1 goto launch
 
 :setup
+if defined MINOTAURUS_HIDDEN exit /b 1
 if not exist "%MSYS2_ROOT%\usr\bin\bash.exe" (
     echo For the GUI, install MSYS2 x86_64 from https://www.msys2.org/
     echo Install to "%MSYS2_ROOT%", then open run.bat again.
@@ -51,5 +52,5 @@ goto done
 :done
 if not errorlevel 1 exit /b 0
 :failed
-if "%~1"=="" pause
+if not defined MINOTAURUS_HIDDEN if "%~1"=="" pause
 exit /b 1
