@@ -117,7 +117,14 @@ COURTYARD5_FUNCTION_NAME = "courtyard_type5"
 MAZE_YARD_FUNCTION_NAME = "courtyard_maze_type1"
 MAZE_YARD2_FUNCTION_NAME = "courtyard_maze_type2"
 MAZE_YARD3_FUNCTION_NAME = "courtyard_maze_type3"
-HEDGE_HEIGHTS = {MAZE_YARD_FUNCTION_NAME: 1, MAZE_YARD2_FUNCTION_NAME: 2, MAZE_YARD3_FUNCTION_NAME: 3}
+MAZE_YARD4_FUNCTION_NAME = "courtyard_maze_type4"
+# Ширина прохода, толщина и высота изгороди.
+HEDGE_MAZES = {
+    MAZE_YARD_FUNCTION_NAME: (1, 1, 1),
+    MAZE_YARD2_FUNCTION_NAME: (1, 1, 2),
+    MAZE_YARD3_FUNCTION_NAME: (2, 2, 3),
+    MAZE_YARD4_FUNCTION_NAME: (3, 2, 4),
+}
 LEAF_TYPES = ("oak", "birch", "spruce", "jungle", "acacia", "dark_oak")
 FOUR_WAY_COURTYARDS = (COURTYARD3_FUNCTION_NAME, COURTYARD5_FUNCTION_NAME)
 COURTYARD_EXITS = ("far", "left", "right")
@@ -454,6 +461,7 @@ MAZE_COURTYARD_TYPES = {
     MAZE_YARD_FUNCTION_NAME: "Лабиринт 1",
     MAZE_YARD2_FUNCTION_NAME: "Лабиринт 2",
     MAZE_YARD3_FUNCTION_NAME: "Лабиринт 3",
+    MAZE_YARD4_FUNCTION_NAME: "Лабиринт 4",
 }
 MAZE_CORRIDOR_ROOM_TYPES = (
     "corridor_type1",
@@ -1011,6 +1019,7 @@ def bedroom_structure_commands(
     face: str = "east",
     origin: tuple[int, int] = (0, 0),
     chest_loot: tuple[str, str, int] | None = None,
+    *, interior: bool = True,
 ) -> list[str]:
     """Строит саму спальню: оболочку, дверь, окно и мебель.
 
@@ -1049,8 +1058,7 @@ def bedroom_structure_commands(
         "# Окно из решёток напротив двери, высотой 2 блока",
         f"setblock {p(5, 1, 0)} minecraft:iron_bars[waterlogged=false]",
         f"setblock {p(5, 2, 0)} minecraft:iron_bars[waterlogged=false]",
-        chest_comment,
-        chest,
+        *([chest_comment, chest] if interior else []),
     ]
 
 
@@ -2621,6 +2629,7 @@ def library_structure_commands(
     face: str,
     origin: tuple[int, int],
     layout: dict,
+    *, interior: bool = True,
 ) -> list[str]:
     """Строит библиотеку по готовому плану layout в направлении face."""
     width = layout["width"]
@@ -2664,6 +2673,9 @@ def library_structure_commands(
             commands.append(
                 f"setblock {p(f, 2, r)} minecraft:iron_bars[waterlogged=false]"
             )
+
+    if not interior:
+        return commands
 
     commands.append("# Книжные шкафы до потолка")
     for f, r in layout["shelf_cells"]:
@@ -2900,6 +2912,7 @@ def warehouse_structure_commands(
     face: str,
     origin: tuple[int, int],
     layout: dict,
+    *, interior: bool = True,
 ) -> list[str]:
     """Строит склад по готовому плану layout в направлении face.
 
@@ -2933,6 +2946,9 @@ def warehouse_structure_commands(
         f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={door_facing},hinge=left,open=false,powered=false]",
         f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
     ]
+
+    if not interior:
+        return commands
 
     chests = layout["chests"]
     commands.append(
@@ -3193,6 +3209,7 @@ def kitchen_structure_commands(
     origin: tuple[int, int],
     layout: dict,
     entity_tag: str | None = None,
+    *, interior: bool = True,
 ) -> list[str]:
     """Строит кухню по готовому плану layout в направлении face.
 
@@ -3249,6 +3266,9 @@ def kitchen_structure_commands(
             f"setblock {p(f, KITCHEN_WINDOW_Y, r)} "
             "minecraft:iron_bars[waterlogged=false]"
         )
+
+    if not interior:
+        return commands
 
     # Печи по углам с каменным забором от печи до потолка.
     commands.append(
@@ -3367,7 +3387,8 @@ def kitchen_structure_commands(
 
 
 def pantry_structure_commands(
-    face: str, origin: tuple[int, int], layout: dict, entity_tag: str | None = None
+    face: str, origin: tuple[int, int], layout: dict, entity_tag: str | None = None,
+    *, interior: bool = True,
 ) -> list[str]:
     p = lambda f, u, r: rel(face, f, u, r, origin)
     corner = layout["corner"]
@@ -3384,6 +3405,10 @@ def pantry_structure_commands(
         f"setblock {p(1, 1, 0)} minecraft:iron_door[half=upper,facing={face}]",
         f"setblock {p(0, 1, -corner)} minecraft:oak_button[face=wall,facing={OPPOSITE_DIRECTIONS[face]}]",
         f"setblock {p(2, 0, 0)} minecraft:oak_pressure_plate[powered=false]",
+    ]
+    if not interior:
+        return commands
+    commands += [
         f"setblock {p(3, 0, corner)} minecraft:barrel[facing=up]{layout['barrel_loot']}",
         f"setblock {p(3, 1, corner)} minecraft:soul_lantern",
     ]
@@ -3464,6 +3489,7 @@ def roll_barracks_layout(
 def barracks_structure_commands(
     face: str, origin: tuple[int, int], layout: dict,
     entity_tag: str | None = None,
+    *, interior: bool = True,
 ) -> list[str]:
     length = layout["length"]
     far = length + 2
@@ -3501,6 +3527,8 @@ def barracks_structure_commands(
             commands.append(
                 f"fill {p(f, 1, wall)} {p(f, 2, wall)} minecraft:iron_bars"
             )
+        if not interior:
+            continue
         foot = head - side
         chest = foot - side
         block = layout["bed"]
@@ -3518,6 +3546,9 @@ def barracks_structure_commands(
                 f"setblock {p(f, 4, chest)} minecraft:iron_chain[axis=y,waterlogged=false]",
                 f"setblock {p(f, 3, chest)} minecraft:lantern[hanging=true,waterlogged=false]",
             ]
+
+    if not interior:
+        return commands
 
     # Картина 2×2 занимает ширину прохода (r = -1, 0) и высоты 1, 2.
     facing = OPPOSITE_DIRECTIONS[face]
@@ -3622,6 +3653,7 @@ def roll_forge_layout(rng: random.Random, flag_color: str | None = None) -> dict
 
 def forge_structure_commands(
     face: str, origin: tuple[int, int], layout: dict, entity_tag: str | None = None,
+    *, interior: bool = True,
 ) -> list[str]:
     p = lambda f, u, r: rel(face, f, u, r, origin)
     commands = [
@@ -3630,6 +3662,13 @@ def forge_structure_commands(
         f"fill {p(2, 0, -4)} {p(10, 4, 4)} minecraft:air",
         f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={face}]",
         f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={face}]",
+    ]
+    for r in (-5, 5):
+        commands += wall_openings(face, origin, 2, r, 9, y=4)
+    commands += wall_openings(face, origin, 11, -4, 9, across=True, y=4)
+    if not interior:
+        return commands
+    commands += [
         f"setblock {p(10, 0, 3)} minecraft:crafting_table",
         f"setblock {p(10, 2, 3)} minecraft:wall_torch[facing={OPPOSITE_DIRECTIONS[face]}]",
         f"setblock {p(10, 0, 2)} minecraft:spruce_stairs[half=top,facing={face}]",
@@ -3637,9 +3676,6 @@ def forge_structure_commands(
         f"fill {p(5, 0, -1)} {p(7, 0, 1)} minecraft:smooth_stone",
         f"setblock {p(6, 0, 0)} minecraft:lava[level=0]",
     ]
-    for r in (-5, 5):
-        commands += wall_openings(face, origin, 2, r, 9, y=4)
-    commands += wall_openings(face, origin, 11, -4, 9, across=True, y=4)
     commands.extend(chair_commands(
         face, origin, 9, 2, OPPOSITE_DIRECTIONS[face], layout["flag_color"], entity_tag
     ))
@@ -3711,6 +3747,7 @@ def roll_laboratory_crates(rng: random.Random) -> dict[int, dict]:
 
 def laboratory_structure_commands(
     face: str, origin: tuple[int, int], crates: dict[int, dict] | None = None,
+    *, interior: bool = True,
 ) -> list[str]:
     """Лаборатория с интерьером 5×5×4 и одной дверью."""
     p = lambda f, u, r: rel(face, f, u, r, origin)
@@ -3720,6 +3757,10 @@ def laboratory_structure_commands(
         f"fill {p(2, 0, -2)} {p(6, 3, 2)} minecraft:air",
         f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={face}]",
         f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={face}]",
+    ]
+    if not interior:
+        return commands
+    commands += [
         f"setblock {p(4, 3, 0)} minecraft:lantern[hanging=true]",
         f"fill {p(6, 0, -1)} {p(6, 0, 1)} minecraft:dark_oak_planks",
         f"setblock {p(6, 1, 0)} minecraft:brewing_stand",
@@ -3856,6 +3897,7 @@ def armory_structure_commands(
     origin: tuple[int, int],
     layout: dict,
     entity_tag: str | None = None,
+    *, interior: bool = True,
 ) -> list[str]:
     """Строит оружейную по готовому плану layout в направлении face.
 
@@ -3885,13 +3927,16 @@ def armory_structure_commands(
         "minecraft:air",
         f"fill {p(1, ARMORY_HEIGHT, rw_min)} "
         f"{p(outer_far, ARMORY_HEIGHT, rw_max)} minecraft:stone_bricks",
-        "# Железная дверь посередине ближней стены (снаружи кнопки нет)",
+        "# Железная дверь посередине ближней стены",
         f"setblock {p(1, 0, 0)} minecraft:iron_door[half=lower,facing={door_facing},hinge=left,open=false,powered=false]",
         f"setblock {p(1, 1, 0)} minecraft:iron_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
         "# Деревянная кнопка внутри справа от двери",
         f"setblock {p(2, 1, 1)} "
         f"minecraft:oak_button[face=wall,facing={face},powered=false]",
     ]
+
+    if not interior:
+        return commands
 
     commands.extend(crate_commands(p, layout["crate"]))
 
@@ -4267,7 +4312,7 @@ def living_room_structure_commands(
     origin: tuple[int, int],
     layout: dict,
     entity_tag: str | None = None,
-    *, include_balcony: bool = True,
+    *, include_balcony: bool = True, interior: bool = True,
 ) -> list[str]:
     """Строит гостиную по готовому плану layout в направлении face.
 
@@ -4305,11 +4350,6 @@ def living_room_structure_commands(
         "minecraft:air",
         f"fill {p(1, LIVING_ROOM_HEIGHT, rw_min)} "
         f"{p(outer_far, LIVING_ROOM_HEIGHT, rw_max)} minecraft:stone_bricks",
-        "# Проигрыватель в ближнем левом углу, над ним воронка и сундук",
-        f"setblock {p(2, 0, rmin)} minecraft:jukebox",
-        f"setblock {p(2, 1, rmin)} minecraft:hopper[facing=down]",
-        f"setblock {p(2, 2, rmin)} minecraft:chest[facing={face},type=single]"
-        f"{warehouse_chest_items_snbt([(layout['music_disc'], 1)])}",
     ]
 
     def add_double_door(wall: str, label: str) -> None:
@@ -4366,6 +4406,17 @@ def living_room_structure_commands(
                         f"setblock {p(f, y, r)} "
                         "minecraft:iron_bars[waterlogged=false]"
                     )
+
+    if not interior:
+        return commands
+
+    commands += [
+        "# Проигрыватель в ближнем левом углу, над ним воронка и сундук",
+        f"setblock {p(2, 0, rmin)} minecraft:jukebox",
+        f"setblock {p(2, 1, rmin)} minecraft:hopper[facing=down]",
+        f"setblock {p(2, 2, rmin)} minecraft:chest[facing={face},type=single]"
+        f"{warehouse_chest_items_snbt([(layout['music_disc'], 1)])}",
+    ]
 
     # Стол 3x5 из перевёрнутых еловых ступеней, повёрнутых друг к другу.
     commands.append(
@@ -4545,8 +4596,13 @@ def courtyard_sides(side: CourtyardSides) -> tuple[str, ...]:
 
 
 def courtyard_options(kind=COURTYARD_FUNCTION_NAME):
-    if kind in HEDGE_HEIGHTS:
-        sizes = range(10, 23, 4) if kind == MAZE_YARD3_FUNCTION_NAME else range(5, 12, 2)
+    if kind in HEDGE_MAZES:
+        passage, hedge, _ = HEDGE_MAZES[kind]
+        sizes = [passage + gaps * (passage + hedge) for gaps in range(2, 6)]
+        if kind == MAZE_YARD3_FUNCTION_NAME:
+            sizes.extend((26, 30, 34))
+        elif kind == MAZE_YARD4_FUNCTION_NAME:
+            sizes.extend((33, 38, 42))
         return [(length, width, side) for length in sizes for width in sizes
                 for side in COURTYARD_EXITS]
     if kind == COURTYARD4_FUNCTION_NAME:
@@ -4609,7 +4665,7 @@ def courtyard_structure_commands(
         commands.append(f"fill {p(f0, 0, r0)} {p(f1, COURTYARD_CLEAR_TOP, r1)} minecraft:air")
     for f, r in [(1, 0), *exits]:
         commands.append(f"fill {p(f, 0, r)} {p(f, 1, r)} minecraft:air")
-    if kind in (*FOUR_WAY_COURTYARDS, COURTYARD4_FUNCTION_NAME, *HEDGE_HEIGHTS):
+    if kind in (*FOUR_WAY_COURTYARDS, COURTYARD4_FUNCTION_NAME, *HEDGE_MAZES):
         return commands
     # Поперечные арки с вершиной на y=5. Под краями остаётся 3 блока.
     rmin, _ = library_r_extents(width)
@@ -4664,54 +4720,92 @@ def fountain_commands(p, size, path):
     return commands
 
 
-def hedge_maze_commands(p, bounds, exit_cell, rng, kind):
+def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, interior=True):
     f0, f1, r0, r1 = bounds
-    scale = 2 if kind == MAZE_YARD3_FUNCTION_NAME else 1
-    height = HEDGE_HEIGHTS[kind]
-    path = "minecraft:grass_block" if scale == 2 else rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
+    width, thickness, height = HEDGE_MAZES[kind]
+    step = width + thickness
+    if kind == MAZE_YARD4_FUNCTION_NAME:
+        path = "minecraft:dirt_path"
+    elif kind == MAZE_YARD3_FUNCTION_NAME:
+        path = "minecraft:grass_block"
+    else:
+        path = rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
     leaves = rng.choice(LEAF_TYPES)
-    # Обход в глубину по сетке с шагом два. Между соседними узлами убираем куст.
-    rows, cols = (f1 - f0 + 1) // scale, (r1 - r0 + 1) // scale
-    stack = [(0, 0)]
-    passages = set(stack)
+
+    # На стороне 42 блока сетку длиной 38 обрамляем двумя полосами изгороди.
+    pad_f = thickness if f1 - f0 + 1 == 42 else 0
+    pad_r = thickness if r1 - r0 + 1 == 42 else 0
+    f0, f1 = f0 + pad_f, f1 - pad_f
+    r0, r1 = r0 + pad_r, r1 - pad_r
+
+    # Узел задаёт угол квадрата прохода. При движении сдвигаем квадрат на один блок.
+    stack = [(f0, r0)]
+    visited = set(stack)
+    route = set(stack)
+
+    def connect(f, r, a, b):
+        route.update((x, z) for x in range(min(f, a), max(f, a) + 1)
+                     for z in range(min(r, b), max(r, b) + 1))
+
     while stack:
         f, r = stack[-1]
-        options = [(a, b) for a, b in ((f-2, r), (f+2, r), (f, r-2), (f, r+2))
-                   if 0 <= a < rows and 0 <= b < cols and (a, b) not in passages]
+        options = [(a, b) for a, b in ((f-step, r), (f+step, r), (f, r-step), (f, r+step))
+                   if f0 <= a <= f1 and r0 <= b <= r1 and (a, b) not in visited]
         if not options:
             stack.pop()
             continue
         a, b = rng.choice(options)
-        passages.add(((f+a)//2, (r+b)//2))
-        passages.add((a, b))
+        connect(f, r, a, b)
+        visited.add((a, b))
         stack.append((a, b))
 
-    # Середина стены может попасть между двумя узлами сетки.
+    # Если проём между узлами, соединяем их вдоль стены.
     doors = ((1, 0), exit_cell)
     for f, r in doors:
-        passages.add(((min(max(f, f0), f1) - f0) // scale,
-                      (min(max(r, r0), r1) - r0) // scale))
-    passages = {(f0 + row * scale + df, r0 + col * scale + dr)
-                for row, col in passages for df in range(scale) for dr in range(scale)}
-    # Внутри газон уже уложен. Дёрн добавляем только под проёмами.
-    paving = doors if scale == 2 else sorted(passages.union(doors))
-    commands = [f"setblock {p(f, -1, r)} {path}" for f, r in paving]
+        if f < f0 or f > f1:
+            edge = f0 if f < f0 else f1 - width + 1
+            if (r - r0) % step >= width:
+                start = r - (r - r0) % step
+                connect(edge, start, edge, start + step)
+            if pad_f:
+                connect(edge, r - 1, edge + (-pad_f if f < f0 else pad_f), r - 1)
+        else:
+            edge = r0 if r < r0 else r1 - width + 1
+            if (f - f0) % step >= width:
+                start = f - (f - f0) % step
+                connect(start, edge, start + step, edge)
+            if pad_r:
+                connect(f - 1, edge, f - 1, edge + (-pad_r if r < r0 else pad_r))
+
+    f0, f1, r0, r1 = bounds
+    passages = {(f + df, r + dr) for f, r in route
+                for df in range(width) for dr in range(width)}
+    paving = set(doors)
+    if width == 1:
+        paving.update(route)
+    elif width == 3:
+        paving.update((f + 1, r + 1) for f, r in route)
+        for f, r in doors:
+            paving.add((min(max(f, f0), f1), min(max(r, r0), r1)))
+    commands = [f"setblock {p(f, -1, r)} {path}" for f, r in sorted(paving)]
     for f in range(f0, f1 + 1):
         for r in range(r0, r1 + 1):
             if (f, r) not in passages:
                 for y in range(height):
                     commands.append(f"setblock {p(f, y, r)} minecraft:{leaves}_leaves[persistent=true]")
-            elif scale == 2:
+            elif (f, r) not in paving:
                 roll = rng.random()
                 if roll < 0.15:
                     plant = rng.choice(("poppy", "dandelion", "cornflower", "oxeye_daisy")) if roll < 0.03 else "short_grass"
-                    commands.append(f"setblock {p(f, 0, r)} minecraft:{plant}")
+                    if interior:
+                        commands.append(f"setblock {p(f, 0, r)} minecraft:{plant}")
     return commands
 
 
 def courtyard_ground_commands(
     face: str, origin: tuple[int, int], length: int, width: int,
     side: CourtyardSides, rng: random.Random, kind: str = COURTYARD_FUNCTION_NAME,
+    *, interior: bool = True,
 ) -> list[str]:
     def p(f, y, r):
         return rel(face, f, y, r, origin)
@@ -4724,8 +4818,8 @@ def courtyard_ground_commands(
         f"fill {p(f0, -1, r0)} {p(f1, -1, r1)} minecraft:grass_block"
         for f0, f1, r0, r1 in inner
     ]
-    if kind in HEDGE_HEIGHTS:
-        return commands + hedge_maze_commands(p, inner[0], exits[0], rng, kind)
+    if kind in HEDGE_MAZES:
+        return commands + hedge_maze_commands(p, inner[0], exits[0], rng, kind, interior=interior)
     path = rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
     commands.append(f"fill {p(1, -1, 0)} {p(mid, -1, 0)} {path}")
     sides = courtyard_sides(side)
@@ -4756,6 +4850,8 @@ def courtyard_ground_commands(
         roll = rng.random()
         if roll < 0.03:
             plant = rng.choice(("poppy", "dandelion", "cornflower", "oxeye_daisy"))
+        elif not interior:
+            continue
         elif near_wall and roll < 0.23:
             commands.append(f"setblock {p(f, 0, r)} minecraft:tall_grass[half=lower]")
             commands.append(f"setblock {p(f, 1, r)} minecraft:tall_grass[half=upper]")
@@ -4764,7 +4860,8 @@ def courtyard_ground_commands(
             plant = "short_grass"
         else:
             continue
-        commands.append(f"setblock {p(f, 0, r)} minecraft:{plant}")
+        if interior:
+            commands.append(f"setblock {p(f, 0, r)} minecraft:{plant}")
     return commands
 
 
@@ -6175,8 +6272,25 @@ def _floor_candidates(
     return sorted(candidates, key=_maze_square_score)
 
 
-def _room_build_commands(
-    placement: dict, rng: random.Random | None
+def _room_build_commands(placement, rng, *, interior=True) -> list[str]:
+    commands = _room_structure_commands(placement, rng, interior=interior)
+    if interior:
+        return commands
+    result = []
+    for command in commands:
+        if command.startswith("setblock "):
+            position, _, block = command.partition(" minecraft:")
+            if block.startswith(("oak_button[", "oak_pressure_plate[")):
+                continue
+            if block.startswith(("oak_door[", "iron_door[")):
+                # Вначале стена сплошная. Освобождаем обе половины проёма.
+                command = position + " minecraft:air"
+        result.append(command)
+    return result
+
+
+def _room_structure_commands(
+    placement: dict, rng: random.Random | None, *, interior: bool = True
 ) -> list[str]:
     """Команды постройки одной комнаты лабиринта в её координатах."""
     room_type = placement["type"]
@@ -6198,48 +6312,54 @@ def _room_build_commands(
             face, origin, placement["length"], placement["rise"],
             roof_exit=placement.get("roof_exit", False),
         )
+    # Сохраняем последовательность случайных чисел для факелов и дворов.
+    def decor(lines):
+        return lines if interior else []
+
     if room_type == "bedroom":
         return (
             bedroom_structure_commands(
-                face, origin, placement.get("chest_loot")
+                face, origin, placement.get("chest_loot"), interior=interior
             )
-            + bedroom_cobweb_commands(rng, face, origin)
-            + bedroom_clock_commands(rng, face, origin, MAZE_ENTITY_TAG)
-            + bedroom_bed_commands(placement["bed_color"], face, origin)
-            + bedroom_crate_commands(rng, face, origin)
-            + bedroom_armor_commands(
-                rng, face, origin, MAZE_ENTITY_TAG, placement.get("armor_loot")
+            + decor(
+                bedroom_cobweb_commands(rng, face, origin)
+                + bedroom_clock_commands(rng, face, origin, MAZE_ENTITY_TAG)
+                + bedroom_bed_commands(placement["bed_color"], face, origin)
+                + bedroom_crate_commands(rng, face, origin)
+                + bedroom_armor_commands(
+                    rng, face, origin, MAZE_ENTITY_TAG, placement.get("armor_loot")
+                )
             )
         )
     if room_type == "library":
         return library_structure_commands(
-            face, origin, placement["library"]
+            face, origin, placement["library"], interior=interior
         )
     if room_type == "warehouse":
         return warehouse_structure_commands(
-            face, origin, placement["warehouse"]
+            face, origin, placement["warehouse"], interior=interior
         )
     if room_type == "pantry":
-        return pantry_structure_commands(face, origin, placement["pantry"], MAZE_ENTITY_TAG)
+        return pantry_structure_commands(face, origin, placement["pantry"], MAZE_ENTITY_TAG, interior=interior)
     if room_type == "kitchen":
         return kitchen_structure_commands(
-            face, origin, placement["kitchen"], MAZE_ENTITY_TAG
+            face, origin, placement["kitchen"], MAZE_ENTITY_TAG, interior=interior
         )
     if room_type == "barracks":
         return barracks_structure_commands(
-            face, origin, placement["barracks"], MAZE_ENTITY_TAG
+            face, origin, placement["barracks"], MAZE_ENTITY_TAG, interior=interior
         )
     if room_type == "forge":
-        return forge_structure_commands(face, origin, placement["forge"], MAZE_ENTITY_TAG)
+        return forge_structure_commands(face, origin, placement["forge"], MAZE_ENTITY_TAG, interior=interior)
     if room_type == "laboratory":
-        return laboratory_structure_commands(face, origin, placement.get("laboratory_crates"))
+        return laboratory_structure_commands(face, origin, placement.get("laboratory_crates"), interior=interior)
     if room_type == "armory":
         return armory_structure_commands(
-            face, origin, placement["armory"], MAZE_ENTITY_TAG
+            face, origin, placement["armory"], MAZE_ENTITY_TAG, interior=interior
         )
     if room_type == "living_room":
         return living_room_structure_commands(
-            face, origin, placement["living_room"], MAZE_ENTITY_TAG, include_balcony=False
+            face, origin, placement["living_room"], MAZE_ENTITY_TAG, include_balcony=False, interior=interior
         )
     if room_type == BALCONY_TYPE1:
         return balcony_structure_commands(face, origin)
@@ -6247,32 +6367,32 @@ def _room_build_commands(
         length = placement["length"]
         return corridor_structure_commands(
             face, length, origin, rng=rng
-        ) + corridor_cobweb_commands(face, length, rng, origin)
+        ) + decor(corridor_cobweb_commands(face, length, rng, origin))
     if room_type == "corridor_type3":
         length = placement["length"]
         return corridor_structure_commands(
             face, length, origin, placement.get("door_side"), rng=rng
-        ) + corridor_cobweb_commands(
+        ) + decor(corridor_cobweb_commands(
             face,
             length,
             rng,
             origin,
             storage_name=CORRIDOR3_FUNCTION_NAME,
             random_prefix="corridor_type3",
-        )
+        ))
     if room_type == "corridor_type4":
         length = placement["length"]
         door_side = placement.get("door_side") or "right"
         layout_rng = rng if rng is not None else random.Random()
         return corridor_type4_structure_commands(
             face, length, origin, door_side, rng=rng
-        ) + corridor_type4_painting_commands(
+        ) + decor(corridor_type4_painting_commands(
             face,
             door_side,
             roll_corridor4_paintings(layout_rng, length),
             origin,
             MAZE_ENTITY_TAG,
-        )
+        ))
     if room_type == "corridor_type5":
         length = placement["length"]
         width = placement["width"]
@@ -6283,21 +6403,20 @@ def _room_build_commands(
             candidates.remove(placement["roof_approach"])
         return corridor5_structure_commands(
             face, length, origin, width=width, turn_side=turn_side, rng=rng
-        ) + corridor_vase_commands(
+        ) + decor(corridor_vase_commands(
             face,
             roll_corridor_vases(
                 layout_rng, candidates,
             ),
             origin,
-        )
-    return _corridor2_commands(rng, face, origin, placement["length"])
+        ))
+    return _corridor2_commands(rng, face, origin, placement["length"], interior=interior)
 
 
-def _corridor2_commands(rng, face, origin, size):
-    return (
-        corridor_type2_structure_commands(face, origin, size, rng=rng)
-        + corridor_type2_cobweb_commands(rng, face, origin, size)
-    )
+def _corridor2_commands(rng, face, origin, size, *, interior=True):
+    commands = corridor_type2_structure_commands(face, origin, size, rng=rng)
+    webs = corridor_type2_cobweb_commands(rng, face, origin, size)
+    return commands + webs if interior else commands
 
 
 def _cell_coord(cell: tuple[int, int]) -> str:
@@ -6329,6 +6448,7 @@ ROOM_LABELS.update({
     MAZE_YARD_FUNCTION_NAME: "Двор-лабиринт тип 1",
     MAZE_YARD2_FUNCTION_NAME: "Двор-лабиринт тип 2",
     MAZE_YARD3_FUNCTION_NAME: "Двор-лабиринт тип 3",
+    MAZE_YARD4_FUNCTION_NAME: "Двор-лабиринт тип 4",
 })
 ROOM_SIZES = {
     "bedroom": [(3, 3)],
@@ -6890,7 +7010,7 @@ def _merge_blocks(commands: list[str]) -> list[str]:
 
 
 def _maze_room_commands(
-    placements: list[dict], decor_rng: random.Random | None
+    placements: list[dict], decor_rng: random.Random | None, *, interior: bool = True
 ) -> list[str]:
     commands: list[str] = []
     for index, placement in enumerate(placements, start=1):
@@ -6900,7 +7020,7 @@ def _maze_room_commands(
             f"(face {placement['face']}, origin {origin[0]},{origin[1]})"
         )
         y = placement.get("y", 0)
-        for command in _room_build_commands(placement, decor_rng):
+        for command in _room_build_commands(placement, decor_rng, interior=interior):
             if y and not command.lstrip().startswith("#"):
                 command = f"execute positioned ~ ~{y} ~ run {command}"
             commands.append(command)
@@ -6911,7 +7031,7 @@ def _maze_room_commands(
         y = room.get("y", 0)
         for command in courtyard_ground_commands(
             room["face"], room["origin"], room["length"], room["width"],
-            room["door_side"], decor_rng or random.Random(), room["type"],
+            room["door_side"], decor_rng or random.Random(), room["type"], interior=interior,
         ):
             commands.append(f"execute positioned ~ ~{y} ~ run {command}" if y else command)
     # Закладываем неиспользованные проёмы, кроме входа и выхода.
@@ -7366,6 +7486,7 @@ def _maze_variant_commands(
     target_face: str,
     rooms_count: int,
     fill_under: bool = False,
+    interior: bool = True,
 ) -> list[str]:
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}_{target_face}, "
@@ -7378,7 +7499,7 @@ def _maze_variant_commands(
         commands.append(f"# Seed: {seed}")
     decor_rng = random.Random(seed) if seed is not None else None
     commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under)
-    commands += _maze_room_commands(placements, decor_rng)
+    commands += _maze_room_commands(placements, decor_rng, interior=interior)
     commands += _roof_commands(placements)
     return commands
 
@@ -7397,19 +7518,25 @@ def _anchor_prefix() -> str:
 COMMAND_LIMIT = 65_536  # minecraft:max_command_sequence_length
 
 
-def estimate_operations(floors: int, rooms: int, *, seeded: bool, fill_under: bool) -> int:
+def estimate_operations(
+    floors: int, rooms: int, *, seeded: bool, fill_under: bool, interior: bool = True,
+) -> int:
     """Приблизительная стоимость maze по пробным сборкам, без планирования этажей."""
     # Базовая стоимость этажа включает обязательные торцевые комнаты.
     additional = _total_rooms(rooms, floors) - _total_rooms(MAZE_MIN_ROOMS, floors)
     # Как в _floor_rooms, каждые четыре запрошенные комнаты добавляют двор и мост.
     yards = max(0, rooms - MAZE_MIN_ROOMS) // 4
-    estimate = 1_550 + 365 * (floors - 1) + 115 * additional + 120 * yards
+    upper = floors - 1
+    # В базовую сборку входят дворы с изгородями даже без интерьера.
+    structure = 2_850 + 600 * upper + 75 * additional + 220 * yards
     if floors > 1 and fill_under:
-        estimate += estimate // 10
+        structure += structure // 10
+    decor = 850 + 95 * upper + 55 * additional + 30 * yards
     if not seeded:
-        # Декор выбирается в игре, в функцию входят все условные ветви.
-        estimate += 3_000 + 1_200 * (floors - 1) + 210 * additional
-    return estimate
+        # Игра выбирает факелы в коридорах независимо от интерьера.
+        structure += 740 + 250 * upper + 55 * additional
+        decor += 2_260 + 950 * upper + 155 * additional
+    return structure + (decor if interior else 0)
 
 
 def operation_counts(lines: list[str]) -> dict[str, int]:
@@ -7466,11 +7593,11 @@ def _direction_commands(name, variants, bodies, stage=_ignore_stage):
     return commands
 
 
-def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage):
+def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage, *, interior=True):
     """Для каждой команды возвращает точку входа и четыре тела по направлениям."""
     build, remove = {}, {}
     maze, _ = _maze_commands(
-        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage,
+        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior,
     )
     demaze, _ = _demaze_commands(
         seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage,
@@ -7841,6 +7968,7 @@ def _maze_commands(
     fill_under: bool = False,
     bodies: dict[str, list[str]] | None = None,
     stage: StageReporter = _ignore_stage,
+    interior: bool = True,
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
@@ -7881,7 +8009,7 @@ def _maze_commands(
         entry.setdefault("room_counts", Counter()).update(
             room["type"] for room in variants[canonical_face] if room["type"] in MAZE_ROOM_TYPES
         )
-    for placement in variants[canonical_face]:
+    for placement in (variants[canonical_face] if interior else ()):
         if placement["type"] == "bedroom":
             _record_chest_stats(stats, "maze", placement["chest_loot"])
             _record_armor_stats(stats, "maze", placement["armor_loot"])
@@ -7919,7 +8047,7 @@ def _maze_commands(
     for i, direction in enumerate(DIR_ORDER):
         stage(73 + i, f"Команды строительства · направление {i+1}/4")
         variant_commands[direction] = _maze_variant_commands(
-            variants[direction], seed, direction, planned_rooms, fill_under
+            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior
         )
     commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies, stage)
     return commands, planned_rooms
@@ -8165,6 +8293,7 @@ def write_datapack(
     wall: str = "stone_bricks", floor: str = "oak_planks", wood: str = "default",
     roof_exit: bool = False,
     stairs: str = "default",
+    interior: bool = True,
 ) -> list[Path]:
     """Создаёт готовый к установке датапак и возвращает пути к его файлам.
 
@@ -8192,7 +8321,7 @@ def write_datapack(
         seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors,
         retry=retry, stage=stage, room_plan=room_plan, roof_exit=roof_exit, fill_under=fill_under,
     )
-    functions = maze_functions(seed, rooms_count, built_variants, fill_under, stats, stage)
+    functions = maze_functions(seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior)
     stage(89, "Подсчёт операций")
     operations = {name: function_costs(*pair) for name, pair in functions.items()}
     if stats is not None:
@@ -8217,6 +8346,7 @@ def write_datapack(
     # Отдельные функции дворов выбирают листву независимо, сохраняя все повороты.
     maze_yard2_seed = random.Random(f"{build_seed}:{MAZE_YARD2_FUNCTION_NAME}").getrandbits(64)
     maze_yard3_seed = random.Random(f"{build_seed}:{MAZE_YARD3_FUNCTION_NAME}").getrandbits(64)
+    maze_yard4_seed = random.Random(f"{build_seed}:{MAZE_YARD4_FUNCTION_NAME}").getrandbits(64)
     bridge_length = random.Random(build_seed).randint(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH)
     forge = roll_forge_layout(random.Random(build_seed), flag_color)
     laboratory_crates = roll_laboratory_crates(random.Random(build_seed))
@@ -8245,6 +8375,7 @@ def write_datapack(
             MAZE_YARD_FUNCTION_NAME: generate_courtyard_commands(build_seed, face, MAZE_YARD_FUNCTION_NAME),
             MAZE_YARD2_FUNCTION_NAME: generate_courtyard_commands(maze_yard2_seed, face, MAZE_YARD2_FUNCTION_NAME),
             MAZE_YARD3_FUNCTION_NAME: generate_courtyard_commands(maze_yard3_seed, face, MAZE_YARD3_FUNCTION_NAME),
+            MAZE_YARD4_FUNCTION_NAME: generate_courtyard_commands(maze_yard4_seed, face, MAZE_YARD4_FUNCTION_NAME),
             COURTYARD5_FUNCTION_NAME: generate_courtyard_type5_commands(build_seed, face),
             COURTYARD2_FUNCTION_NAME: generate_courtyard_type2_commands(build_seed, face),
             STAIRCASE_FUNCTION_NAME: generate_staircase_type1_commands(face),
@@ -8843,6 +8974,7 @@ def _load_gui_settings(path: Path) -> dict:
                 else str(DEFAULT_GUI_SEED),
         "world": world if isinstance(world, str) and "\0" not in world else "",
         "highlights": [k for k in highlights if isinstance(k, str)] if isinstance(highlights, list) else [],
+        "interior": data.get("interior") is not False,
         **{key: data.get(key) is True for key in ("manual", "fill_under", "roof_exit")},
         **{key: data[key] if isinstance(data.get(key), str) and data[key] in choices
            else next(iter(choices)) for key, (_, choices) in APPEARANCE_FIELDS.items()},
@@ -9212,6 +9344,14 @@ def run_gui() -> None:
     roof_row.pack_start(Gtk.Label(label="Выход на крышу", xalign=0), True, True, 0)
     roof_row.pack_end(roof_exit, False, False, 0)
     options.add(roof_row)
+    interior_row = Gtk.Box(spacing=12)
+    interior = Gtk.Switch(valign=Gtk.Align.CENTER)
+    interior.get_accessible().set_name("Интерьер")
+    interior.set_tooltip_text("Добавить обстановку комнат и декор коридоров в лабиринте")
+    interior_row.pack_start(Gtk.Label(label="Интерьер", xalign=0), True, True, 0)
+    interior_row.pack_end(interior, False, False, 0)
+    options.add(interior_row)
+    interior.set_active(settings["interior"])
     fill_under.set_active(settings["fill_under"])
     roof_exit.set_active(settings["roof_exit"])
     panel.attach(options, 0, 9, 2, 1)
@@ -9235,7 +9375,7 @@ def run_gui() -> None:
             plan_summary.set_text(f"Этажей — {levels} · Комнат — {count}")
         estimate = estimate_operations(
             levels, count, seeded=bool(seed.get_text().strip()),
-            fill_under=fill_under.get_active(),
+            fill_under=fill_under.get_active(), interior=interior.get_active(),
         )
         icon = "⚠ " if estimate > COMMAND_LIMIT else ""
         forecast.set_text(f"{icon}Прогноз maze ≈ {estimate} / {COMMAND_LIMIT}")
@@ -9365,6 +9505,7 @@ def run_gui() -> None:
     rooms.connect("value-changed", update_forecast)
     seed.connect("changed", update_forecast)
     fill_under.connect("notify::active", update_forecast)
+    interior.connect("notify::active", update_forecast)
     update_forecast()
 
     footer = Gtk.Box(spacing=12)
@@ -9525,6 +9666,8 @@ def run_gui() -> None:
                             "--rooms", str(int(rooms.get_value()))])
         if fill_under.get_active():
             command.append("--fill-under")
+        if not interior.get_active():
+            command.append("--no-interior")
         if roof_exit.get_active():
             command.append("--roof-exit")
         if seed.get_text().strip():
@@ -9585,6 +9728,7 @@ def run_gui() -> None:
                 "seed": (auto_seed if planned else seed.get_text()).strip(),
                 **(auto_appearance if planned else _appearance_values(selectors)),
                 "fill_under": fill_under.get_active(),
+                "interior": interior.get_active(),
                 "roof_exit": roof_exit.get_active(),
                 "highlights": get_highlights(),
             })
@@ -9649,6 +9793,10 @@ def main() -> None:
             "общий цвет флагов, подушек и кроватей ("
             "по умолчанию случайный)"
         ),
+    )
+    parser.add_argument(
+        "--no-interior", dest="interior", action="store_false",
+        help="построить лабиринт без обстановки комнат и декора коридоров",
     )
     parser.add_argument(
         "--roof-exit", action="store_true",
@@ -9745,6 +9893,7 @@ def main() -> None:
             retry=ask_retry if args.gui_progress else None,
             stage=report_stage if args.gui_progress else _ignore_stage,
             floors=args.floors, room_plan=args.room_plan,
+            interior=args.interior,
             roof_exit=args.roof_exit, fill_under=args.fill_under, wall=args.wall, floor=args.floor_block,
             wood=args.wood, stairs=args.stairs,
         )
@@ -9801,6 +9950,7 @@ def main() -> None:
         f"/function {NAMESPACE}:{MAZE_YARD_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{MAZE_YARD2_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{MAZE_YARD3_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{MAZE_YARD4_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{COURTYARD5_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{STAIRCASE_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{STAIRCASE2_FUNCTION_NAME}, "

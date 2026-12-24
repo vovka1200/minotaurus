@@ -111,6 +111,21 @@ class CommandChecks(unittest.TestCase):
         self.assertGreater(estimate(3, 8, seeded=False), estimate(3, 8))
         self.assertGreater(estimate(3, 8, fill_under=True), estimate(3, 8))
 
+    def test_interior_forecast(self):
+        estimate = check.maze.estimate_operations
+        for seeded in (True, False):
+            for fill_under in (True, False):
+                options = dict(seeded=seeded, fill_under=fill_under)
+                full = estimate(3, 18, **options)
+                self.assertEqual(full, estimate(3, 18, interior=True, **options))
+                self.assertLess(estimate(3, 18, interior=False, **options), full)
+
+        # Без интерьера игра всё ещё выбирает факелы в коридорах.
+        self.assertGreater(
+            estimate(3, 18, seeded=False, fill_under=False, interior=False),
+            estimate(3, 18, seeded=True, fill_under=False, interior=False),
+        )
+
     def test_generation_confirmation(self):
         with patch.object(check.maze, "_confirm_action", return_value=False) as confirm:
             self.assertTrue(check.maze._confirm_generation(None, None, 65536))
