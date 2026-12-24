@@ -966,12 +966,29 @@ class ArmoryTests(unittest.TestCase):
                     self.assertNotIn("oak_button", dict(chest["items"]))
 
     def test_adventure_button_matches_every_wall_material(self):
-        chest = maze.warehouse_chest_items_snbt([("oak_button", 1)])
-        for wall in maze.WALL_BLOCKS:
-            with self.subTest(wall=wall):
-                materials = maze._material_map(wall, "sandstone", "birch")
-                text = maze._function_text([chest], materials)
-                self.assertIn('"minecraft:can_place_on":{blocks:"minecraft:' + wall + '"}', text)
+        rng = random.Random(42)
+        layouts = {
+            "library": maze.roll_library_layout(rng, 9, 9),
+            "warehouse": maze.roll_warehouse_layout(rng, 9, 9),
+            "kitchen": maze.roll_kitchen_layout(rng),
+            "armory": maze.roll_armory_layout(rng),
+        }
+        for kind, layout in layouts.items():
+            room = {"type": kind, kind: layout, "face": "east", "origin": (0, 0, 0)}
+            rooms = [room]
+            if kind != "armory":
+                rooms.append({"type": "armory", "armory": {}})
+            maze.distribute_door_buttons(rooms, rng)
+            commands = maze._room_build_commands(room, rng)
+            for wall in maze.WALL_BLOCKS:
+                with self.subTest(room=kind, wall=wall):
+                    materials = maze._material_map(wall, "sandstone", "birch")
+                    text = maze._function_text(commands, materials)
+                    self.assertEqual(text.count('id:"minecraft:oak_button"'), 1)
+                    self.assertRegex(
+                        text, r'minecraft:chest\[.*id:"minecraft:oak_button",count:1,Slot:\d+b,'
+                        r'components:\{"minecraft:can_place_on":\{blocks:"minecraft:' + wall + '"}}',
+                    )
 
     def test_adventure_button_and_standalone_armory(self):
         library = maze.library_chest_nbt({
