@@ -26,6 +26,7 @@ ROOM_STYLES = {
     "courtyard_type1": ("Двор 1", "#85c43e"),
     "courtyard_type3": ("Двор 3", "#589d27"),
     "courtyard_type4": ("Двор 4", "#b2cb42"),
+    "courtyard_maze_type5": ("Лабиринт 5 «Заросший»", "#53732a"),
     "courtyard_maze_type4": ("Двор-лабиринт 4", "#39775e"),
     "courtyard_maze_type3": ("Двор-лабиринт 3", "#154c32"),
     "courtyard_maze_type2": ("Двор-лабиринт 2", "#246939"),

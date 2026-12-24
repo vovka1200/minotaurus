@@ -53,6 +53,15 @@ class CrateTests(unittest.TestCase):
 
 
 class WarehouseTests(unittest.TestCase):
+    def test_one_trapdoor_per_warehouse(self):
+        for width, length in product(range(7, 11), repeat=2):
+            layout = maze.roll_warehouse_layout(random.Random(width * length), width, length)
+            commands = maze.warehouse_structure_commands("east", (0, 0), layout)
+            text = "\n".join(commands)
+            self.assertEqual(text.count('id:"minecraft:oak_trapdoor"'), 1)
+            self.assertIn('id:"minecraft:oak_trapdoor",count:1,', text)
+            self.assertIn('"minecraft:can_place_on":{blocks:"#minecraft:leaves"}', text)
+
     def test_ceiling_cobwebs(self):
         counts = set()
         for width, length in product(range(7, 11), repeat=2):
@@ -362,7 +371,8 @@ class RoomPlanTests(unittest.TestCase):
         self.assertNotIn("minecraft:chest", "\n".join(armory))
 
     def test_yards_without_interior(self):
-        for kind, size in [(maze.COURTYARD_FUNCTION_NAME, 9), (maze.MAZE_YARD4_FUNCTION_NAME, 13)]:
+        for kind, size in [(maze.COURTYARD_FUNCTION_NAME, 9), (maze.MAZE_YARD4_FUNCTION_NAME, 13),
+                           (maze.MAZE_YARD5_FUNCTION_NAME, 13)]:
             def ground(interior):
                 return maze.courtyard_ground_commands(
                     "east", (0, 0), size, size, "left", random.Random(42), kind, interior=interior
@@ -370,7 +380,10 @@ class RoomPlanTests(unittest.TestCase):
             plants = re.compile(r"minecraft:(short_grass|tall_grass|poppy|dandelion|cornflower|oxeye_daisy)")
             full = ground(True)
             self.assertTrue(any(map(plants.search, full)))
-            self.assertEqual(ground(False), [line for line in full if not plants.search(line)])
+            bare = ground(False)
+            self.assertFalse(any(map(plants.search, bare)))
+            if kind != maze.MAZE_YARD5_FUNCTION_NAME:
+                self.assertEqual(bare, [line for line in full if not plants.search(line)])
 
     def test_maze_without_interior(self):
         rows = [("bedroom", None, 1), ("kitchen", None, 1), ("pantry", (3, 3), 1)]
@@ -539,6 +552,18 @@ class RoomPlanTests(unittest.TestCase):
 
 
 class MaterialTests(unittest.TestCase):
+    def test_trapdoor_wood(self):
+        yard = maze.generate_courtyard_commands(42, "east", maze.MAZE_YARD5_FUNCTION_NAME)
+        warehouse = maze.generate_warehouse_commands(42, "east")
+        for wood in maze.WOOD_TYPES:
+            with self.subTest(wood=wood):
+                materials = maze._material_map("bricks", "birch_planks", wood)
+                block = ("oak" if wood == "default" else wood) + "_trapdoor"
+                self.assertIn(f"minecraft:{block}[facing=", maze._function_text(yard, materials))
+                chest = maze._function_text(warehouse, materials)
+                self.assertEqual(chest.count(f'id:"minecraft:{block}",count:1,'), 1)
+                self.assertIn('"minecraft:can_place_on":{blocks:"#minecraft:leaves"}', chest)
+
     def test_stair_material(self):
         from maze_preview import surface_blocks
 
@@ -1789,10 +1814,11 @@ class FloorTests(unittest.TestCase):
             for seed in range(10):
                 commands = maze.generate_courtyard_commands(seed, "east", kind)
                 materials = {cmd.split()[-1] for cmd in commands if cmd.endswith(PATH_BLOCKS)}
-                self.assertEqual(len(materials), 0 if kind == maze.MAZE_YARD3_FUNCTION_NAME else 1)
+                self.assertEqual(len(materials), 0 if kind in (maze.MAZE_YARD3_FUNCTION_NAME, maze.MAZE_YARD5_FUNCTION_NAME) else 1)
                 seen.update(materials)
             expected = {
                 maze.MAZE_YARD3_FUNCTION_NAME: set(),
+                maze.MAZE_YARD5_FUNCTION_NAME: set(),
                 maze.MAZE_YARD4_FUNCTION_NAME: {"minecraft:dirt_path"},
             }.get(kind, set(PATH_BLOCKS))
             self.assertEqual(seen, expected)
@@ -1939,7 +1965,8 @@ class FloorTests(unittest.TestCase):
                      tuple(i * cols + cols - 1 for i in middle))
             for exit_nodes in exits:
                 with self.subTest(rows=rows, cols=cols, exit_nodes=exit_nodes):
-                    edges = maze._hedge_tree(rows, cols, entrance, exit_nodes, random.Random(42))
+                    main, thresholds, branches = maze._hedge_tree(rows, cols, entrance, exit_nodes, random.Random(42))
+                    edges = main + thresholds + branches
                     self.assertEqual(len(edges), rows * cols - 1)
                     graph = [[] for _ in range(rows * cols)]
                     for a, b in edges:
@@ -2013,6 +2040,172 @@ class FloorTests(unittest.TestCase):
                     pending.extend(((x+1, z), (x-1, z), (x, z+1), (x, z-1)))
             self.assertFalse(paths)
         self.assertGreater(len(varieties), 1)
+
+    def test_overgrown_jump_count(self):
+        def corner(node):
+            return 0, node * 5
+
+        for length in range(3, 25):
+            route = [(i, i + 1) for i in range(length)]
+            branches = [(length, length + 1), (length + 1, length + 2)]
+            for interior in (False, True):
+                bushes, _, _ = maze._overgrown_bushes(
+                    route, branches, corner, 3, 4, random.Random(length), interior)
+                # Второй блок от центра узла попадает в заросли любой длины.
+                centers = [bushes.get((1, i * 5 + 3), ()) for i, _ in route + branches]
+                self.assertEqual(sum(0 in levels for levels in centers), 3 * (length // 3))
+                self.assertEqual(sum(1 in levels and 0 not in levels for levels in centers),
+                                 1 + int(interior))
+
+    def test_overgrown_obstacle_shapes(self):
+        depths = set()
+        for seed in range(60):
+            def corner(node):
+                return (node // 3) * 5, (node % 3) * 5
+
+            bushes, hatch, direction = maze._overgrown_bushes(
+                [(0, 1), (1, 2)], [(4, 3)], corner, 3, 4, random.Random(seed), True)
+            self.assertEqual(direction, "north")
+            self.assertNotIn(hatch, bushes)
+            self.assertEqual(hatch[0], 6)
+            # У ответвления от (6, 6) до (6, 1) люк сразу за последним рядом.
+            tunnel = sorted(r for (f, r), ys in bushes.items() if f == 6 and 0 not in ys)
+            depths.add(len(tunnel))
+            self.assertEqual(tunnel, list(range(hatch[1] + 1, hatch[1] + 1 + len(tunnel))))
+            self.assertTrue(all(set(ys) == {1, 2, 3} for (f, r), ys in bushes.items() if f == 6))
+            for start in (1, 6):
+                profile = [len(bushes.get((1, start + i), ())) for i in range(1, 5)]
+                filled = [h for h in profile if h]
+                self.assertIn(filled, ([1], [1, 1], [1, 2, 1], [3], [3, 3], [3, 3, 3]))
+        self.assertEqual(depths, {1, 2, 3})
+
+    def test_overgrown_maze(self):
+        kind = maze.MAZE_YARD5_FUNCTION_NAME
+        walls = {(y, "leaf") for y in range(4)}
+        crawl = walls - {(0, "leaf")}
+        jump = {(0, "leaf")}
+        high = {(0, "leaf"), (1, "leaf")}
+        short = {(0, "short_grass")}
+        tall = {(0, "tall_grass[half=lower]"), (1, "tall_grass[half=upper]")}
+        for seed, option in enumerate(maze.courtyard_options(kind)):
+            face = maze.DIR_ORDER[seed % 4]
+            room = maze._room_geometry(kind, face, (0, 0), *option)
+            start, end = [door["cell"] for door in room["doors"]]
+            for interior in (False, True):
+                commands = maze.courtyard_ground_commands(
+                    face, (0, 0), *option, random.Random(seed), kind, interior=interior)
+                columns = {cell: set() for cell in room["interior"]}
+                hatches = []
+                for cmd in commands[1:]:
+                    x, y, z = (int(v[1:]) for v in cmd.split()[1:4])
+                    if "oak_trapdoor" in cmd:
+                        self.assertEqual(y, 1)
+                        direction = re.search(r"facing=(\w+)", cmd)[1]
+                        dx, dz = maze.DIR_VECTORS[direction]
+                        hatches.append(((x, z), (x-dx, z-dz)))
+                    elif y >= 0:
+                        block = "leaf" if "_leaves" in cmd else cmd.split()[-1].removeprefix("minecraft:")
+                        columns[x, z].add((y, block))
+                ground = (short, tall) if interior else (set(),)
+                heights = {start: 0, end: 0}
+                for cell, column in columns.items():
+                    self.assertIn(column, (walls, crawl, jump, high, *ground))
+                    if column != walls:
+                        heights[cell] = len(column) if column in (jump, high) else 0
+                self.assertIn(jump, columns.values())
+                if interior:
+                    self.assertIn(tall, columns.values())
+                    self.assertIn(short, columns.values())
+
+                def reach(origin, allow_crawl):
+                    seen = {origin}
+                    queue = [origin]
+                    for x, z in queue:
+                        for cell in ((x+1, z), (x-1, z), (x, z+1), (x, z-1)):
+                            if cell in seen or cell not in heights:
+                                continue
+                            # В лаз входим и выходим на уровне земли.
+                            crawling = columns.get(cell) == crawl or columns.get((x, z)) == crawl
+                            if crawling and not allow_crawl:
+                                continue
+                            if abs(heights[cell] - heights[x, z]) <= (0 if crawling else 1):
+                                seen.add(cell)
+                                queue.append(cell)
+                    return seen
+
+                reachable = reach(start, False)
+                self.assertEqual(end in reachable, not interior)
+                self.assertIn(end, reach(start, True))
+                self.assertIn(start, reach(end, True))
+                self.assertEqual(len(hatches), 1)
+                hatch, opening = hatches[0]
+                self.assertEqual(columns[opening], crawl)
+                self.assertEqual(columns[hatch], short if interior else set())
+                self.assertNotIn(hatch, reachable)
+                self.assertIn(hatch, reach(start, True))
+
+    def test_trapdoor_access(self):
+        def room(kind, *cells):
+            return dict(type=kind, floor_y=0, doors=[dict(cell=(x, 0), used=True) for x in cells])
+
+        def supply(x):
+            return dict(room("warehouse", x), warehouse={"chests": [{"items": [("oak_trapdoor", 1)]}]})
+
+        yard = room(maze.MAZE_YARD5_FUNCTION_NAME, 1, 2)
+        plan = [yard, room("corridor_type2", 1, 3, 4), supply(3), supply(4)]
+        self.assertEqual(maze.distribute_trapdoors(plan), [(1, "после")])
+        plan.extend([room(maze.MAZE_YARD5_FUNCTION_NAME, 2, 5), supply(5)])
+        self.assertEqual(maze.distribute_trapdoors(plan), [(1, "после"), (1, "до")])
+        plan.append(room(maze.STAIRCASE_FUNCTION_NAME, 2))
+        self.assertFalse(maze.distribute_trapdoors(plan + [dict(supply(2), floor_y=maze.FLOOR_HEIGHT)]))
+        plan[-1].update(type=maze.STAIRCASE2_FUNCTION_NAME, face="east", origin=(0, 1))
+        plan[-1]["doors"][0]["cell"] = (2, 0)
+        upper = dict(room("corridor_type4", 3, 6), floor_y=maze.FLOOR_HEIGHT)
+        upper["doors"][0]["extra_cells"] = [(2, 0)]
+        self.assertFalse(maze.distribute_trapdoors(plan + [upper, dict(supply(6), floor_y=maze.FLOOR_HEIGHT)]))
+        empty = dict(room("armory", 6), floor_y=maze.FLOOR_HEIGHT, armory={})
+        self.assertEqual(len(maze.distribute_trapdoors(plan + [upper, empty])), 2)
+        library = dict(room("library", 6), floor_y=maze.FLOOR_HEIGHT,
+                       library={"chest": {"items": [("arrow", 1)]}})
+        for _ in range(2):
+            self.assertFalse(maze.distribute_trapdoors(plan + [upper, library]))
+        self.assertEqual(library["library"]["chest"]["items"], [("arrow", 1), ("oak_trapdoor", 1)])
+
+    def test_spare_trapdoors(self):
+        def room(kind, *cells, **layout):
+            return dict(type=kind, floor_y=0, **layout,
+                        doors=[dict(cell=(x, 0), used=True) for x in cells])
+
+        yard = room(maze.MAZE_YARD5_FUNCTION_NAME, 1, 2)
+        kitchen = room("kitchen", 1, 3, kitchen={"chests": [{"items": [("bread", 3)]}]})
+        warehouse = room("warehouse", 3, warehouse={"chests": [{"items": [("oak_trapdoor", 1)]}]})
+        for kind in ("bedroom", "laboratory"):
+            target = room(kind, 2, face="east", origin=(0, 0), bed_color="red",
+                          chest_loot=("bow", "bread", 2))
+            rooms = [kitchen, warehouse, yard, target]
+            for _ in range(2):
+                self.assertEqual(maze.distribute_trapdoors(rooms), [])
+            self.assertEqual(kitchen["kitchen"]["chests"][0]["items"], [("bread", 3)])
+            self.assertEqual(target["extra_items"], [("oak_trapdoor", 1)])
+            commands = maze._room_build_commands(target, random.Random(42))
+            text = maze._function_text(commands, maze._material_map("bricks", "planks", "spruce"))
+            self.assertEqual(text.count('id:"minecraft:spruce_trapdoor",count:1,'), 1)
+            self.assertIn('"minecraft:can_place_on":{blocks:"#minecraft:leaves"}', text)
+
+    def test_retry_missing_trapdoor(self):
+        retry = Mock(return_value=True)
+        progress = []
+        def search(distribution, transitions, count, face, rng, color, report, *args, **kwargs):
+            report(1000, 1000)
+            return [[]]
+        with patch.object(maze, "_search_floor_plans", side_effect=search), patch.object(
+            maze, "distribute_trapdoors", side_effect=[[(1, "до")], []]
+        ), patch.object(maze, "_finish_maze_plan", return_value=([], 0)):
+            maze._plan_maze_for_build(42, "east", 9, floors=1, retry=retry,
+                                      progress=lambda n, total: progress.append((n, total)))
+        self.assertEqual(progress, [(1000, 1000), (2000, 2000)])
+        self.assertEqual(retry.call_count, 1)
+        self.assertIn("до двора на этаже 1", retry.call_args.args[0])
 
     def test_hedge_maze_type4(self):
         kind = maze.MAZE_YARD4_FUNCTION_NAME
@@ -2644,11 +2837,11 @@ class FloorTests(unittest.TestCase):
 
     def test_rooms_scale_courtyards_and_bridges(self):
         for rooms, yards, bridges in (
-            (9, 9, [0, 1, 1, 1, 1]),
-            (12, 9, [0, 1, 1]),
-            (13, 10, [0, 2, 1]),
-            (17, 11, [0, 2, 2]),
-            (17, 11, [0]),
+            (9, 10, [0, 1, 1, 1, 1]),
+            (12, 10, [0, 1, 1]),
+            (13, 11, [0, 2, 1]),
+            (17, 12, [0, 2, 2]),
+            (17, 12, [0]),
         ):
             rng = random.Random(42)
             specs = maze._floor_rooms(rooms, len(bridges), rng)
