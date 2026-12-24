@@ -10,7 +10,7 @@
 
 ### Скачать проект
 
-[Скачайте ZIP-архив с GitHub](https://github.com/vovka1200/minotaurus/archive/refs/tags/0.6.zip) и распакуйте его. Откройте терминал в папке `minotaurus-0.6`, где лежит `minotaurus.py`. Для графического интерфейса нужны и другие файлы из архива, поэтому оставьте их вместе.
+[Скачайте ZIP-архив с GitHub](https://github.com/vovka1200/minotaurus/archive/refs/heads/main.zip) и распакуйте его. Откройте терминал в папке `minotaurus-main`, где лежит `minotaurus.py`. Для графического интерфейса нужны и другие файлы из архива, поэтому оставьте их вместе.
 
 Если у вас установлен Git, выполните эти команды для скачивания проекта.
 
@@ -19,20 +19,15 @@ git clone https://github.com/vovka1200/minotaurus.git
 cd minotaurus
 ```
 
-### Ubuntu и Debian · запуск с окном
+### Linux · запуск с окном
 
-Установите зависимости один раз. Нужен Python 3.10 или новее.
-
-```bash
-sudo apt update
-sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0
-```
-
-Запускайте программу из папки проекта системным Python.
+В распакованной папке выполните одну команду. Она работает и в том случае, если при распаковке потерялось право на выполнение файла.
 
 ```bash
-/usr/bin/python3 minotaurus.py
+bash run.sh
 ```
+
+Нужен Python 3.10 или новее. На Ubuntu и Debian скрипт предложит установить недостающие зависимости через `sudo apt-get`. Для подтверждения введите `д` и нажмите Enter. В других дистрибутивах установите Python 3, GTK 3, PyGObject с поддержкой Cairo и библиотеку OpenGL через пакетный менеджер системы.
 
 Выберите режим генерации комнат.
 
@@ -61,7 +56,7 @@ py -3 minotaurus.py --seed 42
 В Linux запустите сборку из терминала.
 
 ```bash
-python3 minotaurus.py --seed 42
+bash run.sh --seed 42
 ```
 
 Скопируйте созданную папку `dist/minotaurus` целиком в `datapacks` внутри папки мира. Если каталога `datapacks` ещё нет, создайте его. По умолчанию миры находятся в `%APPDATA%\.minecraft\saves` в Windows и `~/.minecraft/saves` в Linux. Для установки сразу в мир используйте [параметр `--world`](#командная-строка).
