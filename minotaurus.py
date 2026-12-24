@@ -7699,6 +7699,7 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
                 if index in supports and high == _vertical_bounds(placements[index])[0] - 1:
                     gaps[index][x, z] = low
     commands = []
+    pillars = []
     for index in sorted(square_yards & blocked):
         room = placements[index]
         free = gaps.pop(index, {})
@@ -7713,8 +7714,8 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
         pillar = [(x, z) for x in range(cx - 1, cx + 2) for z in range(cz - 1, cz + 2)]
         if not all(cell in free for cell in pillar):
             continue
-        for cell in pillar:
-            fill_ranges[free[cell], top].append(cell)
+        # Столб заканчивается там, где перестаёт помещаться целиком.
+        pillars.append((max(free[cell] for cell in pillar), top, pillar))
 
         # Четыре стороны юбки, каждая включает один внешний угол.
         for facing, (dx, dz, rx, rz) in FACE_VECTORS.items():
@@ -7728,17 +7729,21 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
                 commands.append(f"setblock ~{x} ~{top} ~{z} minecraft:{stair}")
 
     # Между границами промежутков сечение кладки постоянно.
-    # Оставляем только клетки, входящие хотя бы в один квадрат 2×2.
-    levels = sorted({y for low, high in fill_ranges for y in (low, high + 1)})
+    levels = {y for low, high in fill_ranges for y in (low, high + 1)}
+    levels.update(y for low, high, _ in pillars for y in (low, high + 1))
     rows = defaultdict(list)
     active = {}
-    for y in levels:
+    for y in sorted(levels):
         layer = {cell for (low, high), cells in fill_ranges.items()
                  if low <= y <= high for cell in cells}
-        wide = set()
-        for x, z in layer:
-            if (x + 1, z) in layer and (x, z + 1) in layer and (x + 1, z + 1) in layer:
-                wide.update(((x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)))
+        # Каждый проход увеличивает сторону проверяемого квадрата на один блок.
+        corners = layer
+        for _ in range(3):
+            corners = _wide_cells(corners)
+        wide = {(x + dx, z + dz) for x, z in corners for dx in range(4) for dz in range(4)}
+        for low, high, pillar in pillars:
+            if low <= y <= high:
+                wide.update(pillar)
         # Объединяем соседние по высоте участки и учитываем их как опору.
         for x, z in active.keys() - wide:
             bottom = active.pop((x, z))

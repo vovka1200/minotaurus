@@ -1683,16 +1683,15 @@ class FloorTests(unittest.TestCase):
 
         lower = room(0, (0, 0))
         lower["protected"] = {(0, 0), (1, 0)}
-        near = room(14, (2, 1), (3, 1), (2, 0), (3, 0))
-        far = room(14, (1, 2), (0, 2), (1, 3), (0, 3))
+        near = room(14, *product(range(2, 6), range(-2, 2)))
+        far = room(14, *product(range(4), range(2, 6)))
         higher = room(28, *near["footprint"])
         placements = [near, far, lower, higher]
         for material in ("stone", "air"):
             self.assertCountEqual(maze._fill_under_commands(placements, material), [
-                f"fill ~0 ~-2 ~2 ~1 ~11 ~2 {material}",
-                f"fill ~0 ~-2 ~3 ~1 ~11 ~3 {material}",
-                f"fill ~2 ~19 ~0 ~3 ~25 ~0 {material}",
-                f"fill ~2 ~19 ~1 ~3 ~25 ~1 {material}",
+                f"fill ~0 ~-2 ~{z} ~3 ~11 ~{z} {material}" for z in range(2, 6)
+            ] + [
+                f"fill ~2 ~19 ~{z} ~5 ~25 ~{z} {material}" for z in range(-2, 2)
             ])
 
     def test_extend_entrance_through_fill(self):
@@ -1747,27 +1746,36 @@ class FloorTests(unittest.TestCase):
         rooms = [upper, start]
         self.assertIs(maze._extend_entrance(rooms, "east"), rooms)
 
-    def test_fill_under_skips_one_block_strips(self):
+    def test_fill_under_skips_narrow_strips(self):
         upper = dict(type="bedroom", y=14, protected=set(), doors=[],
-                     footprint={(x, z) for x in range(2) for z in range(2)}
-                               | {(2, 0), (3, 0), (0, 2), (0, 3), (5, 5)})
+                     footprint={(x, z) for x in range(4) for z in range(4)}
+                               | {(4, 0), (4, 1), (4, 2), (0, 4), (5, 5)})
         lower = dict(type="bedroom", y=0, protected=set(), doors=[], footprint={(1, 1)})
         for material in ("stone", "air"):
             self.assertEqual(maze._fill_under_commands([upper, lower], material), [
-                f"fill ~0 ~5 ~{z} ~1 ~11 ~{z} {material}" for z in range(2)
+                f"fill ~0 ~5 ~{z} ~3 ~11 ~{z} {material}" for z in range(4)
             ])
+
+    def test_fill_under_skips_three_block_overhang_above_courtyard(self):
+        # Сид 42, 18 этажей. Кузница выступает за край двора на 3 блока.
+        yard = dict(type=maze.MAZE_YARD4_FUNCTION_NAME, y=0, doors=[], protected=set(),
+                    footprint=set(product(range(30, 70), range(-61, -17))))
+        forge = dict(type="forge", y=96, doors=[], protected=set(),
+                     footprint=set(product(range(41, 52), range(-64, -53))))
+        for material in ("stone", "air"):
+            self.assertEqual(maze._fill_under_commands([yard, forge], material),
+                             maze._fill_under_commands([yard], material))
 
     def test_fill_under_leaves_entire_gap_above_courtyard(self):
         for kind in maze.MAZE_COURTYARD_TYPES:
             def level(room_type, y):
-                return dict(type=room_type, y=y, footprint={(0, 0), (1, 0), (0, 1), (1, 1)}, protected=set(), doors=[])
+                return dict(type=room_type, y=y, protected=set(), doors=[],
+                            footprint=set(product(range(4), repeat=2)))
 
             rooms = [level(kind, 7), level("bedroom", 35), level("bedroom", 49)]
             self.assertEqual(maze._fill_under_commands(rooms, "stone"), [
-                "fill ~0 ~-2 ~0 ~1 ~4 ~0 stone",
-                "fill ~0 ~-2 ~1 ~1 ~4 ~1 stone",
-                "fill ~0 ~40 ~0 ~1 ~46 ~0 stone",
-                "fill ~0 ~40 ~1 ~1 ~46 ~1 stone",
+                f"fill ~0 ~{lo} ~{z} ~3 ~{hi} ~{z} stone"
+                for lo, hi in ((-2, 4), (40, 46)) for z in range(4)
             ], kind)
 
     def test_square_yards_follow_fill_switch(self):
@@ -2725,10 +2733,12 @@ class FloorTests(unittest.TestCase):
         neighbor = dict(type="bedroom", y=7, doors=[], protected=set(), footprint={(8, 1)})
         rooms.append(neighbor)
         self.assertEqual(maze._fill_under_commands(rooms, "minecraft:stone_bricks"), [])
-        neighbor["footprint"].update({(8, 0), (9, 0), (9, 1)})
+        neighbor["footprint"].update(product(range(8, 12), range(-1, 2)))
+        self.assertEqual(maze._fill_under_commands(rooms, "minecraft:stone_bricks"), [])
+        neighbor["footprint"].update((x, -2) for x in range(8, 12))
         build = maze._fill_under_commands(rooms, "minecraft:stone_bricks")
         self.assertEqual(sum("stone_brick_stairs" in c for c in build), 4)
-        self.assertIn("fill ~8 ~-2 ~1 ~9 ~4 ~1 minecraft:stone_bricks", build)
+        self.assertIn("fill ~8 ~-2 ~1 ~11 ~4 ~1 minecraft:stone_bricks", build)
         self.assertEqual(maze._fill_under_commands(rooms, "minecraft:air"),
                          [c.rsplit(" ", 1)[0] + " minecraft:air" for c in build])
         # Отменённое заполнение соседа опорой не считается.
