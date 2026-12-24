@@ -400,7 +400,7 @@ class RoomPlanTests(unittest.TestCase):
         floor, = maze.planned_floors([rows], random.Random(1))
         expected = Counter({(kind, *size): count for kind, size, count in rows})
         for _ in range(2):
-            rooms = maze._try_plan_maze(6, "east", random.Random(5), floor_types=floor)
+            rooms = maze._try_plan_maze(6, "east", random.Random(4), floor_types=floor)
             self.assertEqual(expected, Counter(
                 (r["type"], r["width"], r["length"]) for r in rooms
                 if r["type"] in maze.MAZE_ROOM_TYPES
@@ -1208,8 +1208,8 @@ class FloorTests(unittest.TestCase):
         rng = random.Random(44)
         color = rng.choice(maze.BANNER_COLORS)
         floor = maze._floor_rooms(30, 1, rng)[0]
-        # Воспроизводим успешную попытку №59 без расчёта остальных планов.
-        seeds = [rng.getrandbits(64) for _ in range(59)]
+        # Воспроизводим успешную попытку №18 без расчёта остальных планов.
+        seeds = [rng.getrandbits(64) for _ in range(18)]
         plan = maze._try_plan_maze(30, "east", random.Random(seeds[-1]), color, floor)
         self.assertIsNotNone(plan)
         rooms = Counter(r["type"] for r in plan if r["type"] in maze.MAZE_ROOM_TYPES)
@@ -1692,9 +1692,10 @@ class FloorTests(unittest.TestCase):
             for seed in range(10):
                 commands = maze.generate_courtyard_commands(seed, "east", kind)
                 materials = {cmd.split()[-1] for cmd in commands if cmd.endswith(PATH_BLOCKS)}
-                self.assertEqual(len(materials), 1)
+                self.assertEqual(len(materials), 0 if kind == maze.MAZE_YARD3_FUNCTION_NAME else 1)
                 seen.update(materials)
-            self.assertEqual(seen, set(PATH_BLOCKS))
+            expected = set() if kind == maze.MAZE_YARD3_FUNCTION_NAME else set(PATH_BLOCKS)
+            self.assertEqual(seen, expected)
 
     def test_courtyard_variants(self):
         options = maze.courtyard_options()
@@ -1866,6 +1867,45 @@ class FloorTests(unittest.TestCase):
                     pending.extend(((x+1, z), (x-1, z), (x, z+1), (x, z-1)))
             self.assertFalse(paths)
         self.assertGreater(len(varieties), 1)
+
+    def test_hedge_maze_type3(self):
+        from maze_preview import surface_blocks
+
+        kind = maze.MAZE_YARD3_FUNCTION_NAME
+        options = maze.courtyard_options(kind)
+        self.assertEqual(options, [(2 * length, 2 * width, side) for length, width, side in
+                                   maze.courtyard_options(maze.MAZE_YARD_FUNCTION_NAME)])
+        plants = set()
+        for seed, option in enumerate(options):
+            face = maze.DIR_ORDER[seed % 4]
+            room = maze._room_geometry(kind, face, (0, 0), *option)
+            doors = {door["cell"] for door in room["doors"]}
+            commands = maze.courtyard_ground_commands(face, (0, 0), *option, random.Random(seed), kind)
+            ground = [cmd for cmd in commands if cmd.endswith("minecraft:grass_block")]
+            lawn = {(x, z) for x, y, z, _, _ in surface_blocks(ground, "") if y == -1}
+            self.assertEqual(lawn, room["interior"] | doors)
+            bushes = set()
+            for cmd in commands:
+                if "_leaves" in cmd:
+                    bushes.add(tuple(int(v[1:]) for v in cmd.split()[1:4]))
+                elif cmd not in ground:
+                    plants.add(cmd.split()[-1].removeprefix("minecraft:"))
+            hedge = {(x, z) for x, y, z in bushes}
+            self.assertTrue(hedge)
+            self.assertEqual(bushes, {(x, y, z) for x, z in hedge for y in range(3)})
+            paths = room["interior"] - hedge
+            squares = [{(x+i, z+j) for i in range(2) for j in range(2)} for x, z in paths]
+            self.assertEqual(paths, set().union(*(square for square in squares if square <= paths)))
+            paths.update(doors)
+            pending = [next(iter(doors))]
+            while pending:
+                x, z = pending.pop()
+                if (x, z) in paths:
+                    paths.remove((x, z))
+                    pending.extend(((x+1, z), (x-1, z), (x, z+1), (x, z-1)))
+            self.assertFalse(paths)
+        self.assertIn("short_grass", plants)
+        self.assertIn("poppy", plants)
 
     def test_hedge_maze_type2(self):
         low, high = maze.MAZE_YARD_FUNCTION_NAME, maze.MAZE_YARD2_FUNCTION_NAME
@@ -2411,11 +2451,11 @@ class FloorTests(unittest.TestCase):
 
     def test_rooms_scale_courtyards_and_bridges(self):
         for rooms, yards, bridges in (
-            (9, 7, [0, 1, 1, 1, 1]),
-            (12, 7, [0, 1, 1]),
-            (13, 8, [0, 2, 1]),
-            (17, 9, [0, 2, 2]),
-            (17, 9, [0]),
+            (9, 8, [0, 1, 1, 1, 1]),
+            (12, 8, [0, 1, 1]),
+            (13, 9, [0, 2, 1]),
+            (17, 10, [0, 2, 2]),
+            (17, 10, [0]),
         ):
             rng = random.Random(42)
             specs = maze._floor_rooms(rooms, len(bridges), rng)

@@ -116,7 +116,8 @@ COURTYARD4_FUNCTION_NAME = "courtyard_type4"
 COURTYARD5_FUNCTION_NAME = "courtyard_type5"
 MAZE_YARD_FUNCTION_NAME = "courtyard_maze_type1"
 MAZE_YARD2_FUNCTION_NAME = "courtyard_maze_type2"
-HEDGE_HEIGHTS = {MAZE_YARD_FUNCTION_NAME: 1, MAZE_YARD2_FUNCTION_NAME: 2}
+MAZE_YARD3_FUNCTION_NAME = "courtyard_maze_type3"
+HEDGE_HEIGHTS = {MAZE_YARD_FUNCTION_NAME: 1, MAZE_YARD2_FUNCTION_NAME: 2, MAZE_YARD3_FUNCTION_NAME: 3}
 LEAF_TYPES = ("oak", "birch", "spruce", "jungle", "acacia", "dark_oak")
 FOUR_WAY_COURTYARDS = (COURTYARD3_FUNCTION_NAME, COURTYARD5_FUNCTION_NAME)
 COURTYARD_EXITS = ("far", "left", "right")
@@ -452,6 +453,7 @@ MAZE_COURTYARD_TYPES = {
     COURTYARD5_FUNCTION_NAME: "Двор тип 5",
     MAZE_YARD_FUNCTION_NAME: "Лабиринт 1",
     MAZE_YARD2_FUNCTION_NAME: "Лабиринт 2",
+    MAZE_YARD3_FUNCTION_NAME: "Лабиринт 3",
 }
 MAZE_CORRIDOR_ROOM_TYPES = (
     "corridor_type1",
@@ -4544,7 +4546,7 @@ def courtyard_sides(side: CourtyardSides) -> tuple[str, ...]:
 
 def courtyard_options(kind=COURTYARD_FUNCTION_NAME):
     if kind in HEDGE_HEIGHTS:
-        sizes = range(5, 12, 2)
+        sizes = range(10, 23, 4) if kind == MAZE_YARD3_FUNCTION_NAME else range(5, 12, 2)
         return [(length, width, side) for length in sizes for width in sizes
                 for side in COURTYARD_EXITS]
     if kind == COURTYARD4_FUNCTION_NAME:
@@ -4662,16 +4664,20 @@ def fountain_commands(p, size, path):
     return commands
 
 
-def hedge_maze_commands(p, bounds, exit_cell, path, rng, height):
+def hedge_maze_commands(p, bounds, exit_cell, rng, kind):
     f0, f1, r0, r1 = bounds
+    scale = 2 if kind == MAZE_YARD3_FUNCTION_NAME else 1
+    height = HEDGE_HEIGHTS[kind]
+    path = "minecraft:grass_block" if scale == 2 else rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
     leaves = rng.choice(LEAF_TYPES)
     # Обход в глубину по сетке с шагом два. Между соседними узлами убираем куст.
-    stack = [(f0, r0)]
+    rows, cols = (f1 - f0 + 1) // scale, (r1 - r0 + 1) // scale
+    stack = [(0, 0)]
     passages = set(stack)
     while stack:
         f, r = stack[-1]
         options = [(a, b) for a, b in ((f-2, r), (f+2, r), (f, r-2), (f, r+2))
-                   if f0 <= a <= f1 and r0 <= b <= r1 and (a, b) not in passages]
+                   if 0 <= a < rows and 0 <= b < cols and (a, b) not in passages]
         if not options:
             stack.pop()
             continue
@@ -4681,15 +4687,25 @@ def hedge_maze_commands(p, bounds, exit_cell, path, rng, height):
         stack.append((a, b))
 
     # Середина стены может попасть между двумя узлами сетки.
-    for f, r in ((1, 0), exit_cell):
-        passages.add((f, r))
-        passages.add((min(max(f, f0), f1), min(max(r, r0), r1)))
-    commands = [f"setblock {p(f, -1, r)} {path}" for f, r in sorted(passages)]
+    doors = ((1, 0), exit_cell)
+    for f, r in doors:
+        passages.add(((min(max(f, f0), f1) - f0) // scale,
+                      (min(max(r, r0), r1) - r0) // scale))
+    passages = {(f0 + row * scale + df, r0 + col * scale + dr)
+                for row, col in passages for df in range(scale) for dr in range(scale)}
+    # Внутри газон уже уложен. Дёрн добавляем только под проёмами.
+    paving = doors if scale == 2 else sorted(passages.union(doors))
+    commands = [f"setblock {p(f, -1, r)} {path}" for f, r in paving]
     for f in range(f0, f1 + 1):
         for r in range(r0, r1 + 1):
             if (f, r) not in passages:
                 for y in range(height):
                     commands.append(f"setblock {p(f, y, r)} minecraft:{leaves}_leaves[persistent=true]")
+            elif scale == 2:
+                roll = rng.random()
+                if roll < 0.15:
+                    plant = rng.choice(("poppy", "dandelion", "cornflower", "oxeye_daisy")) if roll < 0.03 else "short_grass"
+                    commands.append(f"setblock {p(f, 0, r)} minecraft:{plant}")
     return commands
 
 
@@ -4708,9 +4724,9 @@ def courtyard_ground_commands(
         f"fill {p(f0, -1, r0)} {p(f1, -1, r1)} minecraft:grass_block"
         for f0, f1, r0, r1 in inner
     ]
-    path = rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
     if kind in HEDGE_HEIGHTS:
-        return commands + hedge_maze_commands(p, inner[0], exits[0], path, rng, HEDGE_HEIGHTS[kind])
+        return commands + hedge_maze_commands(p, inner[0], exits[0], rng, kind)
+    path = rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
     commands.append(f"fill {p(1, -1, 0)} {p(mid, -1, 0)} {path}")
     sides = courtyard_sides(side)
     for exit_f, exit_r in exits:
@@ -6312,6 +6328,7 @@ ROOM_LABELS.update({
     COURTYARD5_FUNCTION_NAME: "Фонтан",
     MAZE_YARD_FUNCTION_NAME: "Двор-лабиринт тип 1",
     MAZE_YARD2_FUNCTION_NAME: "Двор-лабиринт тип 2",
+    MAZE_YARD3_FUNCTION_NAME: "Двор-лабиринт тип 3",
 })
 ROOM_SIZES = {
     "bedroom": [(3, 3)],
@@ -8199,6 +8216,7 @@ def write_datapack(
     variants: dict[str, dict[str, list[str]]] = {}
     # Отдельные функции дворов выбирают листву независимо, сохраняя все повороты.
     maze_yard2_seed = random.Random(f"{build_seed}:{MAZE_YARD2_FUNCTION_NAME}").getrandbits(64)
+    maze_yard3_seed = random.Random(f"{build_seed}:{MAZE_YARD3_FUNCTION_NAME}").getrandbits(64)
     bridge_length = random.Random(build_seed).randint(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH)
     forge = roll_forge_layout(random.Random(build_seed), flag_color)
     laboratory_crates = roll_laboratory_crates(random.Random(build_seed))
@@ -8226,6 +8244,7 @@ def write_datapack(
             COURTYARD4_FUNCTION_NAME: generate_courtyard_type4_commands(build_seed, face),
             MAZE_YARD_FUNCTION_NAME: generate_courtyard_commands(build_seed, face, MAZE_YARD_FUNCTION_NAME),
             MAZE_YARD2_FUNCTION_NAME: generate_courtyard_commands(maze_yard2_seed, face, MAZE_YARD2_FUNCTION_NAME),
+            MAZE_YARD3_FUNCTION_NAME: generate_courtyard_commands(maze_yard3_seed, face, MAZE_YARD3_FUNCTION_NAME),
             COURTYARD5_FUNCTION_NAME: generate_courtyard_type5_commands(build_seed, face),
             COURTYARD2_FUNCTION_NAME: generate_courtyard_type2_commands(build_seed, face),
             STAIRCASE_FUNCTION_NAME: generate_staircase_type1_commands(face),
@@ -9781,6 +9800,7 @@ def main() -> None:
         f"/function {NAMESPACE}:{COURTYARD4_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{MAZE_YARD_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{MAZE_YARD2_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{MAZE_YARD3_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{COURTYARD5_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{STAIRCASE_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{STAIRCASE2_FUNCTION_NAME}, "
