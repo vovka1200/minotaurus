@@ -117,6 +117,8 @@ COURTYARD3_FUNCTION_NAME = "courtyard_type3"
 COURTYARD4_FUNCTION_NAME = "courtyard_type4"
 COURTYARD5_FUNCTION_NAME = "courtyard_type5"
 MAZE_YARD_FUNCTION_NAME = "courtyard_maze_type1"
+MAZE_YARD2_FUNCTION_NAME = "courtyard_maze_type2"
+HEDGE_HEIGHTS = {MAZE_YARD_FUNCTION_NAME: 1, MAZE_YARD2_FUNCTION_NAME: 2}
 LEAF_TYPES = ("oak", "birch", "spruce", "jungle", "acacia", "dark_oak")
 FOUR_WAY_COURTYARDS = (COURTYARD3_FUNCTION_NAME, COURTYARD5_FUNCTION_NAME)
 COURTYARD_EXITS = ("far", "left", "right")
@@ -451,6 +453,7 @@ MAZE_COURTYARD_TYPES = {
     COURTYARD4_FUNCTION_NAME: "Двор тип 4",
     COURTYARD5_FUNCTION_NAME: "Двор тип 5",
     MAZE_YARD_FUNCTION_NAME: "Лабиринт 1",
+    MAZE_YARD2_FUNCTION_NAME: "Лабиринт 2",
 }
 MAZE_CORRIDOR_ROOM_TYPES = (
     "corridor_type1",
@@ -4479,7 +4482,7 @@ def courtyard_sides(side: CourtyardSides) -> tuple[str, ...]:
 
 
 def courtyard_options(kind=COURTYARD_FUNCTION_NAME):
-    if kind == MAZE_YARD_FUNCTION_NAME:
+    if kind in HEDGE_HEIGHTS:
         sizes = range(5, 12, 2)
         return [(length, width, side) for length in sizes for width in sizes
                 for side in COURTYARD_EXITS]
@@ -4543,7 +4546,7 @@ def courtyard_structure_commands(
         commands.append(f"fill {p(f0, 0, r0)} {p(f1, COURTYARD_CLEAR_TOP, r1)} minecraft:air")
     for f, r in [(1, 0), *exits]:
         commands.append(f"fill {p(f, 0, r)} {p(f, 1, r)} minecraft:air")
-    if kind in (*FOUR_WAY_COURTYARDS, COURTYARD4_FUNCTION_NAME, MAZE_YARD_FUNCTION_NAME):
+    if kind in (*FOUR_WAY_COURTYARDS, COURTYARD4_FUNCTION_NAME, *HEDGE_HEIGHTS):
         return commands
     # Поперечные арки с вершиной на y=5. Под краями остаётся 3 блока.
     rmin, _ = library_r_extents(width)
@@ -4598,7 +4601,7 @@ def fountain_commands(p, size, path):
     return commands
 
 
-def hedge_maze_commands(p, bounds, exit_cell, path, rng):
+def hedge_maze_commands(p, bounds, exit_cell, path, rng, height):
     f0, f1, r0, r1 = bounds
     leaves = rng.choice(LEAF_TYPES)
     # Обход в глубину по сетке с шагом два. Между соседними узлами убираем куст.
@@ -4624,7 +4627,8 @@ def hedge_maze_commands(p, bounds, exit_cell, path, rng):
     for f in range(f0, f1 + 1):
         for r in range(r0, r1 + 1):
             if (f, r) not in passages:
-                commands.append(f"setblock {p(f, 0, r)} minecraft:{leaves}_leaves[persistent=true]")
+                for y in range(height):
+                    commands.append(f"setblock {p(f, y, r)} minecraft:{leaves}_leaves[persistent=true]")
     return commands
 
 
@@ -4644,8 +4648,8 @@ def courtyard_ground_commands(
         for f0, f1, r0, r1 in inner
     ]
     path = rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
-    if kind == MAZE_YARD_FUNCTION_NAME:
-        return commands + hedge_maze_commands(p, inner[0], exits[0], path, rng)
+    if kind in HEDGE_HEIGHTS:
+        return commands + hedge_maze_commands(p, inner[0], exits[0], path, rng, HEDGE_HEIGHTS[kind])
     commands.append(f"fill {p(1, -1, 0)} {p(mid, -1, 0)} {path}")
     sides = courtyard_sides(side)
     for exit_f, exit_r in exits:
@@ -6246,6 +6250,7 @@ ROOM_LABELS.update({
     COURTYARD4_FUNCTION_NAME: "Г-образный двор",
     COURTYARD5_FUNCTION_NAME: "Фонтан",
     MAZE_YARD_FUNCTION_NAME: "Двор-лабиринт тип 1",
+    MAZE_YARD2_FUNCTION_NAME: "Двор-лабиринт тип 2",
 })
 ROOM_SIZES = {
     "bedroom": [(3, 3)],
@@ -8131,6 +8136,8 @@ def write_datapack(
     # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
     build_seed = seed if seed is not None else random.getrandbits(64)
     variants: dict[str, dict[str, list[str]]] = {}
+    # Отдельные функции дворов выбирают листву независимо, сохраняя все повороты.
+    maze_yard2_seed = random.Random(f"{build_seed}:{MAZE_YARD2_FUNCTION_NAME}").getrandbits(64)
     bridge_length = random.Random(build_seed).randint(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH)
     forge = roll_forge_layout(random.Random(build_seed), flag_color)
     laboratory_candles = roll_laboratory_candles(random.Random(build_seed))
@@ -8157,6 +8164,7 @@ def write_datapack(
             COURTYARD3_FUNCTION_NAME: generate_courtyard_type3_commands(build_seed, face),
             COURTYARD4_FUNCTION_NAME: generate_courtyard_type4_commands(build_seed, face),
             MAZE_YARD_FUNCTION_NAME: generate_courtyard_commands(build_seed, face, MAZE_YARD_FUNCTION_NAME),
+            MAZE_YARD2_FUNCTION_NAME: generate_courtyard_commands(maze_yard2_seed, face, MAZE_YARD2_FUNCTION_NAME),
             COURTYARD5_FUNCTION_NAME: generate_courtyard_type5_commands(build_seed, face),
             COURTYARD2_FUNCTION_NAME: generate_courtyard_type2_commands(build_seed, face),
             STAIRCASE_FUNCTION_NAME: generate_staircase_type1_commands(face),
@@ -9647,6 +9655,7 @@ def main() -> None:
         f"/function {NAMESPACE}:{COURTYARD3_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{COURTYARD4_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{MAZE_YARD_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{MAZE_YARD2_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{COURTYARD5_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{STAIRCASE_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{STAIRCASE2_FUNCTION_NAME}, "
