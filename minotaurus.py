@@ -9643,6 +9643,17 @@ def _confirm_generation(Gtk, root, estimate):
     )
 
 
+def _confirm_world_folder(Gtk, root, folder):
+    if (folder / "level.dat").is_file():
+        return True
+    return _confirm_action(
+        Gtk, root, "Папка не похожа на мир Minecraft",
+        f"В папке {folder} нет файла level.dat.\n\n"
+        "Всё равно использовать эту папку для установки датапака?",
+        "Использовать папку",
+    )
+
+
 def _confirm_install(Gtk, root, operations, folder):
     summary, warning = operation_summary(operations)
     if not warning:
@@ -10294,17 +10305,23 @@ def run_gui() -> None:
     rooms_label = Gtk.Label(xalign=0)
     auto_seed = settings["seed"]
     seed = Gtk.Entry(text=auto_seed, placeholder_text="Случайный")
+
+    confirmed_folder = None
+
     def choose_world(button):
+        nonlocal confirmed_folder
         dialog = Gtk.FileChooserNative.new(
             "Папка мира", root, Gtk.FileChooserAction.SELECT_FOLDER, "Выбрать", "Отмена"
         )
         saves = _minecraft_saves_dir()
         if saves.is_dir():
             dialog.set_current_folder(str(saves))
-        if dialog.run() == Gtk.ResponseType.ACCEPT:
-            world.set_text(dialog.get_filename())
-            world.set_position(-1)
+        filename = dialog.get_filename() if dialog.run() == Gtk.ResponseType.ACCEPT else None
         dialog.destroy()
+        if filename and _confirm_world_folder(Gtk, root, Path(filename)):
+            world.set_text(filename)
+            world.set_position(-1)
+            confirmed_folder = filename
 
     browse = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
     browse.set_halign(Gtk.Align.END)
@@ -10590,10 +10607,15 @@ def run_gui() -> None:
         if not world.get_text().strip():
             choose_world(button)
         folder = world.get_text().strip()
-        if not folder or not _confirm_install(Gtk, root, operations, folder):
+        if not folder:
             return
         try:
-            target = _install_datapack(Path(folder).expanduser(), files)
+            path = Path(folder).expanduser()
+            if folder != confirmed_folder and not _confirm_world_folder(Gtk, root, path):
+                return
+            if not _confirm_install(Gtk, root, operations, folder):
+                return
+            target = _install_datapack(path, files)
         except (OSError, RuntimeError) as error:
             show(f"Ошибка установки: {error}")
         else:

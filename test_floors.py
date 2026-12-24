@@ -331,6 +331,20 @@ class ArmorLootTests(unittest.TestCase):
 
 
 class GuiSettingsTests(unittest.TestCase):
+    @patch.object(maze, "_confirm_action")
+    def test_world_folder_confirmation(self, confirm):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            confirm.return_value = False
+            self.assertFalse(maze._confirm_world_folder(None, None, folder))
+            self.assertIn(directory, confirm.call_args.args[3])
+            confirm.return_value = True
+            self.assertTrue(maze._confirm_world_folder(None, None, folder))
+            confirm.reset_mock()
+            (folder / "level.dat").touch()
+            self.assertTrue(maze._confirm_world_folder(None, None, folder))
+            confirm.assert_not_called()
+
     def test_round_trip(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "minotaurus" / "settings.json"
