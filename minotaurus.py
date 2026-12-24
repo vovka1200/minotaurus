@@ -69,8 +69,8 @@
 (иногда со свечами) и фонарь по центру потолка.
 Функция minotaurus:armory строит оружейную 5x5x3: железная дверь без
 кнопки снаружи (кнопка внутри), у стен сундуки со стрелами,
-снежками, перед дверью сундук с кнопкой, стойки с полным
-комплектом случайной брони, полки на стенах с мечами, копьями, луками и арбалетами и блок
+снежками, перед дверью сундук с кнопкой, стойки со случайной
+бронёй, полки на стенах с мечами, копьями, луками и арбалетами и блок
 берёзовых досок с фонарём в случайном углу.
 
 Использование:
@@ -581,22 +581,17 @@ COBWEB_MASKS = tuple(
 # Комплекты брони: (шлем, нагрудник, поножи, ботинки).
 ARMOR_SETS = (
     ("leather_helmet", "leather_chestplate", "leather_leggings", "leather_boots"),
+    ("golden_helmet", "golden_chestplate", "golden_leggings", "golden_boots"),
     ("chainmail_helmet", "chainmail_chestplate", "chainmail_leggings", "chainmail_boots"),
     ("iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots"),
-    ("golden_helmet", "golden_chestplate", "golden_leggings", "golden_boots"),
     ("diamond_helmet", "diamond_chestplate", "diamond_leggings", "diamond_boots"),
-    ("netherite_helmet", "netherite_chestplate", "netherite_leggings", "netherite_boots"),
 )
-# Веса комплектов брони: чем лучше комплект, тем реже он выпадает
-# (leather → netherite, строго убывающие веса).
-ARMOR_SET_WEIGHTS = (10, 6, 4, 3, 2, 1)
-# Развёрнутый список комплектов по весам — для случайного выбора в игре
-# командой random value (индекс 1..sum(ARMOR_SET_WEIGHTS)).
-ARMOR_SETS_WEIGHTED = tuple(
-    armor
-    for armor, weight in zip(ARMOR_SETS, ARMOR_SET_WEIGHTS)
-    for _ in range(weight)
-)
+# От кожаной до алмазной: 50%, 25%, 15%, 7,5% и 2,5%.
+ARMOR_SET_WEIGHTS = (20, 10, 6, 3, 1)
+# У 1–4 предметов соответственно 4, 6, 4 и 1 комбинация слотов.
+# Веса отдельных масок дают суммарные шансы 40/80, 24/80, 12/80 и 4/80.
+ARMOR_MASKS = tuple(range(1, 16))
+ARMOR_MASK_WEIGHTS = tuple((10, 4, 3, 4)[mask.bit_count() - 1] for mask in ARMOR_MASKS)
 
 
 def roll_armor_set(rng: random.Random) -> tuple[str, ...]:
@@ -794,8 +789,7 @@ def roll_armory_shelf_items(
 
 
 def roll_armory_armor_loot(rng: random.Random) -> tuple[tuple[str, ...], int]:
-    """Случайный полный комплект брони для стойки оружейной (лучше — реже)."""
-    return roll_armor_set(rng), 15
+    return roll_armor_loot(rng)
 
 
 def roll_chest_loot(rng: random.Random) -> tuple[str, str, int]:
@@ -860,15 +854,16 @@ def _record_chest_stats(
 
 
 def roll_armor_loot(rng: random.Random) -> tuple[tuple[str, ...], int]:
-    """Случайный полный комплект брони для стойки: (комплект, маска слотов).
-    Как в оружейной: полный комплект, чем лучше — тем реже."""
-    return roll_armor_set(rng), 15
+    """Материал и набор слотов выбираются независимо для каждой стойки или сундука."""
+    armor = roll_armor_set(rng)
+    bits = rng.choices(ARMOR_MASKS, weights=ARMOR_MASK_WEIGHTS, k=1)[0]
+    return armor, bits
 
 
 def armor_loot_items(
     loot: tuple[tuple[str, ...], int],
 ) -> list[tuple[str, int]]:
-    """Предметы на стойке по набору (комплект, битовая маска)."""
+    """Предметы брони по набору (комплект, битовая маска)."""
     armor, bits = loot
     # (бит маски, индекс предмета в комплекте armor)
     slots = ((8, 3), (4, 2), (2, 1), (1, 0))
@@ -1201,9 +1196,7 @@ def bedroom_armor_commands(
     entity_tag: str | None = None,
     loot: tuple[tuple[str, ...], int] | None = None,
 ) -> list[str]:
-    """Ставит стойку для брони в углу справа от входа с полным комплектом
-    случайной брони (чем лучше комплект, тем реже он выбирается — как в
-    оружейной).
+    """Ставит стойку для брони в углу справа от входа со случайной бронёй.
 
     loot — (комплект, битовая маска слотов), выбранный при сборке.
     Если loot не задан, а rng задан — выбирает при сборке; иначе
@@ -1219,26 +1212,33 @@ def bedroom_armor_commands(
             loot = roll_armor_loot(rng)
         armor, bits = loot
         return [
-            "# Стойка с полным комплектом случайной брони в углу справа от входа",
+            "# Стойка со случайной бронёй в углу справа от входа",
             f"{summon} {armor_stand_nbt(armor, bits, yaw, entity_tag)}",
         ]
     storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
-    # Полный комплект, комплекты по весам: лучше — реже
-    # (индекс armor_set 1..sum весов).
-    commands = [
-        "# Стойка с полным комплектом случайной брони в углу справа от входа "
-        "(лучшие комплекты реже)",
-        f"execute store result storage {storage} armor_set int 1 "
-        f"run random value 1..{len(ARMOR_SETS_WEIGHTED)} "
-        f"{NAMESPACE}:bedroom_armor_set",
-    ]
-    for set_index, armor in enumerate(ARMOR_SETS_WEIGHTED, start=1):
-        nbt = armor_stand_nbt(armor, 15, yaw, entity_tag)
+    commands = ["# Стойка со случайной бронёй в углу справа от входа"]
+    # Сначала преобразуем два броска в индексы, чтобы не повторять summon
+    # для каждого сочетания весов материала и маски.
+    for field, weights in (("armor_set", ARMOR_SET_WEIGHTS), ("armor_mask", ARMOR_MASK_WEIGHTS)):
         commands.append(
-            f"execute align xyz positioned {pos} "
-            f"if data storage {storage} {{armor_set:{set_index}}} "
-            f"run summon minecraft:armor_stand ~ ~ ~ {nbt}"
+            f"execute store result storage {storage} armor_roll int 1 "
+            f"run random value 1..{sum(weights)} {NAMESPACE}:bedroom_{field}"
         )
+        roll = 0
+        for index, weight in enumerate(weights, start=1):
+            for _ in range(weight):
+                roll += 1
+                commands.append(
+                    f"execute if data storage {storage} {{armor_roll:{roll}}} "
+                    f"run data modify storage {storage} {field} set value {index}"
+                )
+    for index, armor in enumerate(ARMOR_SETS, start=1):
+        for bits in ARMOR_MASKS:
+            nbt = armor_stand_nbt(armor, bits, yaw, entity_tag)
+            commands.append(
+                f"execute if data storage {storage} {{armor_set:{index},armor_mask:{bits}}} "
+                f"align xyz positioned {pos} run summon minecraft:armor_stand ~ ~ ~ {nbt}"
+            )
     return commands
 
 
@@ -3275,7 +3275,7 @@ def roll_barracks_layout(
             weapon, food, count = roll_chest_loot(rng)
             items = [
                 (weapon, 1),
-                (rng.choice(roll_armor_set(rng)), 1),
+                *armor_loot_items(roll_armor_loot(rng)),
                 (food, count),
                 ("stone", rng.randint(1, 16)),
                 ("paper", rng.randint(1, 8)),
@@ -3575,7 +3575,7 @@ def armory_structure_commands(
     Интерьер 5x5x3: пол из дубовых досок, стены, потолок, основание и
     подпол из каменного кирпича. Железная дверь посередине ближней
     стены, кнопка только внутри (снаружи кнопки нет). У стен сундуки
-    со стрелами и снежками; стойки с полным комплектом случайной брони; на стенах
+    со стрелами и снежками; стойки со случайной бронёй; на стенах
     полки с мечами, копьями, луками и арбалетами; в случайном углу блок берёзовых досок
     с фонарём.
     """
@@ -3644,9 +3644,9 @@ def armory_structure_commands(
             f"{warehouse_chest_items_snbt(items)}"
         )
 
-    # Стойки с полным комплектом случайной брони.
+    # Стойки со случайной бронёй.
     commands.append(
-        f"# Стойки с полным комплектом случайной брони "
+        f"# Стойки со случайной бронёй "
         f"({len(layout['armor_stands'])} шт., "
         f"{ARMORY_STAND_MIN}–{ARMORY_STAND_MAX})"
     )

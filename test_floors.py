@@ -12,6 +12,46 @@ import minotaurus as maze
 PATH_BLOCKS = ("minecraft:dirt_path", "minecraft:gravel")
 
 
+class ArmorLootTests(unittest.TestCase):
+    def test_armor_has_no_enchantments(self):
+        for armor in maze.ARMOR_SETS:
+            with self.subTest(material=armor[0]):
+                stand = maze.armor_stand_nbt(armor, 15, 0)
+                chest = maze.warehouse_chest_items_snbt(maze.armor_loot_items((armor, 15)))
+                for nbt in (stand, chest):
+                    for item in armor:
+                        self.assertIn(f'id:"minecraft:{item}"', nbt)
+                    self.assertNotIn("enchantments", nbt)
+                    self.assertNotIn("Enchantments", nbt)
+
+    def test_armor_size_weights(self):
+        totals = Counter()
+        for bits, weight in zip(maze.ARMOR_MASKS, maze.ARMOR_MASK_WEIGHTS, strict=True):
+            totals[bits.bit_count()] += weight
+        self.assertEqual(totals, {1: 40, 2: 24, 3: 12, 4: 4})
+
+    def test_stands_and_barracks_chests_use_selected_slots(self):
+        for bits in range(1, 16):
+            rng = random.Random(42)
+            armor = maze.ARMOR_SETS[0]
+            expected = [(item, 1) for i, item in enumerate(armor) if bits & (1 << i)]
+            with patch.object(rng, "choices", side_effect=lambda pool, **kw:
+                              [bits if pool == maze.ARMOR_MASKS else armor]):
+                for roll in (maze.roll_armor_loot, maze.roll_armory_armor_loot):
+                    self.assertCountEqual(maze.armor_loot_items(roll(rng)), expected)
+                for bed in maze.roll_barracks_layout(rng, 8)["beds"]:
+                    items = [item for item in bed["items"] if item[0] in armor]
+                    self.assertCountEqual(items, expected)
+
+    def test_in_game_armor_selection(self):
+        commands = maze.bedroom_armor_commands()
+        summons = [cmd for cmd in commands if "run summon" in cmd]
+        self.assertEqual(len(summons), 5 * 15)
+        for cmd in summons:
+            bits = int(re.search(r"armor_mask:(\d+)", cmd)[1])
+            self.assertEqual(cmd.count("count:1"), bits.bit_count())
+
+
 class RoomPlanTests(unittest.TestCase):
     def test_saved_plan_round_trip(self):
         with TemporaryDirectory() as folder:
