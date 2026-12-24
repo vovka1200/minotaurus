@@ -100,7 +100,7 @@ def add_highlight_controls(preview, view, selected=()):
     return update, get_highlights
 
 
-def surface_blocks(commands, prefix, regions=(), groups=None, *, stage=None):
+def block_map(commands, prefix=""):
     blocks = {}
     for line in commands:
         if not line.startswith(prefix):
@@ -130,6 +130,11 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, stage=None):
                     else:
                         blocks[key] = material
 
+    return blocks
+
+
+def surface_blocks(commands, prefix, regions=(), groups=None, *, stage=None):
+    blocks = block_map(commands, prefix)
     if groups is not None:
         if stage:
             stage(94, "Предпросмотр · группировка помещений")

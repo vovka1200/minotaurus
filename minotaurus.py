@@ -46,7 +46,7 @@
 Варианты по направлениям взгляда встроены прямо в maze/demaze (отдельных
 функций по сторонам света нет).
 Отдельные комнаты и коридоры также строятся по направлению взгляда игрока.
-Функция minotaurus:bedroom строит спальню.
+Функция minotaurus:bedroom строит спальню с одним щитом в сундуке.
 Функция minotaurus:corridor_type1 строит коридор типа 1.
 Функция minotaurus:corridor_type2 строит коридор типа 2 (от 3x3 до 7x7, высота 4, стены с проёмами).
 Функция minotaurus:corridor_type3 строит коридор типа 3 (как тип 1, с
@@ -69,7 +69,7 @@
 фонарь по центру потолка и с вероятностью 50% боковая кладовая 3x3.
 Функция minotaurus:armory строит оружейную 5x5x3: железная дверь без
 кнопки снаружи (кнопка внутри), у стен сундуки со стрелами,
-снежками, перед дверью сундук с кнопкой, стойки со случайной
+снежками и щитами, перед дверью сундук с кнопкой, стойки со случайной
 бронёй, полки на стенах с мечами, копьями, луками и арбалетами и ящик со светильником в случайном углу.
 
 Использование:
@@ -93,12 +93,12 @@ import textwrap
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from itertools import combinations
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.7"                  # версия генератора (выводится в чат Minecraft)
+VERSION = "0.8"                  # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -791,7 +791,7 @@ def roll_armory_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
     snow_stacks = rng.randint(
         ARMORY_SNOWBALL_STACK_MIN, ARMORY_SNOWBALL_STACK_MAX
     )
-    return [
+    return [("shield", 1)] + [
         ("snowball", rng.randint(1, ARMORY_SNOWBALL_COUNT_MAX))
         for _ in range(snow_stacks)
     ]
@@ -834,10 +834,15 @@ def roll_chest_loot(rng: random.Random) -> tuple[str, str, int]:
     return weapon, food, rng.randint(1, max_count)
 
 
-def chest_items_snbt(loot: tuple[str, str, int], extra_items=()) -> str:
-    """Оружие и еда занимают первые два слота сундука спальни."""
+def bedroom_chest_items(loot: tuple[str, str, int] | None) -> list[tuple[str, int]]:
+    if loot is None:
+        return [("shield", 1)]
     weapon, food, food_count = loot
-    return warehouse_chest_items_snbt([(weapon, 1), (food, food_count), *extra_items])
+    return [(weapon, 1), (food, food_count), ("shield", 1)]
+
+
+def chest_items_snbt(loot: tuple[str, str, int] | None, extra_items=()) -> str:
+    return warehouse_chest_items_snbt([*bedroom_chest_items(loot), *extra_items])
 
 
 def _stats_entry(stats: dict | None, source: str) -> dict:
@@ -878,8 +883,7 @@ def _record_chest_stats(
         return
     entry = _stats_entry(stats, source)
     entry["chests"] += 1
-    weapon, food, food_count = loot
-    for item, count in ((weapon, 1), (food, food_count)):
+    for item, count in bedroom_chest_items(loot):
         entry["chest_items"][item] = entry["chest_items"].get(item, 0) + count
 
 
@@ -1036,12 +1040,11 @@ def bedroom_structure_commands(
         f"setblock {p(4, 0, 1)} "
         f"minecraft:chest[facing={exit_facing},type=single,waterlogged=false]"
     )
-    if chest_loot is not None:
-        chest += chest_items_snbt(chest_loot, extra_items)
+    chest += chest_items_snbt(chest_loot, extra_items)
     chest_comment = "# Справа от кровати — сундук лицом к выходу"
     if chest_loot is not None:
         weapon, food, food_count = chest_loot
-        chest_comment += f" ({weapon}, {food} x{food_count})"
+        chest_comment += f" ({weapon}, {food} x{food_count}, shield)"
     return [
         f"# Спальня в направлении {face} от игрока: интерьер 3x3, высота 4",
         "# Подпол, основание и стены (каменный кирпич), деревянный пол, потолок",
@@ -3909,7 +3912,7 @@ def armory_structure_commands(
     Интерьер 5x5x3: пол из дубовых досок, стены, потолок, основание и
     подпол из каменного кирпича. Железная дверь посередине ближней
     стены, кнопка только внутри (снаружи кнопки нет). У стен сундуки
-    со стрелами и снежками; стойки со случайной бронёй; на стенах
+    со стрелами, снежками и щитами; стойки со случайной бронёй; на стенах
     полки с мечами, копьями, луками и арбалетами; в случайном углу ящик со светильником.
     """
     length, width = ARMORY_LENGTH, ARMORY_WIDTH
@@ -3952,7 +3955,7 @@ def armory_structure_commands(
             f"{warehouse_chest_items_snbt(layout['entrance_chest'])}"
         )
 
-    # Сундуки у стен: стрелы и снежки.
+    # Сундуки у стен: стрелы, снежки и по одному щиту.
     commands.append(
         f"# Сундуки у стен ({len(layout['chests'])} шт., "
         f"{ARMORY_CHEST_MIN}–{ARMORY_CHEST_MAX})"
@@ -3966,7 +3969,7 @@ def armory_structure_commands(
             f"({sum(1 for i, _ in items if i == 'arrow')} стек.), "
             f"снежков {sum(c for i, c in items if i == 'snowball')}"
         )
-        commands.append(f"# Сундук: {summary}")
+        commands.append(f"# Сундук: {summary}, один щит")
         commands.append(
             f"setblock {p(f, 0, r)} "
             f"minecraft:chest[facing={facing},type=single,waterlogged=false]"
@@ -6656,8 +6659,110 @@ for _kind in MAZE_COURTYARD_TYPES:
     ROOM_SIZES[_kind] = sorted({tuple(sorted((w, length)))
                                 for length, w, _ in courtyard_options(_kind)})
 
-# Для каждого этажа — строки (тип, внутренний размер или None, количество).
-RoomPlan = list[list[tuple[str, tuple[int, int] | None, int]]]
+# Участники волн рейда доступны только в ручном плане.
+RAIDER_LABELS = {
+    "pillager": "Разбойник", "vindicator": "Поборник", "evoker": "Вызыватель",
+    "witch": "Ведьма", "ravager": "Разоритель",
+}
+UNARMED_MONSTERS = {"spider", "cave_spider", "ravager"}
+RAIDER_WEAPONS = {"pillager": "crossbow", "vindicator": "iron_axe",
+                  "evoker": "none", "witch": "none"}
+
+# В старых планах «none» означало штатное поведение без оружия.
+CASTER_ATTACKS = {
+    "witch": {"none": "Автоматически", "harming": "Моментальный урон",
+              "poison": "Отравление", "slowness": "Замедление", "weakness": "Слабость"},
+    "evoker": {"none": "Автоматически", "evoker_fangs": "Клыки", "vex": "Призыв вредин"},
+}
+ATTACK_TAG = "minotaurus_attack_"
+
+MONSTER_LABELS = {
+    "zombie": "Зомби", "zombie_villager": "Зомби-житель", "husk": "Кадавр",
+    "spider": "Паук", "cave_spider": "Пещерный паук", "skeleton": "Скелет",
+    **RAIDER_LABELS,
+}
+MONSTER_WEAPONS = {
+    f"{material}_{weapon}": f"{label} {name}"
+    for material, label in (("wooden", "Деревянный"), ("golden", "Золотой"),
+                            ("stone", "Каменный"), ("copper", "Медный"),
+                            ("iron", "Железный"), ("diamond", "Алмазный"))
+    for weapon, name in (("sword", "меч"), ("axe", "топор"))
+}
+MONSTER_ARMOR = {items[0].removesuffix("_helmet"): items for items in ARMOR_SETS}
+ARMOR_LABELS = {"leather": "Кожаная", "golden": "Золотая", "chainmail": "Кольчужная",
+                "iron": "Железная", "diamond": "Алмазная"}
+
+
+def _gear_options(mob, courtyard):
+    if mob in UNARMED_MONSTERS:
+        return {}, {}
+    weapons = {"random": "Случайное", "none": "Без оружия", **MONSTER_WEAPONS}
+    if mob == "skeleton":
+        weapons["bow"] = "Лук"
+    elif mob == "pillager":
+        weapons = {"crossbow": "Арбалет", "none": "Без оружия"}
+    elif mob == "vindicator":
+        weapons = {"iron_axe": MONSTER_WEAPONS["iron_axe"], "none": "Без оружия", **MONSTER_WEAPONS}
+    elif mob in CASTER_ATTACKS:
+        weapons = CASTER_ATTACKS[mob]
+    armor = {"random": "Случайная", **ARMOR_LABELS}
+    if not (courtyard and mob == "skeleton"):
+        armor["none"] = "Без брони"
+    return weapons, armor
+
+
+def _attack_choices(mob, value):
+    """Единый порядок для метки монстра и функции обработки его атак."""
+    if value in ("random", "none"):
+        return ()
+    values = value if isinstance(value, list) else [value]
+    options = CASTER_ATTACKS[mob]
+    if (not values or any(not isinstance(key, str) or key == "none" or key not in options
+                          for key in values) or len(set(values)) != len(values)):
+        raise ValueError(f"Недопустимый набор атак для монстра «{MONSTER_LABELS[mob]}»")
+    return tuple(key for key in options if key in values)
+
+
+MonsterList = list[tuple[str, int] | tuple[str, int, str | list[str], str]]
+RoomSize = tuple[int, int] | None
+# Без четвёртого поля подбор автоматический, пустой список отключает призыв в комнате.
+RoomPlan = list[list[tuple[str, RoomSize, int] | tuple[str, RoomSize, int, MonsterList]]]
+
+
+def _plan_row(row):
+    kind, size, count, *extra = row
+    if extra:
+        if len(extra) != 1 or not isinstance(extra[0], list):
+            raise ValueError("Неверный список монстров")
+        monsters = []
+        for mob, amount, *gear in extra[0]:
+            if mob not in MONSTER_LABELS or type(amount) is not int or amount < 1:
+                raise ValueError("Укажите тип монстра и положительное количество")
+            if gear:
+                weapons, armor = _gear_options(mob, kind in MAZE_COURTYARD_TYPES)
+                if mob in CASTER_ATTACKS and isinstance(gear[0], list):
+                    _attack_choices(mob, gear[0])
+                    valid = True
+                else:
+                    valid = isinstance(gear[0], str) and gear[0] in weapons
+                if len(gear) != 2 or not valid or not isinstance(gear[1], str) or gear[1] not in armor:
+                    raise ValueError(f"Недопустимое оружие или броня для монстра «{MONSTER_LABELS[mob]}»")
+            monsters.append((mob, amount, *gear))
+        extra = [monsters]
+    return (kind, tuple(size) if size is not None else None, count, *extra)
+
+
+def _assign_monsters(rooms, rows):
+    # Поиск расходует размеры в порядке размещения комнат каждого типа.
+    by_kind = defaultdict(list)
+    for kind, _, count, *extra in rows:
+        by_kind[kind].extend([extra[0] if extra else None] * count)
+    indices = Counter()
+    for room in rooms:
+        kind = room["type"]
+        if kind in by_kind:
+            room["monsters"] = by_kind[kind][indices[kind]]
+            indices[kind] += 1
 
 
 def plan_count(plan: RoomPlan) -> int:
@@ -6666,7 +6771,7 @@ def plan_count(plan: RoomPlan) -> int:
     total = 0
     for level, rows in enumerate(plan, 1):
         counts = dict.fromkeys(ROOM_LABELS, 0)
-        for kind, size, count in rows:
+        for kind, size, count, *_ in map(_plan_row, rows):
             if kind not in counts or (size is not None and tuple(size) not in ROOM_SIZES[kind]):
                 raise ValueError(f"Этаж {level} — неверный тип или размер комнаты")
             if type(count) is not int or count < 1:
@@ -6690,14 +6795,14 @@ def plan_count(plan: RoomPlan) -> int:
 def planned_floors(plan: RoomPlan, rng: random.Random) -> list[FloorRooms]:
     total = plan_count(plan)
     yards, bridges = _floor_connections(total, len(plan), rng)
-    if any(kind in MAZE_COURTYARD_TYPES for rows in plan for kind, _, _ in rows):
+    if any(kind in MAZE_COURTYARD_TYPES for rows in plan for kind, *_ in rows):
         yards = [[] for _ in plan]
     result = []
     for i, rows in enumerate(plan):
         sizes = {}
         rooms = []
         pantries = 0
-        for kind, size, count in rows:
+        for kind, size, count, *_ in rows:
             if kind == "pantry":
                 pantries += count
                 continue
@@ -7057,6 +7162,8 @@ def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed,
         libraries = [room["library"] for room in plan if room["type"] == "library"]
         if libraries and not any(lib["enchanting_table"] for lib in libraries):
             layout_rng.choice(libraries)["enchanting_table"] = True
+        if room_plan is not None:
+            _assign_monsters(plan, room_plan[level])
         distribute_floor_supplies(plan)
         for room in plan:
             for door in room["doors"]:
@@ -7069,7 +7176,7 @@ def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed,
     if room_plan is None:
         required.update(MAZE_ROOM_TYPES)
     else:
-        planned_yards = {kind for rows in room_plan for kind, _, _ in rows
+        planned_yards = {kind for rows in room_plan for kind, *_ in rows
                          if kind in MAZE_COURTYARD_TYPES}
         if planned_yards:
             required.difference_update(MAZE_COURTYARD_TYPES.keys() - planned_yards)
@@ -7192,6 +7299,7 @@ def _transform_placements(
                 "interior": {tr(cell) for cell in placement["interior"]},
                 "balcony_cells": {tr(c) for c in placement.get("balcony_cells", ())},
                 "protected": {tr(cell) for cell in placement["protected"]},
+                "monsters": placement.get("monsters"),
                 "chest_loot": placement.get("chest_loot"),
                 "extra_items": placement.get("extra_items", ()),
                 "armor_loot": placement.get("armor_loot"),
@@ -7795,6 +7903,240 @@ def _roof_commands(
     return commands
 
 
+MONSTER_TAG = "minotaurus_monster"
+def _worn_equipment_pool(slots, durability):
+    """Копируем предметы со всеми чарами и меняем только прочность копий."""
+    modifiers = [{"type": "minecraft:set_components", "components": {"!minecraft:unbreakable": {}}}]
+    # set_damage округляет износ вниз. Выбираем целые границы остатка заранее,
+    # иначе у золотого меча могут остаться 2 из 32 единиц (6,25%).
+    for maximum in sorted(durability):
+        # Отступ в 0,001 единицы защищает границы от округления float в игре.
+        low = (maximum + 99) // 100
+        high = maximum // 20
+        modifiers.append({
+            "type": "minecraft:filtered",
+            "item_filter": {"components": {"minecraft:max_damage": maximum}},
+            "on_pass": {
+                "type": "minecraft:set_damage",
+                "damage": {"type": "minecraft:uniform",
+                           "min": (low - 0.999) / maximum, "max": (high - 0.001) / maximum},
+            },
+        })
+    return {"rolls": 1, "entries": [{
+        "type": "minecraft:slots",
+        "slot_source": {"type": "minecraft:slot_range", "source": "this", "slots": slots},
+        "modifier": modifiers,
+    }]}
+
+
+MONSTER_GEM_WEIGHTS = {
+    "gold_nugget": 40,
+    "lapis_lazuli": 25,
+    "gold_ingot": 20,
+    "emerald": 10,
+    "diamond": 5,
+}
+
+
+def _monster_loot_tables():
+    # Прочность мечей, топоров, лука и арбалета, затем четырёх частей каждого комплекта.
+    weapons = {32, 59, 131, 190, 250, 384, 465, 1561}
+    armor = {base * factor for base in (11, 16, 15, 13) for factor in (5, 7, 15, 33)}
+    common = {"type": "minecraft:entity", "pools": [
+        _worn_equipment_pool("weapon.mainhand", weapons),
+        _worn_equipment_pool("armor.*", armor),
+        {"rolls": 1, "entries": [
+            {"type": "minecraft:item", "name": f"minecraft:{gem}", "weight": weight}
+            for gem, weight in MONSTER_GEM_WEIGHTS.items()
+        ]},
+    ]}
+    skeleton = {"type": "minecraft:entity", "pools": [
+        {"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": f"{NAMESPACE}:monster"}]},
+        {"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:arrow",
+            "modifier": {"type": "minecraft:set_count",
+                         "count": {"type": "minecraft:uniform", "min": 1, "max": 9}},
+        }]},
+    ]}
+    return {"monster": common, "skeleton": skeleton, "empty": {"type": "minecraft:entity", "pools": []}}
+
+
+def _monster_item(slot, item, rng, protect):
+    components = []
+    if protect and slot == "head":
+        components.append('"minecraft:unbreakable":{}')
+    if rng.random() < 0.25:
+        enchantment = "protection"
+        if slot == "mainhand":
+            enchantment = {"bow": "power", "crossbow": "quick_charge"}.get(item, "sharpness")
+        components.append(f'"minecraft:enchantments":{{"minecraft:{enchantment}":{rng.randint(1, 3)}}}')
+    extra = ",components:{" + ",".join(components) + "}" if components else ""
+    return f'{slot}:{{id:"minecraft:{item}",count:1{extra}}}'
+
+
+def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=False):
+    tags = [MAZE_ENTITY_TAG, MONSTER_TAG]
+    if mob in CASTER_ATTACKS:
+        attacks = _attack_choices(mob, weapon)
+        if attacks:
+            tags.append(ATTACK_TAG + "_".join(attacks))
+    fields = ["Tags:" + json.dumps(tags, separators=(",", ":")), "PersistenceRequired:1b"]
+    table = "skeleton" if mob == "skeleton" else "monster"
+    fields.append(f'DeathLootTable:"{NAMESPACE}:{table}"')
+    if mob in RAIDER_LABELS:
+        fields.extend(("PatrolLeader:0b", "CanJoinRaid:0b"))
+    if mob not in UNARMED_MONSTERS:
+        gear = {}
+        if weapon == "random":
+            weapon = RAIDER_WEAPONS.get(mob, weapon)
+        if weapon == "random":
+            weapons = (*MONSTER_WEAPONS, "bow") if mob == "skeleton" else tuple(MONSTER_WEAPONS)
+            weapon = rng.choice(weapons)
+        if mob not in CASTER_ATTACKS and weapon != "none":
+            gear["mainhand"] = weapon
+        protect = courtyard and mob == "skeleton"
+        if armor_type == "random":
+            armor, mask = roll_armor_loot(rng)
+            if protect:
+                mask = 0b1111
+        elif armor_type == "none":
+            armor, mask = (), 0
+        else:
+            armor, mask = MONSTER_ARMOR[armor_type], 0b1111
+        for i, slot in enumerate(("head", "chest", "legs", "feet")):
+            if mask & (1 << i):
+                gear[slot] = armor[i]
+        items = [_monster_item(slot, item, rng, protect) for slot, item in gear.items()]
+        fields.append("equipment:{" + ",".join(items) + "}")
+        # Вся экипировка уже выпадает через таблицу добычи.
+        fields.append("drop_chances:{" + ",".join(f"{slot}:0.0f" for slot in gear) + "}")
+    return "{" + ",".join(fields) + "}"
+
+
+def _armor_stand_cells(room):
+    if room["type"] == "armory":
+        stands = [(s["f"], s["r"]) for s in room["armory"]["armor_stands"]]
+    else:
+        return set()
+    x, z = room["origin"]
+    fx, fz, rx, rz = FACE_VECTORS[room["face"]]
+    return {(x + f * fx + r * rx, z + f * fz + r * rz) for f, r in stands}
+
+
+def _wide_cells(free):
+    """Нижние углы свободных площадок 2×2."""
+    return {(x, z) for x, z in free if {(x+1, z), (x, z+1), (x+1, z+1)} <= free}
+
+
+def _default_monster(kind, rng):
+    if kind == "bedroom":
+        return None
+    if kind in HEDGE_MAZES:
+        passage_width, _, _ = HEDGE_MAZES[kind]
+        mob = "cave_spider" if passage_width == 1 else "spider"
+    elif kind in MAZE_COURTYARD_TYPES:
+        mob = rng.choice(("husk", "skeleton"))
+    elif kind in ("living_room", "barracks"):
+        mob = "zombie_villager"
+    elif kind == "warehouse":
+        mob = rng.choice(("spider", "cave_spider"))
+    elif kind == "library":
+        mob = "cave_spider"
+    elif kind in MAZE_ROOM_TYPES or kind == "pantry":
+        mob = rng.choice(("zombie", "skeleton"))
+    else:
+        return None
+    return mob
+
+
+def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=()):
+    """Резервируем занятые клетки сразу, в том числе для следующих строк плана."""
+    wide = mob in ("spider", "ravager")
+    cells = _wide_cells(free.difference(overhead)) if wide else free
+    offset = 1 if wide else 0.5
+    choices = [(x + offset, z + offset) for x, z in cells]
+    # Одинаковый порядок кандидатов при любом повороте лабиринта.
+    choices.sort(key=lambda p: _rotate_cell((p[0] - .5, p[1] - .5), -DIR_INDEX[face]))
+    while amount and choices:
+        index = rng.randrange(len(choices))
+        choices[index], choices[-1] = choices[-1], choices[index]
+        x, z = choices.pop()
+        if wide:
+            occupied = {(i, j) for i in (x-1, x) for j in (z-1, z)}
+            if not occupied <= free or (supports is not None and occupied.isdisjoint(supports)):
+                continue
+        else:
+            occupied = {(int(x - .5), int(z - .5))}
+        free -= occupied
+        yield x, z, occupied
+        amount -= 1
+
+
+def _monster_commands(placements, commands, seed, face, *, interior):
+    """Ищем свободные места после установки мебели и постройки верхних этажей."""
+    from maze_preview import block_map
+
+    blocks = block_map(commands)
+    tops = {}
+    for x, y, z in blocks:
+        tops[x, z] = max(y, tops.get((x, z), y))
+    rng = random.Random(seed)
+    result = []
+    for room in placements:
+        kind = room["type"]
+        # Даже старые планы с монстрами в спальне не должны заселять её.
+        custom = [] if kind == "bedroom" else room.get("monsters")
+        if custom is None:
+            mob = _default_monster(kind, rng)
+            if mob is None:
+                continue
+            groups = [(mob, 1)]
+        else:
+            groups = custom
+
+        cells = room["interior"]
+        floor = room.get("y", 0)
+        roof = _vertical_bounds(room)[1] + 1
+        for y in (floor, roof):
+            if y == roof:
+                if kind in MAZE_COURTYARD_TYPES:
+                    break
+                groups = [("spider", 1)]
+            # Обычному пауку и разорителю нужен участок 2×2.
+            free = {(x, z) for x, z in cells
+                    if (x, y - 1, z) in blocks
+                    and blocks.get((x, y, z)) in (None, "short_grass", "tall_grass")
+                    and blocks.get((x, y + 1, z)) in (None, "tall_grass")
+                    and (y != roof or tops[x, z] == y - 1)}
+            if interior and y == floor:
+                free -= _armor_stand_cells(room)
+            hedge_space = None
+            for mob, amount, *equipment in groups:
+                if (custom is None and kind == "warehouse" and y == floor
+                        and mob == "spider" and not _wide_cells(free)):
+                    mob = "cave_spider"
+                overhead = {(x, z) for x, z in free if (x, y + 2, z) in blocks} if mob == "ravager" else ()
+                for x, z, occupied in _monster_positions(mob, free, amount, face, rng, overhead=overhead):
+                    nbt = _monster_nbt(mob, rng, *equipment, courtyard=kind in MAZE_COURTYARD_TYPES)
+                    summon = f"summon minecraft:{mob} ~{x} ~{y} ~{z} {nbt}"
+                    if y == roof:
+                        # На крыше могут остаться блоки исходного ландшафта.
+                        checks = " ".join(f"if block ~{i} ~{y} ~{j} minecraft:air"
+                                          for i, j in sorted(occupied))
+                        summon = f"execute {checks} run {summon}"
+                    result.append(summon)
+                    amount -= 1
+                if amount and mob == "spider" and kind in HEDGE_MAZES:
+                    height = floor + HEDGE_MAZES[kind][2]
+                    if hedge_space is None:
+                        hedge_space = {(x, z) for x, z in cells if (x, height, z) not in blocks}
+                        leaves = {(x, z) for x, z in cells
+                                  if blocks.get((x, height-1, z), "").endswith("_leaves")}
+                    for x, z, _ in _monster_positions(mob, hedge_space, amount, face, rng, supports=leaves):
+                        result.append(f"summon minecraft:{mob} ~{x} ~{height} ~{z} {_monster_nbt(mob, rng)}")
+    return result
+
+
 def _maze_variant_commands(
     placements: list[dict],
     seed: int | None,
@@ -7802,6 +8144,7 @@ def _maze_variant_commands(
     rooms_count: int,
     fill_under: bool = False,
     interior: bool = True,
+    monsters: bool = False,
 ) -> list[str]:
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}_{target_face}, "
@@ -7816,6 +8159,8 @@ def _maze_variant_commands(
     commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under)
     commands += _maze_room_commands(placements, decor_rng, interior=interior)
     commands += _roof_commands(placements)
+    if monsters:
+        commands += _monster_commands(placements, commands, seed, target_face, interior=interior)
     return commands
 
 
@@ -7835,6 +8180,7 @@ COMMAND_LIMIT = 65_536  # minecraft:max_command_sequence_length
 
 def estimate_operations(
     floors: int, rooms: int, *, seeded: bool, fill_under: bool, interior: bool = True,
+    monsters: bool = False,
 ) -> int:
     """Приблизительная стоимость maze по пробным сборкам, без планирования этажей."""
     # Базовая стоимость этажа включает обязательные торцевые комнаты.
@@ -7851,6 +8197,8 @@ def estimate_operations(
         # Игра выбирает факелы в коридорах независимо от интерьера.
         structure += 740 + 250 * upper + 55 * additional
         decor += 2_260 + 950 * upper + 155 * additional
+    if monsters:
+        structure += 6 * _total_rooms(rooms, floors) + yards
     return structure + (decor if interior else 0)
 
 
@@ -7918,20 +8266,20 @@ def _optimize_functions(functions, stage=_ignore_stage, materials=None):
             bodies[face] = _merge_blocks(_function_text(lines, materials).splitlines())
 
 
-def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior):
+def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, monsters=False):
     build, remove = {}, {}
     maze, _ = _maze_commands(
-        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior,
+        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior, monsters=monsters,
     )
     demaze, _ = _demaze_commands(
-        seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage,
+        seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage, monsters=monsters,
     )
     return {FUNCTION_NAME: (maze, build), DEMAZE_FUNCTION_NAME: (demaze, remove)}
 
 
-def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage, *, interior=True):
+def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage, *, interior=True, monsters=False):
     """Для проверки лабиринта без сборки остальных функций датапака."""
-    functions = _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, interior=interior)
+    functions = _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, interior=interior, monsters=monsters)
     _optimize_functions(functions, stage)
     return functions
 
@@ -8301,6 +8649,7 @@ def _maze_commands(
     bodies: dict[str, list[str]] | None = None,
     stage: StageReporter = _ignore_stage,
     interior: bool = True,
+    monsters: bool = False,
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
@@ -8384,7 +8733,7 @@ def _maze_commands(
     for i, direction in enumerate(DIR_ORDER):
         stage(73 + i, f"Команды строительства · направление {i+1}/4")
         variant_commands[direction] = _maze_variant_commands(
-            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior
+            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters
         )
     commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies)
     return commands, planned_rooms
@@ -8399,6 +8748,7 @@ def _demaze_commands(
     fill_under: bool = False,
     bodies: dict[str, list[str]] | None = None,
     stage: StageReporter = _ignore_stage,
+    monsters: bool = False,
 ) -> tuple[list[str], int]:
     """Возвращает (команды demaze.mcfunction, N)."""
     if built is None:
@@ -8422,6 +8772,10 @@ def _demaze_commands(
         f"kill @e[type=minecraft:marker,tag={MAZE_ENTITY_TAG},tag={PANTRY_SNOW_TAG}]",
         "# Тропинку (dirt_path) под ногами игрока не трогаем (якорь)",
     ]
+    if monsters:
+        targets = f"@e[tag={MAZE_ENTITY_TAG},tag={MONSTER_TAG}]"
+        commands.append(f'execute as {targets} run data merge entity @s {{DeathLootTable:"{NAMESPACE}:empty"}}')
+        commands.append(f"kill {targets}")
     variant_commands: dict[str, list[str]] = {}
     for i, direction in enumerate(DIR_ORDER):
         stage(77 + i, f"Команды удаления · направление {i+1}/4")
@@ -8461,10 +8815,11 @@ def generate_maze_commands(
     rooms_count: int | None = None,
     flag_color: str | None = None,
     fill_under: bool = False,
+    monsters: bool = False,
 ) -> list[str]:
     """Возвращает строки корневой функции minotaurus:maze."""
     commands, _ = _maze_commands(
-        seed, face, rooms_count, flag_color=flag_color, fill_under=fill_under
+        seed, face, rooms_count, flag_color=flag_color, fill_under=fill_under, monsters=monsters
     )
     return commands
 
@@ -8595,6 +8950,53 @@ def _function_text(commands, materials):
     return _PLACED_BLOCK.sub(replace_block, content)
 
 
+def _attack_functions(plan):
+    """Один обработчик на каждый набор атак, независимо от количества монстров."""
+    selected = set()
+    for level in plan or ():
+        for kind, _, _, *extra in level:
+            if not extra or kind == "bedroom":
+                continue
+            for mob, _, *gear in extra[0]:
+                if mob in CASTER_ATTACKS and gear:
+                    attacks = _attack_choices(mob, gear[0])
+                    # Оба заклинания доступны вызывателю без вмешательства датапака.
+                    if attacks and not (mob == "evoker" and len(attacks) == 2):
+                        selected.add((mob, attacks))
+    functions = {}
+    tick = []
+    for mob, attacks in sorted(selected):
+        key = "_".join(attacks)
+        check = f"origin_{key}"
+        functions[check] = ([
+            f"execute on origin if entity @s[type=minecraft:{mob},tag={MONSTER_TAG},tag={ATTACK_TAG}{key}] run return 1",
+            "return 0",
+        ], {})
+        if mob == "witch":
+            target = "@e[type=minecraft:splash_potion,tag=!minotaurus_potion_set]"
+            apply = f"potion_{key}"
+            storage = f"{NAMESPACE}:potion"
+            commands = []
+            if len(attacks) > 1:
+                commands.append(f"execute store result storage {storage} roll int 1 run random value 1..{len(attacks)}")
+            for i, attack in enumerate(attacks, 1):
+                prefix = (f"execute if data storage {storage} {{roll:{i}}} run " if len(attacks) > 1 else "")
+                commands.append(prefix + 'data modify entity @s Item.components."minecraft:potion_contents" '
+                                f'set value {{potion:"minecraft:{attack}"}}')
+            # Зелье остаётся в полёте несколько тиков. Выбираем его эффект один раз.
+            commands.append("tag @s add minotaurus_potion_set")
+            functions[apply] = (commands, {})
+            action = f"function {NAMESPACE}:{apply}"
+        else:
+            entity = "vex" if attacks[0] == "evoker_fangs" else "evoker_fangs"
+            target = f"@e[type=minecraft:{entity}]"
+            action = "kill @s"
+        tick.append(f"execute as {target} if function {NAMESPACE}:{check} run {action}")
+    if tick:
+        functions["attacks"] = (tick, {})
+    return functions
+
+
 def _pantry_snow_functions():
     """Один таймер для всех кладовых, один бросок на кладовую независимо от числа игроков."""
     timer = f"{NAMESPACE}:pantry_snow"
@@ -8630,6 +9032,7 @@ def write_datapack(
     roof_exit: bool = False,
     stairs: str = "default",
     interior: bool = True,
+    monsters: bool = False,
 ) -> list[Path]:
     """Создаёт готовый к установке датапак и возвращает пути к его файлам.
 
@@ -8658,7 +9061,7 @@ def write_datapack(
         retry=retry, stage=stage, room_plan=room_plan, roof_exit=roof_exit, interior=interior, fill_under=fill_under,
     )
     functions = _generate_maze_functions(
-        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior,
+        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters,
     )
     # Одно зерно для всех поворотов. Для декора, который выбирает сама
     # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
@@ -8720,6 +9123,8 @@ def write_datapack(
             variants.setdefault(name, {})[face] = commands
 
     standalone = _pantry_snow_functions()
+    attacks = _attack_functions(room_plan) if monsters else {}
+    standalone.update(attacks)
     for name, directions in variants.items():
         header = [f"# {NAMESPACE}:{name}, версия генератора {VERSION}"]
         if seed is not None:
@@ -8748,7 +9153,17 @@ def write_datapack(
     load = datapack_dir / "data/minecraft/tags/function/load.json"
     load.parent.mkdir(parents=True, exist_ok=True)
     load.write_text(json.dumps({"values": [f"{NAMESPACE}:pantry_snow"]}) + "\n", encoding="utf-8")
-    paths = [meta_path, load]
+    # Пустой тег отключает обработку при установке поверх предыдущего плана.
+    tick = load.with_name("tick.json")
+    tick.write_text(json.dumps({"values": [f"{NAMESPACE}:attacks"] if attacks else []}) + "\n", encoding="utf-8")
+    paths = [meta_path, load, tick]
+    if monsters:
+        loot_dir = datapack_dir / "data" / NAMESPACE / "loot_table"
+        loot_dir.mkdir(parents=True, exist_ok=True)
+        for name, table in _monster_loot_tables().items():
+            path = loot_dir / f"{name}.json"
+            path.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
+            paths.append(path)
     files = {}
     for name, (entry, bodies) in functions.items():
         files[name] = entry
@@ -9032,7 +9447,21 @@ def _window_header(root):
             ("Настройки", "Отключите «Интерьер», чтобы убрать мебель, добычу, декор коридоров, "
              "цветы и траву во дворах. Дверные проёмы останутся открытыми, дёрн и дорожки сохранятся. "
              "При закрытии окна программа запоминает настройки панели и выделение помещений. "
-             "В режиме «План» сид и оформление загружаются из выбранного плана."),
+             "При сохранении плана запоминаются сид, оформление и раскрытые разделы редактора."),
+            ("Монстры", "Включите «Добавить монстров», чтобы при постройке призвать монстров в комнатах, "
+             "во дворах и на крышах. Внутри спален генератор монстров не призывает. "
+             "Естественное появление мобов сохраняется.\n"
+             "В плане раскройте «Монстры» под комнатой и нажмите «+ Монстр». "
+             "Выберите тип, количество на одно помещение и экипировку. "
+             "Чтобы отключить призыв в помещении, снимите «Автоматически» и оставьте список пустым. "
+             "Участников рейда можно добавить только вручную. Флагоносцев нет.\n"
+             "У ведьмы и вызывателя можно отметить несколько атак. Для каждого броска "
+             "ведьма выбирает одно из отмеченных зелий. Снимите все отметки атак, чтобы "
+             "вернуть обычное поведение монстра."),
+            ("Добыча", "В каждой спальне у кровати лежит один щит, в оружейной — по одному "
+             "в каждом сундуке у стен. Призванные монстры оставляют драгоценность и свою "
+             "экипировку с чарами и остатком прочности 1–5%. Скелеты также оставляют 1–9 стрел. "
+             "При удалении лабиринта через <tt>demaze</tt> добыча с монстров не выпадает."),
             ("3D-превью и статистика", "Вращайте модель левой кнопкой мыши, меняйте "
              "масштаб колёсиком. В меню «Выделить помещения» можно отметить несколько "
              "типов сразу. Зелёная стрелка показывает вход, оранжевая — выход, синяя — выход на крышу. "
@@ -9235,6 +9664,12 @@ def _appearance_values(selectors):
 
 
 @dataclass
+class FloorExpansion:
+    expanded: bool = True
+    monsters: list[bool] = field(default_factory=list)
+
+
+@dataclass
 class SavedRoomPlan:
     floors: RoomPlan
     seed: int | None = DEFAULT_GUI_SEED
@@ -9243,6 +9678,7 @@ class SavedRoomPlan:
     floor_block: str = "oak_planks"
     wood: str = "default"
     stairs: str = "default"
+    expansion: list[FloorExpansion] = field(default_factory=list)
 
     def __post_init__(self):
         for key, (label, choices) in APPEARANCE_FIELDS.items():
@@ -9270,7 +9706,18 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
             raise ValueError("Пустое название плана")
         seed = DEFAULT_GUI_SEED
         appearance = {}
+        expansion = []
         if isinstance(plan, dict):
+            states = plan.get("expansion")
+            if isinstance(states, list):
+                for state in states:
+                    if not isinstance(state, dict):
+                        state = {}
+                    flags = state.get("monsters", [])
+                    expansion.append(FloorExpansion(
+                        state.get("expanded") is not False,
+                        [flag is True for flag in flags] if isinstance(flags, list) else [],
+                    ))
             appearance = {key: plan[key] for key in APPEARANCE_FIELDS if key in plan}
             # В старых планах «Доски» наследовали породу дерева декора.
             if appearance.get("floor_block") == "planks":
@@ -9281,9 +9728,8 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
         if seed is not None and type(seed) is not int:
             raise ValueError(f"Неверный сид плана «{name}»")
         plan_count(plan)
-        floors = [[(kind, tuple(size) if size is not None else None, count)
-                   for kind, size, count in rows] for rows in plan]
-        plans[name] = SavedRoomPlan(floors, seed, **appearance)
+        floors = [[_plan_row(row) for row in rows] for rows in plan]
+        plans[name] = SavedRoomPlan(floors, seed, expansion=expansion, **appearance)
     selected = data.get("selected")
     return plans, selected if selected in plans else next(iter(plans), None)
 
@@ -9337,7 +9783,7 @@ def _load_gui_settings(path: Path) -> dict:
         "world": world if isinstance(world, str) and "\0" not in world else "",
         "highlights": [k for k in highlights if isinstance(k, str)] if isinstance(highlights, list) else [],
         "interior": data.get("interior") is not False,
-        **{key: data.get(key) is True for key in ("manual", "fill_under", "roof_exit")},
+        **{key: data.get(key) is True for key in ("manual", "fill_under", "roof_exit", "monsters")},
         **{key: data[key] if isinstance(data.get(key), str) and data[key] in choices
            else next(iter(choices)) for key, (_, choices) in APPEARANCE_FIELDS.items()},
     }
@@ -9357,7 +9803,167 @@ def _fit_window(window, width, height):
     window.set_default_size(width, height)
 
 
-def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
+def _monster_editor(Gtk, initial, room_kind):
+    """Редактор состава на одно помещение. None оставляет автоматический подбор."""
+    tree = Gtk.Expander(margin_start=22)
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=22)
+    tree.add(body)
+    auto = Gtk.CheckButton(label="Автоматически", halign=Gtk.Align.START)
+    auto.set_active(initial is None)
+    body.add(auto)
+    items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    body.add(items)
+    add = Gtk.Button(label="+ Монстр", halign=Gtk.Align.START)
+    body.pack_end(add, False, False, 0)
+    rows = []
+
+    def refresh(*_):
+        automatic = auto.get_active()
+        items.set_sensitive(not automatic)
+        total = sum(count.get_value_as_int() for _, count, *_ in rows)
+        label = "автоматически" if automatic else str(total)
+        tree.set_label(f"Монстры · {label}")
+
+    def change_room(_):
+        tree.set_visible(room_kind.get_active_id() != "bedroom")
+        for _, _, update_gear, _ in rows:
+            update_gear()
+
+    room_kind.connect("changed", change_room)
+
+    def append(mob="zombie", amount=1, weapon_id="random", armor_id="random"):
+        row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        main = Gtk.Box(spacing=8)
+        gear = Gtk.Box(spacing=6, margin_start=14)
+        row.add(main)
+        row.add(gear)
+        kind = Gtk.ComboBoxText(hexpand=True)
+        kind.get_accessible().set_name("Тип монстра")
+        for key, label in MONSTER_LABELS.items():
+            kind.append(key, label)
+        kind.set_active_id(mob)
+        count = Gtk.SpinButton.new_with_range(0, COMMAND_LIMIT, 1)
+        count.get_accessible().set_name("Количество монстров на одно помещение")
+        count.set_value(amount)
+        weapon = Gtk.ComboBoxText(hexpand=True)
+        armor = Gtk.ComboBoxText(hexpand=True)
+        label = Gtk.Label(label="Оружие")
+        weapon.get_accessible().set_name("Оружие")
+        armor.get_accessible().set_name("Броня")
+        for widget in (label, weapon, Gtk.Label(label="Броня"), armor):
+            gear.add(widget)
+        attacks = Gtk.Grid(column_spacing=12, row_spacing=2, margin_start=14)
+        row.add(attacks)
+        gear.show_all()
+        for widget in (gear, label, weapon, attacks):
+            widget.set_no_show_all(True)
+        checks = {}
+
+        def update_gear(*_):
+            current = kind.get_active_id()
+            caster = current in CASTER_ATTACKS
+            weapons, armors = _gear_options(current, room_kind.get_active_id() in MAZE_COURTYARD_TYPES)
+            for combo, options in ((weapon, {} if caster else weapons), (armor, armors)):
+                selected = combo.get_active_id()
+                combo.remove_all()
+                for key, title in options.items():
+                    combo.append(key, title)
+                combo.set_sensitive(bool(options))
+                if options:
+                    combo.set_active_id(selected if selected in options else next(iter(options)))
+            gear.set_visible(current != "ravager")
+            label.set_visible(not caster)
+            weapon.set_visible(not caster)
+            attacks.set_visible(caster)
+            if caster and checks.keys() == weapons.keys():
+                return
+            for child in attacks.get_children():
+                child.destroy()
+            checks.clear()
+            if caster:
+                title = "Зелья" if current == "witch" else "Заклинания"
+                attacks.attach(Gtk.Label(label=title, xalign=0), 0, 0, 1, 1)
+                for i, (key, text) in enumerate(weapons.items()):
+                    check = Gtk.CheckButton(label=text)
+                    checks[key] = check
+                    attacks.attach(check, 1 if i == 0 else (i-1) % 2, (i+1) // 2, 1, 1)
+                    check.connect("toggled", toggle_attack, key)
+                checks["none"].set_active(True)
+                for child in attacks.get_children():
+                    child.show()
+
+        def toggle_attack(button, key):
+            if key == "none" and button.get_active():
+                for attack, check in checks.items():
+                    if attack != "none":
+                        check.set_active(False)
+            else:
+                checks["none"].set_active(not any(check.get_active() for attack, check in checks.items()
+                                                 if attack != "none"))
+
+        def read_gear():
+            if not checks:
+                return weapon.get_active_id(), armor.get_active_id()
+            selected = [key for key, check in checks.items() if check.get_active() and key != "none"]
+            value = selected if len(selected) > 1 else selected[0] if selected else "none"
+            return value, armor.get_active_id()
+
+        kind.connect("changed", update_gear)
+        update_gear()
+        if mob in CASTER_ATTACKS:
+            for attack in _attack_choices(mob, weapon_id):
+                checks[attack].set_active(True)
+        elif weapon_id != "random":
+            weapon.set_active_id(weapon_id)
+        if armor_id != "random":
+            armor.set_active_id(armor_id)
+        entry = (kind, count, update_gear, read_gear)
+        rows.append(entry)
+
+        def changed(spin):
+            if spin.get_value_as_int() == 0:
+                rows.remove(entry)
+                items.remove(row)
+            refresh()
+
+        count.connect("value-changed", changed)
+        for widget in (kind, Gtk.Label(label="×"), count):
+            main.add(widget)
+        items.add(row)
+        row.show_all()
+        refresh()
+
+    def add_monster(_):
+        auto.set_active(False)
+        append()
+
+    def read():
+        if room_kind.get_active_id() == "bedroom" or auto.get_active():
+            return None
+        result = []
+        for kind, count, _, read_gear in rows.copy():
+            count.update()
+            amount = count.get_value_as_int()
+            if amount:
+                entry = (kind.get_active_id(), amount)
+                gear = read_gear()
+                if gear[0] is not None and gear != ("random", "random"):
+                    entry += gear
+                result.append(entry)
+        return result
+
+    auto.connect("toggled", refresh)
+    add.connect("clicked", add_monster)
+    for entry in initial or ():
+        append(*entry)
+    refresh()
+    body.show_all()
+    tree.set_no_show_all(True)
+    change_room(room_kind)
+    return tree, read
+
+
+def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, expansion=()):
     from gi.repository import Gdk
 
     dialog = Gtk.Dialog(title="План комнат и дворов", transient_for=root, modal=True,
@@ -9405,9 +10011,12 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
     body.add(controls)
     body.add(Gtk.Label(label="Размеры в блоках (ширина × длина). Для другого размера\n"
                        "добавьте ещё одну строку того же типа.\n"
-                       "Чтобы убрать строку, укажите количество 0.", xalign=0))
+                       "Чтобы убрать строку, укажите количество 0.\n"
+                       "Монстры задаются на одно помещение и появляются,\n"
+                       "если включено «Добавить монстров».", xalign=0))
     scroll = Gtk.ScrolledWindow(vexpand=True)
-    tree = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    scroll.set_overlay_scrolling(False)
+    tree = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_end=16)
     scroll.add(tree)
     body.add(scroll)
     controls = Gtk.Box(spacing=8)
@@ -9425,21 +10034,28 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
 
     def read_plan():
         result = []
-        for rows in floors:
+        states = []
+        for expander, rows in floors:
             level = []
+            state = FloorExpansion(expander.get_expanded())
             # update() может удалить строку с введённым вручную нулём.
-            for kind, size, count in rows.copy():
+            for kind, size, count, subtree, read_monsters in rows.copy():
                 count.update()
                 number = count.get_value_as_int()
                 if number == 0:
                     continue
                 key = kind.get_active_id()
                 index = int(size.get_active_id())
-                level.append((key, ROOM_SIZES[key][index] if index >= 0 else None, number))
+                entry = (key, ROOM_SIZES[key][index] if index >= 0 else None, number)
+                monsters = read_monsters()
+                level.append(entry if monsters is None else (*entry, monsters))
+                state.monsters.append(subtree.get_visible() and subtree.get_expanded())
             result.append(level)
-        return result
+            states.append(state)
+        return result, states
 
-    def add_row(box, rows, key="bedroom", dimensions=None, number=1):
+    def add_row(box, rows, key="bedroom", dimensions=None, number=1, monsters=None, *, expanded=False):
+        group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         row = Gtk.Box(spacing=8)
         kind = Gtk.ComboBoxText(hexpand=True)
         for name, label in sorted(ROOM_LABELS.items(), key=lambda item: item[1].casefold()):
@@ -9464,33 +10080,39 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
         kind.set_active_id(key)
         if dimensions:
             size.set_active_id(str(ROOM_SIZES[key].index(dimensions)))
-        entry = (kind, size, count)
+        subtree, read_monsters = _monster_editor(Gtk, monsters, kind)
+        subtree.set_expanded(expanded)
+        entry = (kind, size, count, subtree, read_monsters)
         rows.append(entry)
 
         def change_count(spin):
             if spin.get_value_as_int() == 0:
                 rows.remove(entry)
-                box.remove(row)
+                box.remove(group)
 
         count.connect("value-changed", change_count)
         for widget in (kind, size, Gtk.Label(label="×"), count):
             row.add(widget)
-        box.add(row)
-        row.show_all()
+        group.add(row)
+        group.add(subtree)
+        box.add(group)
+        group.show_all()
 
     def update_buttons():
         add.set_sensitive(len(floors) < GUI_MAX_FLOORS)
         remove.set_sensitive(len(floors) > 1)
 
-    def add_floor(entries):
+    def add_floor(entries, state=None):
+        state = state or FloorExpansion()
         rows = []
-        floors.append(rows)
-        expander = Gtk.Expander(label=f"Этаж {len(floors)}", expanded=True)
+        expander = Gtk.Expander(label=f"Этаж {len(floors) + 1}", expanded=state.expanded)
+        floors.append((expander, rows))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5, margin_start=22)
         expander.add(box)
         tree.add(expander)
-        for entry in entries:
-            add_row(box, rows, *entry)
+        for i, entry in enumerate(entries):
+            expanded = i < len(state.monsters) and state.monsters[i]
+            add_row(box, rows, *entry, expanded=expanded)
         button = Gtk.Button(label="+ Комната или двор", halign=Gtk.Align.START)
         button.connect("clicked", lambda _: add_row(box, rows))
         box.pack_end(button, False, False, 0)
@@ -9498,14 +10120,14 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
         update_buttons()
 
     def remove_floor(_):
-        tree.get_children()[-1].destroy()
-        floors.pop()
+        expander, _ = floors.pop()
+        expander.destroy()
         update_buttons()
 
     add.connect("clicked", lambda _: add_floor([]))
     remove.connect("clicked", remove_floor)
-    for entries in plan:
-        add_floor(entries)
+    for i, entries in enumerate(plan):
+        add_floor(entries, expansion[i] if i < len(expansion) else None)
     body.show_all()
     scroll.set_propagate_natural_height(True)
     height = dialog.get_preferred_height().natural_height
@@ -9514,7 +10136,7 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
     dialog.show_all()
     try:
         while dialog.run() == Gtk.ResponseType.ACCEPT:
-            result = read_plan()
+            result, states = read_plan()
             try:
                 plan_count(result)
                 value = plan_seed.get_text().strip()
@@ -9523,7 +10145,8 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
                 except ValueError:
                     status.set_text("Введите целое число или оставьте сид пустым.")
                     continue
-                save(title.get_text().strip(), SavedRoomPlan(result, number, **_appearance_values(selectors)))
+                saved = SavedRoomPlan(result, number, expansion=states, **_appearance_values(selectors))
+                save(title.get_text().strip(), saved)
             except (ValueError, OSError) as error:
                 status.set_text(str(error))
             else:
@@ -9714,6 +10337,14 @@ def run_gui() -> None:
     interior_row.pack_end(interior, False, False, 0)
     options.add(interior_row)
     interior.set_active(settings["interior"])
+    monster_row = Gtk.Box(spacing=12)
+    monsters = Gtk.Switch(valign=Gtk.Align.CENTER)
+    monsters.get_accessible().set_name("Добавить монстров")
+    monsters.set_tooltip_text("Призвать монстров при постройке лабиринта. Естественное появление мобов сохраняется")
+    monster_row.pack_start(Gtk.Label(label="Добавить монстров", xalign=0), True, True, 0)
+    monster_row.pack_end(monsters, False, False, 0)
+    options.add(monster_row)
+    monsters.set_active(settings["monsters"])
     fill_under.set_active(settings["fill_under"])
     roof_exit.set_active(settings["roof_exit"])
     panel.attach(options, 0, 9, 2, 1)
@@ -9738,7 +10369,11 @@ def run_gui() -> None:
         estimate = estimate_operations(
             levels, count, seeded=bool(seed.get_text().strip()),
             fill_under=fill_under.get_active(), interior=interior.get_active(),
+            monsters=monsters.get_active(),
         )
+        if manual.get_active() and monsters.get_active():
+            estimate += sum(n * (sum(group[1] for group in extra[0]) - 1)
+                            for level in room_plan for kind, _, n, *extra in level if extra and kind != "bedroom")
         icon = "⚠ " if estimate > COMMAND_LIMIT else ""
         forecast.set_text(f"{icon}Прогноз maze ≈ {estimate} / {COMMAND_LIMIT}")
         return estimate
@@ -9823,7 +10458,8 @@ def run_gui() -> None:
 
         seed_text = plans[original].seed_text if original is not None else seed.get_text()
         edit_room_plan(Gtk, root, plan, original or f"План {number}", seed_text,
-                       _appearance_values(selectors), save)
+                       _appearance_values(selectors), save,
+                       expansion=plans[original].expansion if original is not None else ())
 
     def delete_plan(_):
         nonlocal plans, selected
@@ -9868,6 +10504,7 @@ def run_gui() -> None:
     seed.connect("changed", update_forecast)
     fill_under.connect("notify::active", update_forecast)
     interior.connect("notify::active", update_forecast)
+    monsters.connect("notify::active", update_forecast)
     update_forecast()
 
     footer = Gtk.Box(spacing=12)
@@ -10028,6 +10665,8 @@ def run_gui() -> None:
                             "--rooms", str(int(rooms.get_value()))])
         if fill_under.get_active():
             command.append("--fill-under")
+        if monsters.get_active():
+            command.append("--monsters")
         if not interior.get_active():
             command.append("--no-interior")
         if roof_exit.get_active():
@@ -10091,6 +10730,7 @@ def run_gui() -> None:
                 **(auto_appearance if planned else _appearance_values(selectors)),
                 "fill_under": fill_under.get_active(),
                 "interior": interior.get_active(),
+                "monsters": monsters.get_active(),
                 "roof_exit": roof_exit.get_active(),
                 "highlights": get_highlights(),
             })
@@ -10116,7 +10756,7 @@ def main() -> None:
         return
 
     parser = argparse.ArgumentParser(
-        description="Генератор датапака minotaurus для Minecraft 26.4.1. "
+        description=f"Генератор датапака Minotaurus {VERSION} для Minecraft Java {MC_VERSION}. "
         "Все постройки ориентируются по взгляду игрока."
     )
     parser.add_argument("--gui-progress", action="store_true", help=argparse.SUPPRESS)
@@ -10155,6 +10795,10 @@ def main() -> None:
             "общий цвет флагов, подушек и кроватей ("
             "по умолчанию случайный)"
         ),
+    )
+    parser.add_argument(
+        "--monsters", action="store_true",
+        help="при строительстве призвать монстров в комнатах (кроме спален), во дворах и на крышах. По умолчанию выключено",
     )
     parser.add_argument(
         "--no-interior", dest="interior", action="store_false",
@@ -10265,6 +10909,7 @@ def main() -> None:
             stage=report_stage if args.gui_progress else _ignore_stage,
             floors=args.floors, room_plan=args.room_plan,
             interior=args.interior,
+            monsters=args.monsters,
             roof_exit=args.roof_exit, fill_under=args.fill_under, wall=args.wall, floor=args.floor_block,
             wood=args.wood, stairs=args.stairs,
         )

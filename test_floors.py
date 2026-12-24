@@ -439,6 +439,19 @@ class RoomPlanTests(unittest.TestCase):
             maze.save_room_plans(path, {}, None)
             self.assertEqual(maze.load_room_plans(path), ({}, None))
 
+    def test_saved_plan_expansion(self):
+        floors = [[("library", (5, 7), 1), ("library", (5, 7), 1)], []]
+        plans = {
+            "Первый": maze.SavedRoomPlan(floors, expansion=[
+                maze.FloorExpansion(False, [False, True]), maze.FloorExpansion()]),
+            "Второй": maze.SavedRoomPlan(floors, expansion=[
+                maze.FloorExpansion(True, [True, False]), maze.FloorExpansion(False)]),
+        }
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "room-plan.json"
+            maze.save_room_plans(path, plans, "Первый")
+            self.assertEqual(maze.load_room_plans(path), (plans, "Первый"))
+
     def test_single_plan_migration(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "room-plan.json"
@@ -917,6 +930,20 @@ class LaboratoryTests(unittest.TestCase):
 
 
 class ArmoryTests(unittest.TestCase):
+    def test_bedroom_and_armory_shields(self):
+        shield = 'id:"minecraft:shield",count:1,'
+        for seed in range(12):
+            stats = {}
+            bedroom = maze.generate_bedroom_commands(seed, "east", stats)
+            self.assertEqual(sum(line.count(shield) for line in bedroom), 1)
+            self.assertEqual(stats["bedroom"]["chest_items"]["shield"], 1)
+            armory = maze.generate_armory_commands(seed, "east", stats)
+            chests = [line for line in armory if "minecraft:chest[" in line]
+            self.assertIn(len(chests) - 1, range(3, 6))
+            for chest in chests:
+                self.assertEqual(chest.count(shield), 0 if "minecraft:oak_button" in chest else 1)
+            self.assertEqual(stats["armory"]["armory_chest_items"]["shield"], len(chests) - 1)
+
     def test_buttons_outside_locked_rooms(self):
         for doors in (0, 1, 3, 5):
             rng = random.Random(42)
