@@ -1451,13 +1451,13 @@ def generate_bridge_type1_commands(
     ]
 
 
-def corridor_wall_openings(face, origin, f, r, length, *, across=False):
+def wall_openings(face, origin, f, r, length, *, across=False, y=3):
     """Отверстия в верхнем ряду стены вдоль forward или right."""
     # Ступень идёт вдоль стены, чтобы нижняя выемка была сквозной.
     facing = RIGHT_DIRECTIONS[face] if across else face
     commands = []
     for offset in range(length):
-        pos = rel(face, f if across else f + offset, 3, r + offset if across else r, origin)
+        pos = rel(face, f if across else f + offset, y, r + offset if across else r, origin)
         commands.append(f"setblock {pos} minecraft:stone_brick_stairs[half=top,facing={facing}]")
     return commands
 
@@ -1527,7 +1527,7 @@ def corridor_structure_commands(
     commands = corridor_shell_commands(face, length, origin, half_width=1, rng=rng)
     for side, wall_r in (("left", -2), ("right", 2)):
         if side != door_side:
-            commands += corridor_wall_openings(face, origin, 2, wall_r, length)
+            commands += wall_openings(face, origin, 2, wall_r, length)
     if door_side is not None:
         door_r = 2 if door_side == "right" else -2
         door_f = corridor_door_forward(length)
@@ -2143,13 +2143,13 @@ def corridor5_structure_commands(
     ]
     outer_r = g["rw_min"] if turn_side == "right" else g["rw_max"]
     first_r = min(g["long_walls_corner"][1], g["b_far_r"])
-    commands += corridor_wall_openings(face, origin, 2, outer_r, length)
-    commands += corridor_wall_openings(face, origin, g["outer_far"], first_r, length, across=True)
+    commands += wall_openings(face, origin, 2, outer_r, length)
+    commands += wall_openings(face, origin, g["outer_far"], first_r, length, across=True)
     # Две внутренние стены поворота имеют один общий угловой блок.
     inner_r = g["rw_max"] if turn_side == "right" else g["rw_min"]
     inner_length = length - width
-    commands += corridor_wall_openings(face, origin, 2, inner_r, inner_length)
-    commands += corridor_wall_openings(
+    commands += wall_openings(face, origin, 2, inner_r, inner_length)
+    commands += wall_openings(
         face, origin, g["f_corner"] - 1, inner_r + 1 if turn_side == "right" else g["b_far_r"],
         inner_length - 1, across=True,
     )
@@ -3552,6 +3552,9 @@ def forge_structure_commands(
         f"fill {p(5, 0, -1)} {p(7, 0, 1)} minecraft:smooth_stone",
         f"setblock {p(6, 0, 0)} minecraft:lava[level=0]",
     ]
+    for r in (-5, 5):
+        commands += wall_openings(face, origin, 2, r, 9, y=4)
+    commands += wall_openings(face, origin, 11, -4, 9, across=True, y=4)
     commands.extend(chair_commands(
         face, origin, 9, 2, OPPOSITE_DIRECTIONS[face], layout["flag_color"], entity_tag
     ))
@@ -7101,7 +7104,7 @@ def _fill_under_commands(
 
 
 def _roof_commands(
-    placements: list[dict], *, remove: bool = False, step: str = "stone_brick_stairs"
+    placements: list[dict], *, remove: bool = False
 ) -> list[str]:
     """Зубцы на открытых краях и проходы между соседними крышами."""
     tops = {}
@@ -7209,7 +7212,7 @@ def _roof_commands(
                     step_y = low + rise - i
                     for level in range(low + 1, step_y):
                         blocks[cell, level] = "stone_bricks"
-                    blocks[cell, step_y] = f"{step}[facing={direction},half=bottom]"
+                    blocks[cell, step_y] = f"stone_brick_stairs[facing={direction},half=bottom]"
                 passages.update(run)
                 landings.add(landing)
                 break
@@ -7240,7 +7243,6 @@ def _maze_variant_commands(
     target_face: str,
     rooms_count: int,
     fill_under: bool = False,
-    roof_step: str = "stone_brick_stairs",
 ) -> list[str]:
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}_{target_face}, "
@@ -7254,7 +7256,7 @@ def _maze_variant_commands(
     decor_rng = random.Random(seed) if seed is not None else None
     commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under)
     commands += _maze_room_commands(placements, decor_rng)
-    commands += _roof_commands(placements, step=roof_step)
+    commands += _roof_commands(placements)
     return commands
 
 
@@ -7341,16 +7343,14 @@ def _direction_commands(name, variants, bodies, stage=_ignore_stage):
     return commands
 
 
-def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage, *, roof_step="stone_brick_stairs"):
+def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage):
     """Для каждой команды возвращает точку входа и четыре тела по направлениям."""
     build, remove = {}, {}
     maze, _ = _maze_commands(
         seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage,
-        roof_step=roof_step,
     )
     demaze, _ = _demaze_commands(
         seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage,
-        roof_step=roof_step,
     )
     return {FUNCTION_NAME: (maze, build), DEMAZE_FUNCTION_NAME: (demaze, remove)}
 
@@ -7718,7 +7718,6 @@ def _maze_commands(
     fill_under: bool = False,
     bodies: dict[str, list[str]] | None = None,
     stage: StageReporter = _ignore_stage,
-    roof_step: str = "stone_brick_stairs",
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
@@ -7797,7 +7796,7 @@ def _maze_commands(
     for i, direction in enumerate(DIR_ORDER):
         stage(73 + i, f"Команды строительства · направление {i+1}/4")
         variant_commands[direction] = _maze_variant_commands(
-            variants[direction], seed, direction, planned_rooms, fill_under, roof_step
+            variants[direction], seed, direction, planned_rooms, fill_under
         )
     commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies, stage)
     return commands, planned_rooms
@@ -7812,7 +7811,6 @@ def _demaze_commands(
     fill_under: bool = False,
     bodies: dict[str, list[str]] | None = None,
     stage: StageReporter = _ignore_stage,
-    roof_step: str = "stone_brick_stairs",
 ) -> tuple[list[str], int]:
     """Возвращает (команды demaze.mcfunction, N)."""
     if built is None:
@@ -7862,7 +7860,7 @@ def _demaze_commands(
                 f"fill ~{min(xs)} ~{bottom} ~{min(zs)} "
                 f"~{max(xs)} ~{top} ~{max(zs)} minecraft:air"
             )
-        body += _roof_commands(variants[direction], remove=True, step=roof_step)
+        body += _roof_commands(variants[direction], remove=True)
         body += _fill_under_commands(variants[direction], "minecraft:air", fill_under=fill_under)
         variant_commands[direction] = body
     commands += _direction_commands(DEMAZE_FUNCTION_NAME, variant_commands, bodies, stage)
@@ -8071,10 +8069,7 @@ def write_datapack(
         seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors,
         retry=retry, stage=stage, room_plan=room_plan, roof_exit=roof_exit, fill_under=fill_under,
     )
-    # При явном выборе используем для маршей на крыше ту же замену, что и внутри.
-    roof_step = "stone_brick_stairs" if stairs == "default" else "oak_stairs"
-    functions = maze_functions(seed, rooms_count, built_variants, fill_under, stats, stage,
-                               roof_step=roof_step)
+    functions = maze_functions(seed, rooms_count, built_variants, fill_under, stats, stage)
     stage(89, "Подсчёт операций")
     operations = {name: function_costs(*pair) for name, pair in functions.items()}
     if stats is not None:
@@ -8608,7 +8603,7 @@ def _appearance_controls(Gtk, values=None):
         selectors[option] = combo
     selectors["wood"].set_tooltip_text("Порода дерева для дверей, мебели и других деталей декора")
     selectors["stairs"].set_tooltip_text(
-        "По умолчанию внутри используется дуб, на крыше — материал стен"
+        "Внутри по умолчанию используется дуб. На крыше ступени всегда из материала стен."
     )
     return materials, selectors
 
@@ -9451,7 +9446,7 @@ def main() -> None:
     )
     parser.add_argument("--wall", choices=WALL_BLOCKS, default="stone_bricks", help="материал стен")
     parser.add_argument("--floor-block", choices=(*FLOOR_BLOCKS, "planks"), default="oak_planks", help="материал пола")
-    parser.add_argument("--stairs", choices=STAIR_MATERIALS, default="default", help="материал ступеней лестниц")
+    parser.add_argument("--stairs", choices=STAIR_MATERIALS, default="default", help="материал ступеней внутренних лестниц")
     parser.add_argument("--wood", choices=WOOD_TYPES, default="default", help="порода дерева для декора")
     parser.add_argument(
         "--color",

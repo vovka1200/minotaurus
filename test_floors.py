@@ -365,9 +365,9 @@ class MaterialTests(unittest.TestCase):
             functions = Path(folder) / "data" / maze.NAMESPACE / "function"
             build = (functions / "maze_east.mcfunction").read_text()
             remove = (functions / "demaze_east.mcfunction").read_text()
-            self.assertIn("setblock ~5 ~6 ~0 minecraft:birch_stairs[facing=east", build)
-            self.assertIn("minecraft:brick_stairs", build)
-            self.assertIn("fill ~5 ~6 ~0 ~5 ~6 ~0 minecraft:air replace minecraft:birch_stairs", remove)
+            self.assertIn("setblock ~5 ~6 ~0 minecraft:brick_stairs[facing=east", build)
+            self.assertNotIn("minecraft:birch_stairs", build)
+            self.assertIn("fill ~5 ~6 ~0 ~5 ~6 ~0 minecraft:air replace minecraft:brick_stairs", remove)
 
     def test_build_and_remove_materials(self):
         commands = [
@@ -606,7 +606,18 @@ class ForgeTests(unittest.TestCase):
             build = maze._function_text(commands, materials)
             self.assertIn(f"fill {p(1, -2, -5)} {p(11, 5, 5)} minecraft:bricks", build)
             self.assertNotIn(f"fill {p(2, -1, -4)}", build)
-            self.assertEqual(build.count("minecraft:brick_stairs["), 16)
+            self.assertEqual(build.count("minecraft:brick_stairs["), 16 + 3 * 9)
+            for offset in range(9):
+                for r in (-5, 5):
+                    self.assertIn(
+                        f"setblock {p(2 + offset, 4, r)} minecraft:brick_stairs[half=top,facing={face}]",
+                        build,
+                    )
+                self.assertIn(
+                    f"setblock {p(11, 4, offset - 4)} minecraft:brick_stairs[half=top,facing={maze.RIGHT_DIRECTIONS[face]}]",
+                    build,
+                )
+                self.assertNotIn(f"setblock {p(1, 4, offset - 4)} ", build)
             for y in (3, 4):
                 self.assertNotIn(f"setblock {p(6, y, 0)} ", build)
                 self.assertNotIn(f"fill {p(6, y, 0)} ", build)
