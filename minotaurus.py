@@ -238,24 +238,16 @@ ARROWS_PER_FLOOR = 64
 ARMORY_SNOWBALL_STACK_MIN = 1
 ARMORY_SNOWBALL_STACK_MAX = 3
 ARMORY_SNOWBALL_COUNT_MAX = 16
-# На полках оружейной — мечи, копья, луки и арбалеты.
-ARMORY_SWORDS = (
-    "wooden_sword",
-    "stone_sword",
-    "iron_sword",
-    "golden_sword",
-    "diamond_sword",
-    "netherite_sword",
-)
-ARMORY_SPEARS = (
-    "wooden_spear",
-    "stone_spear",
-    "copper_spear",
-    "iron_spear",
-    "golden_spear",
-    "diamond_spear",
-    "netherite_spear",
-)
+# Сумма весов для мечей и топоров — по 60, для копий — 70.
+WEAPON_MATERIAL_WEIGHTS = {
+    "wooden": 25, "golden": 15, "stone": 11, "copper": 10,
+    "iron": 7, "diamond": 2,
+}
+ARMORY_SWORDS = tuple(f"{m}_sword" for m in WEAPON_MATERIAL_WEIGHTS if m != "copper")
+ARMORY_SPEARS = tuple(f"{m}_spear" for m in WEAPON_MATERIAL_WEIGHTS)
+CHEST_AXES = tuple(f"{m}_axe" for m in WEAPON_MATERIAL_WEIGHTS if m != "copper")
+CHEST_WEAPONS = ARMORY_SWORDS + CHEST_AXES + ("bow", "crossbow")
+RANGED_WEAPON_WEIGHTS = {"bow": 12, "crossbow": 8}
 SHELF_BLOCK = "minecraft:oak_shelf"
 # Гостиная: интерьер от 10x10x5; ширина и длина чётные, чтобы двойные
 # двери и окна 2x3 стояли ровно посередине стены.
@@ -598,23 +590,6 @@ def roll_armor_set(rng: random.Random) -> tuple[str, ...]:
     """Случайный комплект брони с учётом редкости (лучше — реже)."""
     return rng.choices(ARMOR_SETS, weights=ARMOR_SET_WEIGHTS, k=1)[0]
 
-# Оружие для сундуков спален.
-CHEST_WEAPONS = (
-    "wooden_sword",
-    "stone_sword",
-    "iron_sword",
-    "golden_sword",
-    "diamond_sword",
-    "netherite_sword",
-    "wooden_axe",
-    "stone_axe",
-    "iron_axe",
-    "golden_axe",
-    "diamond_axe",
-    "netherite_axe",
-    "bow",
-    "crossbow",
-)
 # Еда для сундуков спален: (предмет, максимальное количество в стаке).
 CHEST_FOODS = (
     ("bread", 5),
@@ -772,18 +747,28 @@ def roll_armory_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
     ]
 
 
+def roll_weapon(rng: random.Random, weapons: tuple[str, ...]) -> str:
+    """Выбирает оружие по материалу или по весу лука и арбалета."""
+    weights = [
+        RANGED_WEAPON_WEIGHTS[item] if item in RANGED_WEAPON_WEIGHTS
+        else WEAPON_MATERIAL_WEIGHTS[item.split("_", 1)[0]]
+        for item in weapons
+    ]
+    return rng.choices(weapons, weights=weights, k=1)[0]
+
+
 def roll_armory_shelf_items(
     rng: random.Random, ranged_weapon: str | None = None,
 ) -> list[tuple[str, int]]:
     """На полке всегда есть меч и копьё, третий слот необязателен."""
     items = [
-        (rng.choice(ARMORY_SWORDS), 1),
-        (rng.choice(ARMORY_SPEARS), 1),
+        (roll_weapon(rng, ARMORY_SWORDS), 1),
+        (roll_weapon(rng, ARMORY_SPEARS), 1),
     ]
     if ranged_weapon:
         items.append((ranged_weapon, 1))
     elif rng.choice((True, False)):
-        items.append((rng.choice(ARMORY_SWORDS + ARMORY_SPEARS), 1))
+        items.append((roll_weapon(rng, ARMORY_SWORDS + ARMORY_SPEARS), 1))
     rng.shuffle(items)
     return items
 
@@ -794,7 +779,7 @@ def roll_armory_armor_loot(rng: random.Random) -> tuple[tuple[str, ...], int]:
 
 def roll_chest_loot(rng: random.Random) -> tuple[str, str, int]:
     """Случайный набор для сундука спальни: (оружие, еда, количество еды)."""
-    weapon = rng.choice(CHEST_WEAPONS)
+    weapon = roll_weapon(rng, CHEST_WEAPONS)
     food, max_count = rng.choice(CHEST_FOODS)
     return weapon, food, rng.randint(1, max_count)
 

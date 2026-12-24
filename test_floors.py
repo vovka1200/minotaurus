@@ -476,6 +476,29 @@ class ArmoryTests(unittest.TestCase):
             self.assertIn("setblock ~0 ~-1 ~0 minecraft:chest", chest)
             self.assertIn('"minecraft:can_place_on":{blocks:"minecraft:spruce_planks"}', chest)
 
+    def test_no_netherite_weapons(self):
+        for item in maze.CHEST_WEAPONS + maze.ARMORY_SWORDS + maze.ARMORY_SPEARS:
+            self.assertFalse(item.startswith("netherite_"), item)
+
+    def test_weapon_rarity_in_chests_and_on_shelves(self):
+        rng = random.Random(42)
+        chests = Counter(maze.roll_chest_loot(rng)[0] for _ in range(20000))
+        shelves = Counter(
+            item for _ in range(20000)
+            for item, _ in maze.roll_armory_shelf_items(rng)
+        )
+        self.assertGreater(chests["bow"], chests["crossbow"])
+        for counts, kind in ((chests, "sword"), (chests, "axe"),
+                             (shelves, "sword"), (shelves, "spear")):
+            materials = ["wooden", "golden", "stone", "iron", "diamond"]
+            if kind == "spear":
+                materials.insert(3, "copper")
+            frequencies = [counts[f"{m}_{kind}"] for m in materials]
+            with self.subTest(kind=kind, frequencies=frequencies):
+                self.assertGreater(frequencies[-1], 0)
+                for common, rare in zip(frequencies, frequencies[1:]):
+                    self.assertGreater(common, rare)
+
     def test_bow_and_crossbow_on_separate_shelves(self):
         for seed in range(100):
             shelves = maze.roll_armory_layout(random.Random(seed))["shelves"]
