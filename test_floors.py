@@ -4,7 +4,7 @@ import re
 import random
 import unittest
 from collections import Counter
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -545,6 +545,92 @@ class CorridorLightTests(unittest.TestCase):
                     self.assertLessEqual(len(torches), 2)
 
 
+class ForgeTests(unittest.TestCase):
+    def test_equipment_and_loot(self):
+        for seed in range(100):
+            layout = maze.roll_forge_layout(random.Random(seed))
+            stations = layout["stations"]
+            self.assertIn(len(stations), range(2, 6))
+            self.assertEqual({block for _, block in stations}, {"water_cauldron", "grindstone"})
+            for (anvil, accessory), _ in stations:
+                f, r = anvil
+                neighbors = [cell for (_, cell), _ in stations
+                             if abs(cell[0] - f) + abs(cell[1] - r) == 1]
+                self.assertEqual(neighbors, [accessory])
+            self.assertIn(len(layout["furnaces"]), range(1, 5))
+            chests = layout["chests"]
+            self.assertIn(len(layout["barrels"]), (1, 2))
+            occupied = [(10, 3), (10, 2), (9, 2), *layout["barrels"], *layout["furnaces"]]
+            occupied.extend((c["f"], c["r"]) for c in chests)
+            occupied.extend(cell for pair, _ in stations for cell in pair)
+            self.assertEqual(len(occupied), len(set(occupied)))
+            halves = Counter(c["half"] for c in chests)
+            self.assertEqual(halves["left"], halves["right"])
+            for half in ("single", "left"):
+                self.assertIn(halves[half], range(1, 4))
+            for chest in chests:
+                for f, r in layout["furnaces"]:
+                    self.assertGreater(max(abs(chest["f"] - f), abs(chest["r"] - r)), 1)
+                allowed = maze.FORGE_METALS if chest["half"] == "single" else maze.FORGE_ORES
+                self.assertTrue(all(item in allowed for item, _ in chest["items"]))
+            for shelf in layout["shelves"]:
+                items = {item for item, _ in shelf["items"]}
+                self.assertTrue(items.intersection(maze.FORGE_TOOLS))
+                self.assertTrue(items.intersection(maze.ARMORY_SWORDS + maze.ARMORY_SPEARS))
+                self.assertFalse(items.intersection({"bow", "crossbow"}))
+
+    def test_rotated_forge(self):
+        origin = (13, -7)
+        for face, seed in product(maze.DIR_ORDER, (2, 4, 19)):
+            room = maze._room_geometry("forge", face, origin)
+            self.assertEqual(len(room["interior"]), 81)
+            self.assertEqual(len(room["doors"]), 1)
+            room["forge"] = maze.roll_forge_layout(random.Random(seed), "blue")
+            commands = maze._room_build_commands(room, None)
+            p = lambda f, y, r: maze.rel(face, f, y, r, origin)
+            self.assertIn(f"setblock {p(6, 0, 0)} minecraft:lava[level=0]", commands)
+            self.assertEqual(sum("minecraft:lava" in c for c in commands), 1)
+            self.assertIn(f"fill {p(5, 0, -1)} {p(7, 0, 1)} minecraft:smooth_stone", commands)
+            self.assertIn(f"setblock {p(10, 0, 3)} minecraft:crafting_table", commands)
+            self.assertIn(f"setblock {p(10, 2, 3)} minecraft:wall_torch[facing={maze.OPPOSITE_DIRECTIONS[face]}]", commands)
+            self.assertIn(f"setblock {p(10, 0, 2)} minecraft:spruce_stairs[half=top,facing={face}]", commands)
+            self.assertIn(f"setblock {p(9, 0, 2)} minecraft:{maze.CHAIR_STAIRS}"
+                          f"[half=bottom,facing={maze.OPPOSITE_DIRECTIONS[face]}]", commands)
+            cushion, = [cmd for cmd in commands if "summon minecraft:cushion" in cmd]
+            self.assertIn('color:"blue"', cushion)
+            self.assertIn(maze.MAZE_ENTITY_TAG, cushion)
+            for f, r in room["forge"]["barrels"]:
+                self.assertIn(f"setblock {p(f, 0, r)} minecraft:barrel[facing=up]", commands)
+                self.assertIn(f"setblock {p(f, 1, r)} minecraft:candle[candles=1,lit=true]", commands)
+            materials = maze._material_map("bricks", "birch_planks", "default")
+            build = maze._function_text(commands, materials)
+            self.assertIn(f"fill {p(1, -2, -5)} {p(11, 5, 5)} minecraft:bricks", build)
+            self.assertNotIn(f"fill {p(2, -1, -4)}", build)
+            self.assertEqual(build.count("minecraft:brick_stairs["), 16)
+            for y in (3, 4):
+                self.assertNotIn(f"setblock {p(6, y, 0)} ", build)
+                self.assertNotIn(f"fill {p(6, y, 0)} ", build)
+            for df, dr in product(range(-1, 2), repeat=2):
+                if not (df or dr):
+                    continue
+                upper = f"setblock {p(6 + df, 4, dr)} minecraft:brick_stairs["
+                lower = f"setblock {p(6 + df, 3, dr)} minecraft:brick_stairs["
+                stair, = [line for line in build.splitlines() if line.startswith(upper)]
+                inward = stair.split("facing=")[1].split(",")[0]
+                outward = maze.OPPOSITE_DIRECTIONS[inward]
+                top_shape = "outer_right" if df and dr else "straight"
+                bottom_shape = "inner_right" if df and dr else "straight"
+                self.assertIn(f"half=bottom,shape={top_shape}", stair)
+                self.assertIn(f"{lower}facing={outward},half=top,shape={bottom_shape}]", build)
+            for cmd in commands:
+                if "type=left" in cmd:
+                    _, x, y, z, block = cmd.split()
+                    facing = block.split("facing=")[1].split(",")[0]
+                    dx, dz = maze.DIR_VECTORS[maze.RIGHT_DIRECTIONS[facing]]
+                    other = f"setblock ~{int(x[1:])+dx} {y} ~{int(z[1:])+dz} minecraft:chest[facing={facing},type=right]"
+                    self.assertTrue(any(c.startswith(other) for c in commands))
+
+
 class LaboratoryTests(unittest.TestCase):
     def test_optional_candles(self):
         sizes = set()
@@ -977,12 +1063,12 @@ class VaseTests(unittest.TestCase):
 
 
 class FloorTests(unittest.TestCase):
-    def test_seed_42_single_floor_30_rooms(self):
-        rng = random.Random(42)
+    def test_seed_44_single_floor_30_rooms(self):
+        rng = random.Random(44)
         color = rng.choice(maze.BANNER_COLORS)
         floor = maze._floor_rooms(30, 1, rng)[0]
-        # Воспроизводим успешную попытку №72 без расчёта остальных планов.
-        seeds = [rng.getrandbits(64) for _ in range(72)]
+        # Воспроизводим успешную попытку №100 без расчёта остальных планов.
+        seeds = [rng.getrandbits(64) for _ in range(100)]
         plan = maze._try_plan_maze(30, "east", random.Random(seeds[-1]), color, floor)
         self.assertIsNotNone(plan)
         rooms = Counter(r["type"] for r in plan if r["type"] in maze.MAZE_ROOM_TYPES)
@@ -2119,11 +2205,11 @@ class FloorTests(unittest.TestCase):
 
     def test_rooms_scale_courtyards_and_bridges(self):
         for rooms, yards, bridges in (
-            (8, 5, [0, 1, 1, 1, 1]),
-            (11, 5, [0, 1, 1]),
-            (12, 6, [0, 2, 1]),
-            (16, 7, [0, 2, 2]),
-            (16, 7, [0]),
+            (9, 5, [0, 1, 1, 1, 1]),
+            (12, 5, [0, 1, 1]),
+            (13, 6, [0, 2, 1]),
+            (17, 7, [0, 2, 2]),
+            (17, 7, [0]),
         ):
             rng = random.Random(42)
             specs = maze._floor_rooms(rooms, len(bridges), rng)
@@ -2131,7 +2217,7 @@ class FloorTests(unittest.TestCase):
             self.assertEqual(len(kinds), yards)
             self.assertEqual(set(kinds), set(maze.MAZE_COURTYARD_TYPES))
             self.assertEqual([spec.bridges for spec in specs], bridges)
-            if rooms == 16:
+            if rooms == 17:
                 for spec in specs:
                     for _ in range(100):
                         plan = maze._try_plan_maze(rooms, "east", rng, floor_types=spec)
@@ -2145,7 +2231,7 @@ class FloorTests(unittest.TestCase):
 
     def test_rooms_at_corridor_ends(self):
         rng = random.Random(42)
-        for total, floors in ((8, 2), (8, 3), (10, 3)):
+        for total, floors in ((9, 2), (9, 3), (11, 3)):
             distribution = maze._floor_rooms(total, floors, rng)
             self.assertIsNone(distribution[0].entrance)
             self.assertIsNone(distribution[-1].exit)
@@ -2171,10 +2257,10 @@ class FloorTests(unittest.TestCase):
     def test_connections_and_room_counts(self):
         for floors in (1, 2, 3, 4):
             with patch.object(maze, "_maze_worker_count", return_value=1):
-                total, variants = maze._build_maze_variants(40 + floors, "east", 8, floors=floors)
-            self.assertEqual(total, {1: 8, 2: 9, 3: 10, 4: 12}[floors])
+                total, variants = maze._build_maze_variants(40 + floors, "east", maze.MAZE_MIN_ROOMS, floors=floors)
+            self.assertEqual(total, {1: 9, 2: 10, 3: 11, 4: 13}[floors])
             stats = {}
-            maze._maze_commands(40 + floors, "east", 8, stats, built=(total, variants))
+            maze._maze_commands(40 + floors, "east", maze.MAZE_MIN_ROOMS, stats, built=(total, variants))
             arrows = Counter()
             buttons = 0
             doors = 0

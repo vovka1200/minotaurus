@@ -16,6 +16,7 @@ ROOM_STYLES = {
     "library": ("Библиотека", "#4988ee"),
     "warehouse": ("Склад", "#e4a126"),
     "kitchen": ("Кухня", "#12b59f"),
+    "forge": ("Кузница", "#bf5722"),
     "pantry": ("Кладовая", "#84d9fa"),
     "balcony_type1": ("Балкон 1", "#d582ce"),
     "living_room": ("Гостиная", "#a46bef"),
@@ -161,6 +162,7 @@ def block_color(material):
         if material.endswith(suffix) and material[:-len(suffix)] in DYE_COLORS:
             return DYE_COLORS[material[:-len(suffix)]]
     for name, rgb in (
+        ("lava", (255, 94, 12)), ("anvil", (66, 66, 68)), ("blast_furnace", (92, 91, 89)),
         ("packed_ice", (142, 181, 249)), ("snow_block", (246, 252, 255)),
         ("soul_lantern", (90, 234, 239)), ("cauldron", (69, 71, 74)),
         ("water", (49, 139, 224)), ("sea_lantern", (178, 232, 223)),

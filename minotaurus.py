@@ -16,6 +16,7 @@
     dist/minotaurus/data/minotaurus/function/warehouse.mcfunction
     dist/minotaurus/data/minotaurus/function/kitchen.mcfunction
     dist/minotaurus/data/minotaurus/function/armory.mcfunction
+    dist/minotaurus/data/minotaurus/function/forge.mcfunction
     dist/minotaurus/data/minotaurus/function/laboratory.mcfunction
     dist/minotaurus/data/minotaurus/function/barracks.mcfunction
     dist/minotaurus/data/minotaurus/function/demaze.mcfunction
@@ -27,12 +28,12 @@
 /function minotaurus:corridor_type4, /function minotaurus:corridor_type5,
 /function minotaurus:library, /function minotaurus:living_room,
 /function minotaurus:warehouse, /function minotaurus:kitchen,
-/function minotaurus:armory, /function minotaurus:laboratory или /function minotaurus:barracks.
+/function minotaurus:armory, /function minotaurus:laboratory, /function minotaurus:forge или /function minotaurus:barracks.
 
 Функция minotaurus:maze строит связный лабиринт: входной коридор типа 1,
-затем не менее --rooms комнат (по умолчанию 10 на трёх этажах,
+затем не менее --rooms комнат (по умолчанию 11 на трёх этажах,
 хотя бы по одной каждого типа: спальня, библиотека, склад, кухня, гостиная,
-оружейная, лаборатория, казарма) и соединяющие их
+оружейная, лаборатория, кузница, казарма) и соединяющие их
 коридоры, затем выходной коридор типа 1.
 --rooms считает только комнаты, не коридоры: коридоры (по одному каждого
 типа и дополнительные при необходимости) и входной/выходной коридоры типа 1
@@ -77,7 +78,7 @@
     python3 minotaurus.py                  # открыть графический интерфейс
     python3 minotaurus.py --cli            # собрать датапак в папку dist/minotaurus/
     python3 minotaurus.py --world DIR      # собрать и установить датапак в мир
-    python3 minotaurus.py --rooms 10       # 10 комнат лабиринта (не считая коридоров)
+    python3 minotaurus.py --rooms 11       # 11 комнат лабиринта (не считая коридоров)
     python3 minotaurus.py --color red      # цвет флагов, подушек и кроватей (иначе случайный)
 """
 from __future__ import annotations
@@ -426,9 +427,10 @@ MAZE_ROOM_TYPES = (
     "living_room",
     "armory",
     "laboratory",
+    "forge",
     "barracks",
 )
-MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, склад, кухня, гостиная, оружейная, лаборатория, казарма"
+MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, склад, кухня, гостиная, оружейная, лаборатория, кузница, казарма"
 MAZE_DEAD_END_TYPES = (
     "bedroom",
     "library",
@@ -436,6 +438,7 @@ MAZE_DEAD_END_TYPES = (
     "kitchen",
     "armory",
     "laboratory",
+    "forge",
     "barracks",
 )
 MAZE_DOUBLE_DOOR_ROOM_TYPES = ("living_room", STAIRCASE_FUNCTION_NAME)
@@ -3469,6 +3472,125 @@ def generate_barracks_commands(
     return barracks_structure_commands(face, (0, 0), layout)
 
 
+FORGE_ORES = ("iron_ore", "gold_ore", "copper_ore", "coal_ore")
+FORGE_METALS = ("iron_ingot", "gold_ingot", "copper_ingot")
+FORGE_TOOLS = ("iron_pickaxe", "iron_shovel", "iron_axe", "iron_hoe", "shears")
+
+
+def chair_commands(face, origin, f, r, facing, color, entity_tag):
+    """Стул с подушкой, на которую можно сесть."""
+    center = rel_block_center(face, f, 0, r, CHAIR_CUSHION_CENTER_OFFSET, origin)
+    tags = f',Tags:["{entity_tag}"]' if entity_tag else ""
+    return [
+        f"setblock {rel(face, f, 0, r, origin)} "
+        f"minecraft:{CHAIR_STAIRS}[half=bottom,facing={facing}]",
+        f"execute align xyz positioned {center} run "
+        "summon minecraft:cushion ~ ~ ~ "
+        "{block_pos:[I;0,0,0],"
+        f'color:"{color}"{tags}}}',
+    ]
+
+
+def roll_forge_layout(rng: random.Random, flag_color: str | None = None) -> dict:
+    # Между парами оставляем проход. У каждой наковальни свой сосед.
+    pairs = [
+        ((f, 2 * side), (f, 3 * side))
+        for f, side in ((3, -1), (3, 1), (9, -1))  # Справа у верстака стоит стул.
+    ] + [((6, r), (7, r)) for r in (-3, 3)]
+    count = rng.randint(2, 5)
+    equipment = ["water_cauldron", "grindstone"]
+    equipment.extend(rng.choices(equipment, k=count - 2))
+    stations = list(zip(rng.sample(pairs, count), equipment))
+
+    # Оставляем по блоку у каждого угла под зазор между сундуками и печами.
+    # Половинки перечислены слева направо для игрока, смотрящего на сундук.
+    doubles = [
+        ((10, -2), (10, -1)),  # Вторую половину стены занимает стол.
+    ] + [
+        ((f, 4), (f - 1, 4)) for f in (5, 8)
+    ] + [
+        ((f, -4), (f + 1, -4)) for f in (4, 7)
+    ]
+    singles = [(2, -2), (2, 2), (6, -4), (6, 4), (10, 0)]
+    chests = []
+    for pair in rng.sample(doubles, rng.randint(1, 3)):
+        for (f, r), half in zip(pair, ("right", "left")):
+            items = [(ore, rng.randint(2, 8)) for ore in rng.sample(FORGE_ORES, 2)]
+            chests.append(dict(f=f, r=r, half=half, items=items))
+    metal_cells = rng.sample(singles, rng.randint(1, 3))
+    for f, r in metal_cells:
+        items = [(metal, rng.randint(1, 6)) for metal in rng.sample(FORGE_METALS, 2)]
+        chests.append(dict(f=f, r=r, half="single", items=items))
+
+    shelves = []
+    for f, r in ((4, -4), (8, -4), (4, 4), (8, 4), (10, -2), (10, 2)):
+        weapon = roll_weapon(rng, ARMORY_SWORDS + ARMORY_SPEARS)
+        items = [(item, 1) for item in (weapon, *rng.sample(FORGE_TOOLS, 2))]
+        shelves.append(dict(f=f, r=r, items=items))
+    corners = [(f, r) for f in (2, 10) for r in (-4, 4)]
+    free = [cell for cell in singles if cell not in metal_cells]
+    return dict(stations=stations, chests=chests, shelves=shelves,
+                barrels=rng.sample(free, rng.randint(1, 2)),
+                flag_color=flag_color or rng.choice(BANNER_COLORS),
+                furnaces=rng.sample(corners, rng.randint(1, 4)))
+
+
+def forge_structure_commands(
+    face: str, origin: tuple[int, int], layout: dict, entity_tag: str | None = None,
+) -> list[str]:
+    p = lambda f, u, r: rel(face, f, u, r, origin)
+    commands = [
+        "# Кузница 9×9×5",
+        f"fill {p(1, -2, -5)} {p(11, 5, 5)} minecraft:stone_bricks",
+        f"fill {p(2, 0, -4)} {p(10, 4, 4)} minecraft:air",
+        f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={face}]",
+        f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={face}]",
+        f"setblock {p(10, 0, 3)} minecraft:crafting_table",
+        f"setblock {p(10, 2, 3)} minecraft:wall_torch[facing={OPPOSITE_DIRECTIONS[face]}]",
+        f"setblock {p(10, 0, 2)} minecraft:spruce_stairs[half=top,facing={face}]",
+        "# Горн и вытяжка",
+        f"fill {p(5, 0, -1)} {p(7, 0, 1)} minecraft:smooth_stone",
+        f"setblock {p(6, 0, 0)} minecraft:lava[level=0]",
+    ]
+    commands.extend(chair_commands(
+        face, origin, 9, 2, OPPOSITE_DIRECTIONS[face], layout["flag_color"], entity_tag
+    ))
+    for f, r in layout["barrels"]:
+        commands.append(f"setblock {p(f, 0, r)} minecraft:barrel[facing=up]")
+        commands.append(f"setblock {p(f, 1, r)} minecraft:candle[candles=1,lit=true]")
+    # Верх вытяжки совпадает с потолком (y=5). Оба яруса под ним полые.
+    for df, dr in ((-1, 0), (0, 1), (1, 0), (0, -1)):
+        inward = _kitchen_direction_to_center(face, 6 + df, dr, 9, 9)
+        for y, half, facing, corner in (
+            (4, "bottom", inward, "outer_right"),
+            (3, "top", OPPOSITE_DIRECTIONS[inward], "inner_right"),
+        ):
+            for offset, shape in ((0, "straight"), (1, corner)):
+                f, r = 6 + df - offset * dr, dr + offset * df
+                commands.append(
+                    f"setblock {p(f, y, r)} "
+                    f"minecraft:stone_brick_stairs[facing={facing},half={half},shape={shape}]"
+                )
+    for ((f, r), (af, ar)), block in layout["stations"]:
+        facing = _kitchen_direction_to_center(face, f, r, 9, 9)
+        commands.append(f"setblock {p(f, 0, r)} minecraft:anvil[facing={facing}]")
+        state = "level=3" if block == "water_cauldron" else f"face=floor,facing={facing}"
+        commands.append(f"setblock {p(af, 0, ar)} minecraft:{block}[{state}]")
+    for f, r in layout["furnaces"]:
+        facing = _kitchen_direction_to_center(face, f, r, 9, 9)
+        commands.append(f"setblock {p(f, 0, r)} minecraft:blast_furnace[facing={facing}]")
+        commands.append(f"fill {p(f, 1, r)} {p(f, 4, r)} minecraft:cobblestone_wall")
+    for container in (*layout["chests"], *layout["shelves"]):
+        f, r = container["f"], container["r"]
+        facing = _kitchen_wall_facing(face, f, r, 9, 9)
+        if "half" in container:
+            y, block = 0, f"minecraft:chest[facing={facing},type={container['half']}]"
+        else:
+            y, block = 2, f"{SHELF_BLOCK}[facing={facing}]"
+        commands.append(f"setblock {p(f, y, r)} {block}{warehouse_chest_items_snbt(container['items'])}")
+    return commands
+
+
 LABORATORY_POTIONS = ("healing", "swiftness", "strength", "night_vision", "fire_resistance")
 LABORATORY_SHELVES = ((-1, "healing", "swiftness"), (1, "strength", "fire_resistance"))
 LABORATORY_CHESTS = (
@@ -4259,7 +4381,6 @@ def living_room_structure_commands(
     commands.append(
         "# Восемь стульев из тёмных дубовых ступеней с подушкой в цвет флагов"
     )
-    tags = f',Tags:["{entity_tag}"]' if entity_tag else ""
     chair_cells = [
         # Длинные стороны стола: по 3 стула.
         *[
@@ -4275,25 +4396,7 @@ def living_room_structure_commands(
         (center_f + 3, center_r, face),
     ]
     for f, r, facing in chair_cells:
-        commands.append(
-            f"setblock {p(f, 0, r)} "
-            f"minecraft:{CHAIR_STAIRS}[half=bottom,facing={facing}]"
-        )
-        # Подушка — сущность minecraft:cushion, на ней можно сидеть.
-        center = rel_block_center(
-            face,
-            f,
-            0,
-            r,
-            CHAIR_CUSHION_CENTER_OFFSET,
-            origin,
-        )
-        commands.append(
-            f"execute align xyz positioned {center} run "
-            "summon minecraft:cushion ~ ~ ~ "
-            "{block_pos:[I;0,0,0],"
-            f'color:"{flag_color}"{tags}}}'
-        )
+        commands.extend(chair_commands(face, origin, f, r, facing, flag_color, entity_tag))
 
     # Флаги (шторы) на стенах с окнами: по 2 на расстоянии 1 блока от окна.
     banners = layout.get("banners", [])
@@ -4649,6 +4752,11 @@ def _room_geometry(
         outer_far = 7
         rmin, rmax = -2, 2  # Ледяная облицовка тоже занимает место.
         rw_min, rw_max = -3, 3
+    elif room_type == "forge":
+        length = width = 9
+        outer_far = 11
+        rmin, rmax = -4, 4
+        rw_min, rw_max = -5, 5
     elif room_type == "laboratory":
         length = width = 5
         outer_far = 7
@@ -5499,6 +5607,7 @@ def _try_plan_maze(
         STAIRCASE_FUNCTION_NAME: -1,
         "living_room": -1,
         "barracks": 0,
+        "forge": 0,
         "warehouse": 1,
         "library": 2,
         "bedroom": 3,
@@ -5624,7 +5733,7 @@ def _try_plan_maze(
             )
             if cand is not None:
                 yield cand, None
-        else:  # bedroom, laboratory
+        else:  # bedroom, laboratory, forge
             cand = _attach_candidate(
                 parent, door_index, room_type, None, placements
             )
@@ -5997,6 +6106,8 @@ def _room_build_commands(
         return barracks_structure_commands(
             face, origin, placement["barracks"], MAZE_ENTITY_TAG
         )
+    if room_type == "forge":
+        return forge_structure_commands(face, origin, placement["forge"], MAZE_ENTITY_TAG)
     if room_type == "laboratory":
         return laboratory_structure_commands(face, origin, placement.get("laboratory_candles"))
     if room_type == "armory":
@@ -6098,6 +6209,7 @@ ROOM_SIZES = {
     "kitchen": [(KITCHEN_WIDTH, KITCHEN_LENGTH)],
     "pantry": [(3, 3)],
     "armory": [(ARMORY_WIDTH, ARMORY_LENGTH)],
+    "forge": [(9, 9)],
     "laboratory": [(5, 5)],
     "barracks": [(BARRACKS_WIDTH, length) for length in BARRACKS_LENGTHS],
 }
@@ -6243,7 +6355,7 @@ def _vertical_bounds(room: dict) -> tuple[int, int]:
         return min(y, other) - (1 if room.get("roof_exit") else 2), max(y, other) + 4
     if kind in SPIRAL_STAIRCASE_TYPES:
         top = STAIRCASE_TOP
-    elif kind in ("living_room", "kitchen", "barracks", *MAZE_COURTYARD_TYPES):
+    elif kind in ("living_room", "kitchen", "forge", "barracks", *MAZE_COURTYARD_TYPES):
         top = 5
     elif kind == "armory":
         top = ARMORY_HEIGHT
@@ -6475,6 +6587,8 @@ def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed,
             placement["bed_color"] = resolved_flag_color
             placement["chest_loot"] = roll_chest_loot(chest_rng)
             placement["armor_loot"] = roll_armor_loot(armor_rng)
+        elif placement["type"] == "forge":
+            placement["forge"] = roll_forge_layout(layout_rng, resolved_flag_color)
         elif placement["type"] == "laboratory":
             placement["laboratory_candles"] = roll_laboratory_candles(layout_rng)
     distribute_door_buttons(placements, chest_rng)
@@ -6576,6 +6690,7 @@ def _transform_placements(
                 "kitchen": placement.get("kitchen"),
                 "pantry": placement.get("pantry"),
                 "barracks": placement.get("barracks"),
+                "forge": placement.get("forge"),
                 "armory": placement.get("armory"),
                 "laboratory_candles": placement.get("laboratory_candles"),
                 "living_room": placement.get("living_room"),
@@ -7652,7 +7767,7 @@ def _maze_commands(
             _record_library_stats(stats, "maze", placement["library"])
         elif placement["type"] == "warehouse":
             _record_warehouse_stats(stats, "maze", placement["warehouse"])
-        elif placement["type"] in ("kitchen", "pantry") and stats is not None:
+        elif placement["type"] in ("kitchen", "pantry", "forge") and stats is not None:
             kind = placement["type"]
             items = _stats_entry(stats, "maze").setdefault(f"{kind}_items", Counter())
             layout = placement[kind]
@@ -7982,12 +8097,14 @@ def write_datapack(
     build_seed = seed if seed is not None else random.getrandbits(64)
     variants: dict[str, dict[str, list[str]]] = {}
     bridge_length = random.Random(build_seed).randint(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH)
+    forge = roll_forge_layout(random.Random(build_seed), flag_color)
     laboratory_candles = roll_laboratory_candles(random.Random(build_seed))
     stage(91, "Сборка функций комнат")
     for face in DIR_ORDER:
         counts = stats if face == canonical_face else None
         _record_laboratory_stats(counts, LABORATORY_FUNCTION_NAME)
         rooms = {
+            "forge": forge_structure_commands(face, (0, 0), forge),
             LABORATORY_FUNCTION_NAME: laboratory_structure_commands(face, (0, 0), laboratory_candles),
             BEDROOM_FUNCTION_NAME: generate_bedroom_commands(
                 seed, face, counts, build_seed=build_seed, color=flag_color
@@ -8050,6 +8167,7 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
         ("kitchen", "Кухня", ("kitchen_items",)),
         ("pantry", "Кладовая", ("pantry_items",)),
         ("living_room", "Гостиная", ()),
+        ("forge", "Кузница", ("forge_items",)),
         ("laboratory", "Лаборатория", ("laboratory_items",)),
         ("armory", "Оружейная", (
             "armory_chest_items", "armory_armor_items", "armory_shelf_items",
@@ -8670,7 +8788,7 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
     def add_row(box, rows, key="bedroom", dimensions=None, number=1):
         row = Gtk.Box(spacing=8)
         kind = Gtk.ComboBoxText(hexpand=True)
-        for name, label in ROOM_LABELS.items():
+        for name, label in sorted(ROOM_LABELS.items(), key=lambda item: item[1].casefold()):
             kind.append(name, label.capitalize())
         size = Gtk.ComboBoxText()
         size_group.add_widget(size)
@@ -9501,6 +9619,7 @@ def main() -> None:
         f"/function {NAMESPACE}:{LIVING_ROOM_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{WAREHOUSE_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{KITCHEN_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:forge, "
         f"/function {NAMESPACE}:{LABORATORY_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{ARMORY_FUNCTION_NAME} "
         f"или /function {NAMESPACE}:{BARRACKS_FUNCTION_NAME}"
