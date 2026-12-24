@@ -9477,7 +9477,7 @@ def _window_header(root):
     def show_help(action, parameter):
         dialog = Gtk.Dialog(title="Справка Minotaurus", transient_for=root, modal=True)
         dialog.set_default_size(580, 510)
-        dialog.add_button("Закрыть", Gtk.ResponseType.CLOSE)
+        dialog.add_button("Закрыть", Gtk.ResponseType.CLOSE).grab_focus()
         scroll = Gtk.ScrolledWindow(vexpand=True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
