@@ -8544,22 +8544,50 @@ def _extend_entrance(placements, face):
     masonry = {(x, z) for (low, high, z), xs in rows.items()
                if low <= 1 and high >= 0 for x in xs}
 
+    # Для каждой полосы подхода находим внешний край кладки. Просвет
+    # между двумя опорами ещё не означает, что вход вышел наружу.
+    edges = defaultdict(dict)
+    for dx, dz in DIR_VECTORS.values():
+        edge = edges[dx, dz]
+        for x, z in masonry:
+            lane, depth = z * dx - x * dz, x * dx + z * dz
+            edge[lane] = max(edge.get(lane, depth), depth)
+
     def blocked(portal):
         x, z = portal["cell"]
         dx, dz = DIR_VECTORS[portal["dir"]]
-        # Учитываем и стену сразу за свободной площадкой.
-        return any((x + n * dx, z + n * dz) in masonry
-                   for n in range(1, MAZE_EXIT_CLEAR_SIZE + 2))
+        lane, depth = z * dx - x * dz, x * dx + z * dz
+        half = MAZE_EXIT_CLEAR_SIZE // 2
+        edge = edges[dx, dz]
+        return any(edge.get(i, depth - 1) >= depth
+                   for i in range(lane - half, lane + half + 1))
 
     if not blocked(door):
         return placements
-    ground = [r for r in placements if _vertical_bounds(r)[0] <= 4 and _vertical_bounds(r)[1] >= -2]
+    ground = []
     occupied = set()
-    for room in ground:
+    stair_walls = set()
+    for room in placements:
+        bottom, top = _vertical_bounds(room)
+        if bottom > 4 or top < -2:
+            continue
+        # У высокого марша с коридором могут совпасть только сплошные
+        # боковые стены. Под ступенями и площадками строить нельзя.
+        if room["type"] == STAIRCASE3_FUNCTION_NAME and bottom >= 3:
+            axis = room["interior"] | {d["cell"] for d in room["doors"]}
+            stair_walls.update(room["footprint"] - axis)
+            occupied.update(axis)
+            continue
+        ground.append(room)
         occupied.update(room["footprint"], room["protected"])
         for d in room["doors"]:
             if d["role"] == "exit":
                 occupied.update(_exit_clear_cells(d))
+
+    def fits(part, portal):
+        return (part is not None
+                and (part["footprint"] - portal["wall"]).isdisjoint(occupied)
+                and part["interior"].isdisjoint(stair_walls))
 
     def straight(parent, side, chain):
         # Ищем ближайший свободный торец. Длинный участок разбиваем так,
@@ -8577,7 +8605,7 @@ def _extend_entrance(placements, face):
         while distance:
             step = distance if distance <= maximum else min(maximum, distance - minimum)
             part = _attach_candidate(parent, side, "corridor_type1", step - 1, ground + chain)
-            if part is None or (part["footprint"] - portal["wall"]) & occupied:
+            if not fits(part, portal):
                 return None
             chain.append(part)
             parent, side = part, 1
@@ -8585,19 +8613,33 @@ def _extend_entrance(placements, face):
             distance -= step
         return chain
 
-    chain = straight(start, index, [])
-    if not chain:
-        # Если прямо стоит нижняя комната, пробуем повернуть на площадке.
+    def turned():
         junction = _attach_candidate(start, index, CORRIDOR2_FUNCTION_NAME, 3, ground)
-        if junction is None or (junction["footprint"] - door["wall"]) & occupied:
-            return placements
+        if not fits(junction, door):
+            return None
         for side in (2, 3):
             chain = straight(junction, side, [junction])
             if chain:
                 junction["doors"][side]["used"] = True
-                break
-        if not chain:
-            return placements
+                return chain
+        # В тесном кармане второй поворот выводит проход вдоль препятствия.
+        for length in range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1, 2):
+            for side in (2, 3):
+                for turn in CORRIDOR3_DOOR_SIDES:
+                    bend = _attach_candidate(junction, side, CORRIDOR3_FUNCTION_NAME,
+                                             length, ground + [junction], door_side=turn)
+                    if not fits(bend, junction["doors"][side]):
+                        continue
+                    chain = straight(bend, 2, [junction, bend])
+                    if chain:
+                        junction["doors"][side]["used"] = True
+                        bend["doors"][2]["used"] = True
+                        return chain
+        return None
+
+    chain = straight(start, index, []) or turned()
+    if not chain:
+        return placements
 
     door.update(role=None, used=True)
     for part in chain:

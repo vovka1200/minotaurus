@@ -1755,6 +1755,38 @@ class FloorTests(unittest.TestCase):
         self.assertTrue(all(r["footprint"].isdisjoint(rooms[2]["footprint"]) for r in rooms[3:]))
         self.assertEqual(rooms[-1]["doors"][1]["cell"], (1, 0))
 
+    def test_entrance_does_not_stop_in_gap_between_supports(self):
+        start = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
+        start["doors"][0]["role"] = "entrance"
+        near = maze._room_geometry("corridor_type2", "west", (1, 0), 3)
+        far = maze._room_geometry("corridor_type2", "west", (-14, 0), 3)
+        near["y"] = far["y"] = 7
+        rooms = maze._extend_entrance([start, near, far], "east")
+        self.assertGreater(min(x for x, z in rooms[2]["footprint"]), 1)
+        self.assertEqual(rooms[-1]["doors"][1]["role"], "entrance")
+
+    def test_entrance_turns_twice_past_stairs_and_offset_fill(self):
+        # Упрощённый план для seed 42, 18 этажей и 60 комнат.
+        start = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
+        start["doors"][0]["role"] = "entrance"
+        west = maze._room_geometry("corridor_type1", "west", (-4, 0), 9)
+        north = maze._room_geometry("corridor_type1", "north", (-1, -10), 5)
+        stairs = maze._room_geometry("staircase_type3", "west", (1, 3), 4)
+        stairs.update(y=7, rise=-2)
+        upper = maze._room_geometry("corridor_type2", "west", (-14, -5), 7)
+        upper["y"] = 7
+        original = [start, west, north, stairs, upper]
+        rooms = maze._extend_entrance(original, "east")
+        added = rooms[len(original):]
+        self.assertEqual([r["type"] for r in added[:2]], ["corridor_type2", "corridor_type3"])
+        entry, = [d for r in rooms for d in r["doors"] if d["role"] == "entrance"]
+        self.assertEqual((entry["cell"], entry["dir"]), ((1, 0), "west"))
+        self.assertTrue(all(x > 1 for x, z in rooms[4]["footprint"]))
+        for part in added:
+            self.assertTrue(part["interior"].isdisjoint(rooms[3]["footprint"]))
+            self.assertTrue(part["footprint"].isdisjoint(rooms[1]["footprint"]))
+            self.assertEqual(sum(d["used"] or d["role"] == "entrance" for d in part["doors"]), 2)
+
     def test_clear_entrance_needs_no_extension(self):
         start = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
         start["doors"][0]["role"] = "entrance"
