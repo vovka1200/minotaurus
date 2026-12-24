@@ -189,6 +189,32 @@ class ArmorLootTests(unittest.TestCase):
             self.assertEqual(cmd.count("count:1"), bits.bit_count())
 
 
+class GuiSettingsTests(unittest.TestCase):
+    def test_round_trip(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "minotaurus" / "settings.json"
+            settings = maze._load_gui_settings(path)
+            settings.update(world="/tmp/Мир", manual=True, floors=5, rooms=60,
+                            fill_under=True, roof_exit=True, highlights=[maze.MAZE_YARD2_FUNCTION_NAME])
+            for key, (_, choices) in maze.APPEARANCE_FIELDS.items():
+                settings[key] = list(choices)[-1]
+            for seed in ("", "-17"):
+                settings["seed"] = seed
+                maze._save_config(path, settings)
+                self.assertEqual(maze._load_gui_settings(path), settings)
+
+    def test_invalid_settings(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            defaults = maze._load_gui_settings(path)
+            path.write_text("{", encoding="utf-8")
+            with patch("sys.stderr"):
+                self.assertEqual(maze._load_gui_settings(path), defaults)
+            maze._save_config(path, dict(floors=1, rooms=60, manual="false", seed="bad",
+                                         world=None, wall=[], wood="unknown", roof_exit=True))
+            self.assertEqual(maze._load_gui_settings(path), dict(defaults, floors=1, roof_exit=True))
+
+
 class RoomPlanTests(unittest.TestCase):
     @patch.object(maze, "_passes_per_floor", return_value=32)
     @patch.object(maze, "_maze_worker_count", return_value=1)

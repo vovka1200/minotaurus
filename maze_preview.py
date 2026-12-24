@@ -42,7 +42,7 @@ ROOM_STYLES = {
 }
 
 
-def add_highlight_controls(preview, view):
+def add_highlight_controls(preview, view, selected=()):
     from gi.repository import Gtk
 
     bar = Gtk.Box(spacing=10)
@@ -63,8 +63,11 @@ def add_highlight_controls(preview, view):
         name, color = ROOM_STYLES[kind]
         return f'<span foreground="{color}">●</span> {name}'
 
+    def get_highlights():
+        return [k for k, check in checks.items() if check.get_active()]
+
     def refresh(*_):
-        active = [k for k, check in checks.items() if check.get_active()]
+        active = get_highlights()
         legend.set_markup("   ".join(map(label, active)))
         clear.set_sensitive(bool(active))
         view.highlight(active)
@@ -72,6 +75,7 @@ def add_highlight_controls(preview, view):
     for index, kind in enumerate(ROOM_STYLES):
         check = Gtk.CheckButton()
         check.add(Gtk.Label(use_markup=True, label=label(kind)))
+        check.set_active(kind in selected)
         check.connect("toggled", refresh)
         grid.attach(check, index // 9, index % 9, 1, 1)
         checks[kind] = check
@@ -90,7 +94,7 @@ def add_highlight_controls(preview, view):
 
     clear.connect("clicked", deselect)
     update({})
-    return update
+    return update, get_highlights
 
 
 def surface_blocks(commands, prefix, regions=(), groups=None, *, stage=None):

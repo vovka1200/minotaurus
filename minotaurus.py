@@ -8716,12 +8716,16 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
 
 
 def save_room_plans(path: Path, plans: dict[str, SavedRoomPlan], selected: str | None) -> None:
-    from tempfile import NamedTemporaryFile
-
     for plan in plans.values():
         plan_count(plan.floors)
     data = {"plans": {name: asdict(plan)
                       for name, plan in plans.items()}, "selected": selected}
+    _save_config(path, data)
+
+
+def _save_config(path: Path, data: dict) -> None:
+    from tempfile import NamedTemporaryFile
+
     path.parent.mkdir(parents=True, exist_ok=True)
     file = NamedTemporaryFile(dir=path.parent, delete=False)
     temporary = Path(file.name)
@@ -8731,6 +8735,38 @@ def save_room_plans(path: Path, plans: dict[str, SavedRoomPlan], selected: str |
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _load_gui_settings(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError) as error:
+        print(f"Не удалось загрузить настройки — {error}", file=sys.stderr)
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+
+    def number(key, default, maximum):
+        value = data.get(key)
+        return value if type(value) is int and 1 <= value <= maximum else default
+
+    floors = number("floors", MAZE_DEFAULT_FLOORS, GUI_MAX_FLOORS)
+    seed = data.get("seed")
+    world = data.get("world")
+    highlights = data.get("highlights")
+    return {
+        "floors": floors,
+        "rooms": max(MAZE_MIN_ROOMS, number("rooms", MAZE_MIN_ROOMS, gui_room_limit(floors))),
+        "seed": seed if isinstance(seed, str) and re.fullmatch(r"([+-]?\d+)?", seed)
+                else str(DEFAULT_GUI_SEED),
+        "world": world if isinstance(world, str) and "\0" not in world else "",
+        "highlights": [k for k in highlights if isinstance(k, str)] if isinstance(highlights, list) else [],
+        **{key: data.get(key) is True for key in ("manual", "fill_under", "roof_exit")},
+        **{key: data[key] if isinstance(data.get(key), str) and data[key] in choices
+           else next(iter(choices)) for key, (_, choices) in APPEARANCE_FIELDS.items()},
+    }
 
 
 def _fit_window(window, width, height):
@@ -8940,7 +8976,9 @@ def run_gui() -> None:
 
     root = Gtk.Window(title=f"Minotaurus {VERSION} · Minecraft Java {MC_VERSION}")
     _fit_window(root, 1120, 820)
-    root.connect("destroy", Gtk.main_quit)
+    config_dir = Path(GLib.get_user_config_dir()) / "minotaurus"
+    settings_path = config_dir / "settings.json"
+    settings = _load_gui_settings(settings_path)
     panel = Gtk.Grid(column_spacing=12, row_spacing=5, border_width=4)
     layout = Gtk.Grid(column_spacing=16, row_spacing=10, border_width=12)
     root.set_titlebar(_window_header(root))
@@ -8959,7 +8997,7 @@ def run_gui() -> None:
     tabs.append_page(preview, Gtk.Label(label="3D-превью"))
     canvas = Gtk.DrawingArea(hexpand=True, vexpand=True)
     view = MazeView(canvas)
-    update_types = add_highlight_controls(preview, view)
+    update_types, get_highlights = add_highlight_controls(preview, view, settings["highlights"])
     overlay = Gtk.Overlay()
     view.attach(overlay)
     hint = Gtk.Label(label="Нажмите «Генерировать», чтобы увидеть лабиринт")
@@ -8977,6 +9015,8 @@ def run_gui() -> None:
 
     world = Gtk.Entry(placeholder_text="Выберите мир", hexpand=True)
     world.set_alignment(1.0)
+    world.set_text(settings["world"])
+    world.set_position(-1)
 
     def slider_marks(slider, minimum, maximum):
         slider.clear_marks()
@@ -8996,17 +9036,17 @@ def run_gui() -> None:
         slider_marks(slider, minimum, maximum)
         return slider
 
-    floors = integer_slider("Этажей", 1, GUI_MAX_FLOORS, MAZE_DEFAULT_FLOORS)
+    floors = integer_slider("Этажей", 1, GUI_MAX_FLOORS, settings["floors"])
     floors.set_tooltip_text(
         f"До {GUI_MAX_FLOORS} этажей при старте на Y=64. Выше выбирайте меньше этажей."
     )
     rooms = integer_slider("Минимум комнат", MAZE_MIN_ROOMS,
-                           gui_room_limit(MAZE_DEFAULT_FLOORS), MAZE_MIN_ROOMS)
+                           gui_room_limit(settings["floors"]), settings["rooms"])
     rooms.set_tooltip_text(
         "Максимум зависит от числа этажей. Обязательные комнаты могут увеличить итоговое число."
     )
     rooms_label = Gtk.Label(xalign=0)
-    auto_seed = str(DEFAULT_GUI_SEED)
+    auto_seed = settings["seed"]
     seed = Gtk.Entry(text=auto_seed, placeholder_text="Случайный")
     def choose_world(button):
         dialog = Gtk.FileChooserNative.new(
@@ -9062,7 +9102,7 @@ def run_gui() -> None:
     plan_summary = Gtk.Label(xalign=0)
     panel.attach(plan_bar, 0, 4, 2, 1)
     panel.attach(plan_summary, 0, 5, 2, 1)
-    plan_path = Path(GLib.get_user_config_dir()) / "minotaurus" / "room-plan.json"
+    plan_path = config_dir / "room-plan.json"
     room_plan = None
     panel.attach(Gtk.Label(label="Папка мира", xalign=0), 0, 1, 2, 1)
     panel.attach(world_picker, 0, 2, 2, 1)
@@ -9077,7 +9117,7 @@ def run_gui() -> None:
     fill_under.set_tooltip_text("Заполнить пустоты под комнатами, дворами, фонтанами и коридорами типа 2. Подпорки строятся и без заполнения")
     fill_row.pack_start(fill_label, True, True, 0)
     fill_row.pack_end(fill_under, False, False, 0)
-    materials, selectors = _appearance_controls(Gtk)
+    materials, selectors = _appearance_controls(Gtk, settings)
     auto_appearance = _appearance_values(selectors)
     materials.insert_row(0)
     materials.attach(Gtk.Label(label="Seed", xalign=0), 0, 0, 1, 1)
@@ -9092,6 +9132,8 @@ def run_gui() -> None:
     roof_row.pack_start(Gtk.Label(label="Выход на крышу", xalign=0), True, True, 0)
     roof_row.pack_end(roof_exit, False, False, 0)
     options.add(roof_row)
+    fill_under.set_active(settings["fill_under"])
+    roof_exit.set_active(settings["roof_exit"])
     panel.attach(options, 0, 9, 2, 1)
     operations_label = Gtk.Label(xalign=0, valign=Gtk.Align.END, vexpand=True, selectable=True)
     forecast = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
@@ -9452,8 +9494,30 @@ def run_gui() -> None:
         plans, selected = {}, None
         plan_bar.set_sensitive(False)
         show(f"Не удалось загрузить планы — {error}")
+    def close_window(*_):
+        planned = manual.get_active()
+        try:
+            _save_config(settings_path, {
+                "world": world.get_text(),
+                "manual": planned,
+                "floors": int(floors.get_value()),
+                "rooms": int(rooms.get_value()),
+                "seed": (auto_seed if planned else seed.get_text()).strip(),
+                **(auto_appearance if planned else _appearance_values(selectors)),
+                "fill_under": fill_under.get_active(),
+                "roof_exit": roof_exit.get_active(),
+                "highlights": get_highlights(),
+            })
+        except OSError as error:
+            print(f"Не удалось сохранить настройки — {error}", file=sys.stderr)
+        finally:
+            Gtk.main_quit()
+
+    root.connect("destroy", close_window)
     root.show_all()
     refresh_plans()
+    if settings["manual"] and plan_bar.get_sensitive():
+        manual.set_active(True)
     with ThreadPoolExecutor(max_workers=1) as executor:
         Gtk.main()
         if active_process is not None and not stopping:
