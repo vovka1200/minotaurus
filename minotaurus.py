@@ -2447,6 +2447,17 @@ def _library_direction_to_center(
     return LEFT_DIRECTIONS[face]
 
 
+def written_book_nbt(slot: int, book: dict) -> str:
+    pages = json.dumps(book["pages"], ensure_ascii=False)
+    return (
+        f'{{id:"minecraft:written_book",count:1,Slot:{slot}b,'
+        'components:{"minecraft:enchantment_glint_override":false,'
+        '"minecraft:written_book_content":{'
+        f'title:{snbt_string(book["title"])},author:{snbt_string(book["author"])},'
+        f'pages:{pages}}}}}}}'
+    )
+
+
 def enchanted_book_nbt(slot: int, name: str, level: int) -> str:
     return (
         f'{{id:"minecraft:enchanted_book",count:1,Slot:{slot}b,'
@@ -4024,15 +4035,7 @@ def treasury_structure_commands(face, origin, layout, *, interior=True):
                            for slot, (item, count) in zip(slots, chest["items"])]
                 entries.append(enchanted_book_nbt(slots[-1], *chest["book"]))
                 if "guide" in chest:
-                    guide = chest["guide"]
-                    pages = json.dumps(guide["pages"], ensure_ascii=False)
-                    entries.append(
-                        f'{{id:"minecraft:written_book",count:1,Slot:{chest["guide_slot"]}b,'
-                        'components:{"minecraft:enchantment_glint_override":false,'
-                        '"minecraft:written_book_content":{'
-                        f'title:{snbt_string(guide["title"])},author:{snbt_string(guide["author"])},'
-                        f'pages:{pages}}}}}}}'
-                    )
+                    entries.append(written_book_nbt(chest["guide_slot"], chest["guide"]))
                 commands.append(
                     f"setblock {pos} minecraft:{block}[facing={facing},type={side}]"
                     + "{Items:[" + ",".join(entries) + "]}"
@@ -8357,7 +8360,7 @@ def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=
         amount -= 1
 
 
-def _monster_commands(placements, commands, seed, face, *, interior):
+def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs=None):
     """Ищем свободные места после установки мебели и постройки верхних этажей."""
     from preview.maze_preview import block_map
 
@@ -8410,6 +8413,8 @@ def _monster_commands(placements, commands, seed, face, *, interior):
                                           for i, j in sorted(occupied))
                         summon = f"execute {checks} run {summon}"
                     result.append(summon)
+                    if placed_mobs is not None:
+                        placed_mobs.add(mob)
                     amount -= 1
                 if amount and mob == "spider" and kind in HEDGE_MAZES:
                     height = floor + HEDGE_MAZES[kind][2]
@@ -8418,8 +8423,45 @@ def _monster_commands(placements, commands, seed, face, *, interior):
                         leaves = {(x, z) for x, z in cells
                                   if blocks.get((x, height-1, z), "").endswith("_leaves")}
                     for x, z, _ in _monster_positions(mob, hedge_space, amount, face, rng, supports=leaves):
+                        if placed_mobs is not None:
+                            placed_mobs.add(mob)
                         result.append(f"summon minecraft:{mob} ~{x} ~{height} ~{z} {_monster_nbt(mob, rng)}")
     return result
+
+
+START_CHEST_NAME = "Дары Минотавра"
+START_ITEMS = (("iron_sword", 1), ("bow", 1), ("arrow", 10), ("apple", 1))
+
+
+def _labyrinth_book(placements, mobs):
+    """Песнь о готовом лабиринте. Каждому виду комнат и врагов посвящена одна строка."""
+    poem = json.loads((BOOKS_DIR / "labyrinth.json").read_text(encoding="utf-8"))
+    floors = len({room.get("floor_y", 0) for room in placements})
+    kinds = {room["type"] for room in placements}
+    if kinds.intersection(HEDGE_MAZES):
+        kinds.add("hedges")
+    pages = [poem["prologue"].format(floors=floors), poem["gifts"]]
+    for section, present in (("rooms", kinds), ("monsters", mobs)):
+        verses = [verse for key, verse in poem[section].items() if key in present]
+        # Оставляем на странице место для переноса длинных строк.
+        for start in range(0, len(verses), 3):
+            pages.append("\n\n".join(verses[start:start + 3]))
+    if not mobs:
+        pages.append(poem["quiet"])
+    pages.append(poem["epilogue"])
+    return {"title": poem["title"], "author": poem["author"], "pages": pages}
+
+
+def _start_chest_commands(face, placements, mobs):
+    items = [chest_item_snbt(item, count, slot)
+             for slot, (item, count) in enumerate(START_ITEMS)]
+    items.append(_potion_entry(len(items), "healing"))
+    items.append(written_book_nbt(len(items), _labyrinth_book(placements, mobs)))
+    return [
+        f"setblock {rel(face, 0, 1, 1)} minecraft:air",
+        f"setblock {rel(face, 0, 0, 1)} minecraft:chest[facing={LEFT_DIRECTIONS[face]},type=single]"
+        f'{{CustomName:"{START_CHEST_NAME}",Items:[{",".join(items)}]}}',
+    ]
 
 
 def _maze_variant_commands(
@@ -8444,8 +8486,12 @@ def _maze_variant_commands(
     commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under)
     commands += _maze_room_commands(placements, decor_rng, interior=interior)
     commands += _roof_commands(placements)
+    mobs = set()
     if monsters:
-        commands += _monster_commands(placements, commands, seed, target_face, interior=interior)
+        commands += _monster_commands(placements, commands, seed, target_face,
+                                      interior=interior, placed_mobs=mobs)
+    if interior and any(d["role"] == "entrance" for room in placements for d in room["doors"]):
+        commands += _start_chest_commands(target_face, placements, mobs)
     return commands
 
 
@@ -9011,6 +9057,8 @@ def _maze_commands(
                 entry["markers"]["roof_exit"] = (x, room["y"] + room["rise"] + 0.5, z)
                 break
         entry["roof_exit"] = "roof_exit" in entry["markers"]
+        if interior and "entrance" in entry["markers"]:
+            entry["start_items"] = dict(START_ITEMS, potion=1, written_book=1)
         entry["treasury_count"] = sum(
             room["type"] == "treasury" for room in variants[canonical_face]
         )
@@ -9149,6 +9197,9 @@ def _demaze_commands(
                 f"fill ~{min(xs)} ~{bottom} ~{min(zs)} "
                 f"~{max(xs)} ~{top} ~{max(zs)} minecraft:air"
             )
+        pos = rel(direction, 0, 0, 1)
+        body.append(f'execute if block {pos} minecraft:chest{{CustomName:"{START_CHEST_NAME}"}} '
+                    f'run setblock {pos} minecraft:air')
         body += _roof_commands(variants[direction], remove=True)
         body += _fill_under_commands(variants[direction], "minecraft:air", fill_under=fill_under)
         variant_commands[direction] = body
@@ -9576,6 +9627,8 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
         *((kind, name, ()) for kind, name in MAZE_COURTYARD_TYPES.items()),
     )
     result = []
+    if entry.get("start_items"):
+        result.append(("У входа", 1, entry["start_items"]))
     for kind, name, fields in rows:
         if not counts.get(kind):
             continue

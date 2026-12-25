@@ -13,6 +13,51 @@ import minotaurus as maze
 PATH_BLOCKS = ("minecraft:dirt_path", "minecraft:gravel")
 
 
+class StartChestTests(unittest.TestCase):
+    def test_chest_and_poem_in_all_directions(self):
+        plan = [[("library", None, 1, [("witch", 1)]), (maze.COURTYARD_FUNCTION_NAME, None, 1)],
+                [("warehouse", None, 1, [("skeleton", 1)])]]
+        with patch.object(maze, "_passes_per_floor", return_value=32), \
+                patch.object(maze, "_maze_worker_count", return_value=1):
+            built = maze._build_maze_variants(42, "east", None, room_plan=plan)
+        stats = {}
+        functions = maze.maze_functions(42, None, built, False, stats, monsters=True)
+        self.assertEqual(stats["maze"]["start_items"]["arrow"], 10)
+        poem = json.loads((maze.BOOKS_DIR / "labyrinth.json").read_text(encoding="utf-8"))
+        for face, lines in functions["maze"][1].items():
+            chest, = [line for line in lines if maze.START_CHEST_NAME in line]
+            pos = maze.rel(face, 0, 0, 1)
+            self.assertIn(f"setblock {maze.rel(face, 0, 1, 1)} minecraft:air", lines)
+            self.assertTrue(chest.startswith(f"setblock {pos} minecraft:chest["))
+            self.assertEqual(re.findall(r'id:"minecraft:(\w+)",count:(\d+)', chest), [
+                ("iron_sword", "1"), ("bow", "1"), ("arrow", "10"), ("apple", "1"),
+                ("potion", "1"), ("written_book", "1"),
+            ])
+            self.assertIn('potion:"minecraft:healing"', chest)
+            self.assertIn('author:"Минотавр"', chest)
+            self.assertIn("Этажей в моём доме — 2", chest)
+            self.assertIn(poem["rooms"]["warehouse"], chest)
+            self.assertIn(poem["rooms"]["library"], chest)
+            self.assertNotIn(poem["rooms"]["forge"], chest)
+            for mob, verse in poem["monsters"].items():
+                summoned = any(f"summon minecraft:{mob} " in line for line in lines)
+                self.assertEqual(verse in chest, summoned, mob)
+            self.assertIn(poem["monsters"]["witch"], chest)
+            self.assertTrue(any(f"if block {pos} minecraft:chest" in line
+                                and maze.START_CHEST_NAME in line
+                                and line.endswith(f"run setblock {pos} minecraft:air")
+                                for line in functions["demaze"][1][face]))
+
+    def test_poem_without_monsters(self):
+        rooms = [{"type": "treasury", "floor_y": 0}]
+        book = maze._labyrinth_book(rooms, set())
+        self.assertIn("Стражей на бой я не звал", book["pages"][-2])
+        self.assertIn("Этажей в моём доме — 1", book["pages"][0])
+        poem = json.loads((maze.BOOKS_DIR / "labyrinth.json").read_text(encoding="utf-8"))
+        self.assertFalse(set(maze.MAZE_ROOM_TYPES) - poem["rooms"].keys())
+        self.assertEqual(set(poem["monsters"]), set(maze.MONSTER_LABELS))
+
+
 class TreasuryTests(unittest.TestCase):
     def test_treasury(self):
         for face in maze.DIR_ORDER:
@@ -63,9 +108,11 @@ class TreasuryTests(unittest.TestCase):
                 self.assertEqual(text.count('"minecraft:enchantment_glint_override":false'), 1)
                 self.assertRegex(guide, r'id:"minecraft:written_book",count:1,Slot:\d+b,components:'
                                         r'\{"minecraft:enchantment_glint_override":false,')
-                self.assertIn('title:"Как включить маяк"', guide)
-                self.assertIn("Найди рычаг в сундуках на складах", guide)
-                self.assertIn("снизу на алмазный блок потолка и переключи его", guide)
+                self.assertIn('title:"Песнь о маяке"', guide)
+                self.assertIn("В доме Гермеса, на складе, рычаг в сундуке я оставил.", guide)
+                self.assertIn("Блок из алмазов", guide)
+                self.assertIn("Снизу к нему прикрепи свой рычаг, поверни рукоятку.", guide)
+                self.assertNotIn("{location}", guide)
                 for chest in chests:
                     slots = [int(slot) for slot in re.findall(r"Slot:(\d+)b", chest)]
                     self.assertEqual(len(slots), len(set(slots)))
@@ -167,7 +214,7 @@ class TreasuryTests(unittest.TestCase):
             self.assertEqual(text.count('id:"minecraft:lever",count:1,'), 1)
             self.assertEqual(text.count('id:"minecraft:nether_star",count:1,'), 1)
             self.assertEqual(text.count('id:"minecraft:written_book",count:1,'), 1)
-            self.assertIn("Найди рычаг в медных сундуках сокровищницы", text)
+            self.assertIn("В зале сокровищ рычаг я сокрыл в сундуке меднобоком.", text)
             chest = next(line for line in lines if "minecraft:lever" in line)
             self.assertIn("copper_chest[", chest)
             self.assertIn('"minecraft:can_place_on":{blocks:"minecraft:diamond_block"}', chest)
