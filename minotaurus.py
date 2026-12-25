@@ -57,6 +57,8 @@
 Функция minotaurus:corridor_type5 строит Г-образный коридор типа 5 (ширина
 3..5, длина каждой части 6..9 до угла, вход и выход — проёмы 1 блок).
 Функция minotaurus:library строит библиотеку размером 5..10 x 5..10 x 4.
+В сундуке библиотеки 5x5 лежит 1–3 бутылки опыта, в 10x10 — 21–23.
+Выпитая бутылка добавляет один уровень.
 Функция minotaurus:living_room строит гостиную от 10x10x5 с двойной дверью,
 столом, фонарями на цепях, флагами у окон и большими картинами на стенах
 без окон. Вместо окна возможен выход на балкон с двойной дверью.
@@ -102,7 +104,7 @@ from itertools import combinations
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.8.2"                # версия генератора (выводится в чат Minecraft)
+VERSION = "0.8.3"                # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -176,6 +178,8 @@ LIBRARY_ENCHANTMENTS = (
 )
 LIBRARY_MIN_SIZE = 5
 LIBRARY_MAX_SIZE = 10
+LIBRARY_SIZES = range(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1)
+LIBRARY_AREAS = sorted({w * h for w in LIBRARY_SIZES for h in LIBRARY_SIZES})
 # Склад: интерьер от 7x7 до 10x10 (можно прямоугольный), высота 4.
 WAREHOUSE_MIN_SIZE = 7
 WAREHOUSE_MAX_SIZE = 10
@@ -700,6 +704,15 @@ BREAK_VASE = '"minecraft:can_break":{blocks:"minecraft:decorated_pot"}'
 
 
 def chest_item_snbt(item: str, count: int, slot: int) -> str:
+    if item == "experience_bottle":
+        # Питьевое зелье исключает случайные сферы опыта от броска.
+        return (
+            f'{{id:"minecraft:potion",count:{count},Slot:{slot}b,components:{{'
+            '"minecraft:item_model":"minecraft:experience_bottle",'
+            '"minecraft:custom_name":"Бутылка опыта (+1 уровень)",'
+            '"minecraft:enchantment_glint_override":true,"minecraft:max_stack_size":64,'
+            '"minecraft:custom_data":{minotaurus_level:1b}}}'
+        )
     components = f",components:{{{BUTTON_WALL}}}" if item == "oak_button" else ""
     if item in ("torch", "lantern"):
         components = f",components:{{{LIGHT_PLACEMENT}}}"
@@ -2532,9 +2545,11 @@ def roll_library_layout(
 
     # Сундук сбоку от входа открывается со свободной клетки (3, 0).
     chest_cell = (3, -1 if (3, 1) in aisles else rng.choice((-1, 1)))
+    # Каждая следующая допустимая площадь повышает обе границы на один.
+    tier = LIBRARY_AREAS.index(width * length)
     chest = {
         "cell": chest_cell,
-        "items": [],
+        "items": [("experience_bottle", rng.randint(1 + tier, 3 + tier))],
         "books": rng.randint(1, 5),
         "enchantments": [
             (name, rng.randint(1, maximum))
@@ -9217,6 +9232,11 @@ def write_datapack(
     standalone = _pantry_snow_functions()
     attacks = _attack_functions(room_plan) if monsters else {}
     standalone.update(attacks)
+    # Сбрасываем достижение только у выпившего, чтобы сработала и следующая бутылка.
+    standalone["library_level"] = ([
+        f"advancement revoke @s only {NAMESPACE}:library_level",
+        "experience add @s 1 levels",
+    ], {})
     for name, directions in variants.items():
         header = [f"# {NAMESPACE}:{name}, версия генератора {VERSION}"]
         if seed is not None:
@@ -9248,7 +9268,20 @@ def write_datapack(
     # Пустой тег отключает обработку при установке поверх предыдущего плана.
     tick = load.with_name("tick.json")
     tick.write_text(json.dumps({"values": [f"{NAMESPACE}:attacks"] if attacks else []}) + "\n", encoding="utf-8")
-    paths = [meta_path, load, tick]
+    level = datapack_dir / "data" / NAMESPACE / "advancement/library_level.json"
+    level.parent.mkdir(parents=True, exist_ok=True)
+    advancement = {
+        "criteria": {"drink": {
+            "trigger": "minecraft:consume_item",
+            "conditions": {"item": {
+                "items": "minecraft:potion",
+                "predicates": {"minecraft:custom_data": "{minotaurus_level:1b}"},
+            }},
+        }},
+        "rewards": {"function": f"{NAMESPACE}:library_level"},
+    }
+    level.write_text(json.dumps(advancement, indent=2) + "\n", encoding="utf-8")
+    paths = [meta_path, load, tick, level]
     if monsters:
         loot_dir = datapack_dir / "data" / NAMESPACE / "loot_table"
         loot_dir.mkdir(parents=True, exist_ok=True)
@@ -9566,7 +9599,9 @@ def _window_header(root):
              "ведьма выбирает одно из отмеченных зелий. Снимите все отметки атак, чтобы "
              "вернуть обычное поведение монстра."),
             ("Добыча", "В каждой спальне у кровати лежит один щит, в оружейной — по одному "
-             "в каждом сундуке у стен. Призванные монстры оставляют драгоценность и свою "
+             "в каждом сундуке у стен. В библиотеке 5×5 лежит 1–3 бутылки опыта, в 10×10 — 21–23. "
+             "Чем больше площадь, тем выше обе границы. Выпейте бутылку, чтобы получить "
+             "один уровень. Призванные монстры оставляют драгоценность и свою "
              "экипировку с чарами и остатком прочности 1–5%. Скелеты также оставляют 1–9 стрел. "
              "При удалении лабиринта через <tt>demaze</tt> добыча с монстров не выпадает."),
             ("3D-превью и статистика", "Вращайте модель левой кнопкой мыши, меняйте "

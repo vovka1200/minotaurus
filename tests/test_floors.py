@@ -662,7 +662,7 @@ class MaterialTests(unittest.TestCase):
         lower["y"], upper["y"] = 0, 2
         rng = random.Random(42)
         for room in (lower, upper):
-            room.update(bed_color="blue", chest_loot=maze.roll_chest_loot(rng),
+            room.update(bed_color="blue", torches=1, chest_loot=maze.roll_chest_loot(rng),
                         armor_loot=maze.roll_armor_loot(rng))
         built = (2, {face: [lower, upper] for face in maze.DIR_ORDER})
         with TemporaryDirectory() as folder, patch.object(maze, "_build_maze_variants", return_value=built):
@@ -750,6 +750,50 @@ class DecorColorTests(unittest.TestCase):
 
 
 class LibraryTests(unittest.TestCase):
+    def test_level_bottles_by_area(self):
+        sizes = range(5, 11)
+        areas = sorted({w * h for w, h in product(sizes, repeat=2)})
+        rng = random.Random(42)
+        for width, length in product(sizes, repeat=2):
+            tier = areas.index(width * length)
+            chest = maze.roll_library_layout(rng, width, length)["chest"]
+            count = dict(chest["items"])["experience_bottle"]
+            self.assertIn(count, range(tier + 1, tier + 4))
+            nbt = maze.library_chest_nbt(chest)
+            self.assertIn(f'id:"minecraft:potion",count:{count},', nbt)
+            self.assertIn('"minecraft:custom_data":{minotaurus_level:1b}', nbt)
+        for size, low in [(5, 1), (10, 21)]:
+            counts = {dict(maze.roll_library_layout(rng, size, size)["chest"]["items"])
+                      ["experience_bottle"] for _ in range(24)}
+            self.assertEqual(counts, {low, low + 1, low + 2})
+
+    def test_level_bottle_reward(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            room = maze._room_geometry("library", "east", (0, 0), 5, 5)
+            room.update(y=0, library=maze.roll_library_layout(random.Random(42), 5, 5))
+            built = (0, {face: [room] for face in maze.DIR_ORDER})
+            with patch.object(maze, "_build_maze_variants", return_value=built):
+                paths = maze.write_datapack(root, seed=42)
+            data = root / "data/minotaurus"
+            trigger = data / "advancement/library_level.json"
+            reward = data / "function/library_level.mcfunction"
+            self.assertIn(trigger, paths)
+            self.assertIn(reward, paths)
+            advancement = json.loads(trigger.read_text())
+            drink = advancement["criteria"]["drink"]
+            self.assertEqual(drink["trigger"], "minecraft:consume_item")
+            item = drink["conditions"]["item"]
+            self.assertEqual(item["items"], "minecraft:potion")
+            self.assertEqual(item["predicates"]["minecraft:custom_data"], "{minotaurus_level:1b}")
+            self.assertEqual(advancement["rewards"]["function"], "minotaurus:library_level")
+            self.assertEqual(reward.read_text().splitlines(), [
+                "advancement revoke @s only minotaurus:library_level",
+                "experience add @s 1 levels",
+            ])
+            for name in ("maze_east", "library"):
+                self.assertIn("minotaurus_level:1b", (data / f"function/{name}.mcfunction").read_text())
+
     def test_library_lecterns_and_ladder(self):
         rng = random.Random(12)
         offsets = {"east": (1, 0), "west": (-1, 0), "north": (0, -1), "south": (0, 1)}
