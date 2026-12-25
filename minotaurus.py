@@ -287,6 +287,11 @@ LIVING_ROOM_HEIGHT = 5
 LIVING_ROOM_WALLS = ("far", "left", "right")
 LIVING_ROOM_EXTRA_DOOR_CHANCE = 0.5
 LIVING_ROOM_BALCONY_CHANCE = 0.5
+LIVING_ROOM_FLOWERS = (
+    "dandelion", "poppy", "blue_orchid", "allium", "azure_bluet",
+    "red_tulip", "orange_tulip", "white_tulip", "pink_tulip",
+    "oxeye_daisy", "cornflower", "lily_of_the_valley", "torchflower",
+)
 LIVING_ROOM_MUSIC_DISCS = (
     "music_disc_13", "music_disc_cat", "music_disc_blocks", "music_disc_chirp",
     "music_disc_far", "music_disc_mall", "music_disc_mellohi", "music_disc_stal",
@@ -4152,7 +4157,7 @@ def roll_living_room_layout(
     flag_color: str | None = None,
     *, allow_balcony: bool = True,
 ) -> dict:
-    """Планирует окна, дверь, свечи, горшки, рамки, флаги и картины."""
+    """Планирует окна, дверь, шкафы, свечи, горшки, рамки, флаги и картины."""
     if flag_color is None:
         flag_color = rng.choice(BANNER_COLORS)
     available = list(LIVING_ROOM_WALLS)
@@ -4309,6 +4314,16 @@ def roll_living_room_layout(
     if balcony:
         walls.remove(balcony)
 
+    # Музыка и шкафы не должны менять дальнейшую планировку лабиринта.
+    decor = copy.copy(rng)
+    music_disc = decor.choice(LIVING_ROOM_MUSIC_DISCS)
+    # Ближний левый угол занят проигрывателем.
+    corners = [(2, rmax - 1), (length + 1, rmin), (length + 1, rmax - 1)]
+    bookcases = []
+    for f, r in decor.sample(corners, decor.randint(1, len(corners))):
+        flower = decor.choice(LIVING_ROOM_FLOWERS) if decor.random() < 0.5 else None
+        bookcases.append({"f": f, "r": r, "flower": flower})
+
     return {
         "width": width,
         "length": length,
@@ -4321,8 +4336,8 @@ def roll_living_room_layout(
         "table_food_frames": table_food_frames,
         "banners": banners,
         "paintings": paintings,
-        # Выбор музыки не должен менять дальнейшую планировку лабиринта.
-        "music_disc": copy.copy(rng).choice(LIVING_ROOM_MUSIC_DISCS),
+        "music_disc": music_disc,
+        "bookcases": bookcases,
     }
 
 
@@ -4476,6 +4491,13 @@ def living_room_structure_commands(
         f"setblock {p(2, 2, rmin)} minecraft:chest[facing={face},type=single]"
         f"{warehouse_chest_items_snbt([(layout['music_disc'], 1)])}",
     ]
+
+    commands.append("# Книжные шкафы в углах гостиной")
+    for bookcase in layout["bookcases"]:
+        f, r = bookcase["f"], bookcase["r"]
+        commands.append(f"fill {p(f, 0, r)} {p(f, 2, r + 1)} minecraft:bookshelf")
+        if flower := bookcase["flower"]:
+            commands.append(f"setblock {p(f, 3, r)} minecraft:potted_{flower}")
 
     # Стол 3x5 из перевёрнутых еловых ступеней, повёрнутых друг к другу.
     commands.append(

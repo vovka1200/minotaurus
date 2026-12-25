@@ -424,7 +424,7 @@ class RoomPlanTests(unittest.TestCase):
         rng = random.Random(42)
         living = maze.roll_living_room_layout(rng, 10, 10)
         lines = maze.living_room_structure_commands("east", (0, 0), living, interior=False)
-        self.assertNotRegex("\n".join(lines), "jukebox|hopper|chest")
+        self.assertNotRegex("\n".join(lines), "jukebox|hopper|chest|bookshelf|potted_")
         room = dict(type="armory", face="east", origin=(0, 0), armory=maze.roll_armory_layout(rng))
         armory = maze._room_build_commands(room, rng, interior=False)
         self.assertNotRegex("\n".join(armory), "oak_button|iron_door")
@@ -2663,6 +2663,34 @@ class FloorTests(unittest.TestCase):
         self.assertEqual(discs, [disc(seed) for seed in range(20)])
         self.assertGreater(len(set(discs)), 1)
         self.assertTrue(set(discs).issubset(maze.LIVING_ROOM_MUSIC_DISCS))
+
+    def test_living_room_bookcases(self):
+        counts, flowers = set(), set()
+        for seed in range(32):
+            for width in maze.LIVING_ROOM_SIZES:
+                for length in maze.LIVING_ROOM_SIZES:
+                    layout = maze.roll_living_room_layout(random.Random(seed), width, length)
+                    left, right = maze.living_room_r_extents(width)
+                    far = length + 1
+                    free = {(2, right - 1), (far, left), (far, right - 1)}
+                    counts.add(len(layout["bookcases"]))
+                    face = list(maze.RIGHT_DIRECTIONS)[seed % 4]
+                    lines = maze.living_room_structure_commands(face, (0, 0), layout)
+                    for case in layout["bookcases"]:
+                        f, r, flower = case["f"], case["r"], case["flower"]
+                        free.remove((f, r))
+                        start = maze.rel(face, f, 0, r)
+                        end = maze.rel(face, f, 2, r + 1)
+                        self.assertIn(f"fill {start} {end} minecraft:bookshelf", lines)
+                        flowers.add(flower)
+                        if flower:
+                            top = maze.rel(face, f, 3, r)
+                            self.assertIn(f"setblock {top} minecraft:potted_{flower}", lines)
+                    self.assertEqual(sum("minecraft:potted_" in line for line in lines),
+                                     sum(bool(case["flower"]) for case in layout["bookcases"]))
+        self.assertEqual(counts, {1, 2, 3})
+        self.assertIn(None, flowers)
+        self.assertGreater(len(flowers), 2)
 
     def test_living_room_jukebox(self):
         for face in maze.RIGHT_DIRECTIONS:
