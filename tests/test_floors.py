@@ -551,7 +551,7 @@ class RoomPlanTests(unittest.TestCase):
                     maze.load_room_plans(path)
 
     def test_sizes_and_quantities_survive_repeated_placement(self):
-        rows = [("library", (5, 7), 2), ("library", (10, 8), 1),
+        rows = [("library", (5, 7), 2), ("library", (11, 9), 1),
                 ("barracks", (8, 13), 1), ("living_room", (10, 12), 1),
                 ("warehouse", (9, 8), 1)]
         floor, = maze.planned_floors([rows], random.Random(1))
@@ -569,7 +569,7 @@ class RoomPlanTests(unittest.TestCase):
             ))
 
     def test_floor_ends_are_included_in_plan(self):
-        library = ("library", (6, 8), 1)
+        library = ("library", (7, 9), 1)
         plan = [[library], [library, ("warehouse", (9, 7), 1)], [library]]
         self.assertEqual(maze.plan_count(plan), 4)
         for floor, rows in zip(maze.planned_floors(plan, random.Random(4)), plan):
@@ -751,7 +751,7 @@ class DecorColorTests(unittest.TestCase):
 
 class LibraryTests(unittest.TestCase):
     def test_level_bottles_by_area(self):
-        sizes = range(5, 11)
+        sizes = (5, 7, 9, 11)
         areas = sorted({w * h for w, h in product(sizes, repeat=2)})
         rng = random.Random(42)
         for width, length in product(sizes, repeat=2):
@@ -762,7 +762,7 @@ class LibraryTests(unittest.TestCase):
             nbt = maze.library_chest_nbt(chest)
             self.assertIn(f'id:"minecraft:potion",count:{count},', nbt)
             self.assertIn('"minecraft:custom_data":{minotaurus_level:1b}', nbt)
-        for size, low in [(5, 1), (10, 21)]:
+        for size, low in [(5, 1), (11, 10)]:
             counts = {dict(maze.roll_library_layout(rng, size, size)["chest"]["items"])
                       ["experience_bottle"] for _ in range(24)}
             self.assertEqual(counts, {low, low + 1, low + 2})
@@ -797,8 +797,8 @@ class LibraryTests(unittest.TestCase):
     def test_library_lecterns_and_ladder(self):
         rng = random.Random(12)
         offsets = {"east": (1, 0), "west": (-1, 0), "north": (0, -1), "south": (0, 1)}
-        for width in range(5, 11):
-            for length in range(5, 11):
+        for width in (5, 7, 9, 11):
+            for length in (5, 7, 9, 11):
                 area = width * length
                 for face in offsets:
                     layout = maze.roll_library_layout(rng, width, length)
@@ -841,31 +841,51 @@ class LibraryTests(unittest.TestCase):
                     self.assertIn(f"slot_{slot}_occupied=true", cmd)
                     self.assertTrue(1 <= int(level) <= limits[name])
 
-    def test_interior_bookshelf_wall_and_aisles(self):
+    def test_odd_library_sizes_and_old_plans(self):
+        sides = (5, 7, 9, 11)
+        self.assertEqual(set(maze.ROOM_SIZES["library"]), set(product(sides, repeat=2)))
+        with self.assertRaises(ValueError):
+            maze.plan_count([[("library", (6, 7), 1)]])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plans.json"
+            path.write_text('[[["library",[6,8],1],["library",[10,7],1]]]')
+            plans, name = maze.load_room_plans(path)
+            self.assertEqual(plans[name].floors, [[("library", (5, 7), 1), ("library", (9, 7), 1)]])
+
+    def test_center_and_enchanting_power(self):
         rng = random.Random(42)
-        for width in range(5, 11):
-            lo, hi = maze.library_r_extents(width)
-            for length in range(5, 11):
-                for _ in range(10):
-                    layout = maze.roll_library_layout(rng, width, length)
-                    wall = {(f, r) for f, r in layout["shelf_cells"]
-                            if 2 < f < length + 1 and lo < r < hi}
-                    if min(width, length) < 7 or max(width, length) < 8:
-                        self.assertFalse(wall)
+        for width, length in maze.ROOM_SIZES["library"]:
+            center = 2 + length // 2
+            for face in maze.DIR_ORDER:
+                layout = maze.roll_library_layout(rng, width, length)
+                commands = maze.library_structure_commands(face, (0, 0), layout)
+                pos = maze.rel(face, center, 0, 0, (0, 0))
+                self.assertIn(f"setblock {pos} minecraft:enchanting_table", commands)
+                obstacles = set(layout["shelf_cells"])
+                obstacles.update(layout["lecterns"])
+                obstacles.update((c["f"], c["r"]) for c in layout["candles"])
+                obstacles.update([layout["ladder"][0], layout["chest"]["cell"],
+                                  layout["cartography_table"]])
+                self.assertTrue(all((f, 0) not in obstacles for f in range(2, center + 1)))
+                power = 0
+                for df, dr in product(range(-2, 3), repeat=2):
+                    if max(abs(df), abs(dr)) != 2:
                         continue
-                    self.assertGreaterEqual(len(wall), 3)
-                    self.assertTrue(any(len(set(axis)) == 1 for axis in zip(*wall)))
-                    obstacles = set(layout["shelf_cells"]) - wall
-                    obstacles.add(layout["ladder"][0])
-                    obstacles.update(layout["lecterns"])
-                    obstacles.update((c["f"], c["r"]) for c in layout["candles"])
-                    obstacles.add(layout["chest"]["cell"])
-                    obstacles.add(maze.library_center(length, width))
-                    obstacles.add(layout["cartography_table"])
-                    for f, r in wall:
-                        self.assertFalse(any((f + df, r + dr) in obstacles
-                                             for df in (-1, 0, 1)
-                                             for dr in (-1, 0, 1)))
+                    f, r = center + df, dr
+                    gap = (center + int(df / 2), int(dr / 2))
+                    top = maze.rel(face, f, 3, r, (0, 0))
+                    for base in (0, 1):
+                        start = maze.rel(face, f, base, r, (0, 0))
+                        if f"fill {start} {top} minecraft:bookshelf" not in commands:
+                            continue
+                        self.assertNotEqual(gap, layout["ladder"][0])
+                        if base == 0:
+                            self.assertNotIn(gap, obstacles)
+                        self.assertFalse(any((s["f"], s["r"]) == (f, r) and s["y"] < 2
+                                             for s in layout["chiseled"]))
+                        power += 2 - base
+                self.assertEqual(power, min(15, width * length * 15 // 99))
+                self.assertEqual(power == 15, (width, length) in {(9, 11), (11, 9), (11, 11)})
 
 
 class CorridorLightTests(unittest.TestCase):

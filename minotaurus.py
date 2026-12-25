@@ -56,8 +56,10 @@
 напротив двери).
 Функция minotaurus:corridor_type5 строит Г-образный коридор типа 5 (ширина
 3..5, длина каждой части 6..9 до угла, вход и выход — проёмы 1 блок).
-Функция minotaurus:library строит библиотеку размером 5..10 x 5..10 x 4.
-В сундуке библиотеки 5x5 лежит 1–3 бутылки опыта, в 10x10 — 21–23.
+Функция minotaurus:library строит библиотеку высотой 4 блока со сторонами
+5, 7, 9 или 11 блоков. В центре стоит стол зачарования. Уровень 30 доступен
+только в библиотеках 9x11, 11x9 и 11x11.
+В сундуке библиотеки 5x5 лежит 1–3 бутылки опыта, в 11x11 — 10–12.
 Выпитая бутылка добавляет один уровень.
 Функция minotaurus:living_room строит гостиную от 10x10x5 с двойной дверью,
 столом, фонарями на цепях, флагами у окон и большими картинами на стенах
@@ -104,7 +106,7 @@ from itertools import combinations
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.8.3"                # версия генератора (выводится в чат Minecraft)
+VERSION = "0.8.4"                # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -176,9 +178,7 @@ LIBRARY_ENCHANTMENTS = (
     ("unbreaking", 3), ("fortune", 3), ("power", 5),
     ("silk_touch", 1), ("mending", 1),
 )
-LIBRARY_MIN_SIZE = 5
-LIBRARY_MAX_SIZE = 10
-LIBRARY_SIZES = range(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1)
+LIBRARY_SIZES = (5, 7, 9, 11)
 LIBRARY_AREAS = sorted({w * h for w in LIBRARY_SIZES for h in LIBRARY_SIZES})
 # Склад: интерьер от 7x7 до 10x10 (можно прямоугольный), высота 4.
 WAREHOUSE_MIN_SIZE = 7
@@ -2418,9 +2418,6 @@ def _library_shelf_facing(
         return face
     if f == outer_far - 1:
         return OPPOSITE_DIRECTIONS[face]
-    if rmin < r < rmax:
-        # Внутренние шкафы обращены к центральному проходу.
-        return LEFT_DIRECTIONS[face] if width >= 8 else OPPOSITE_DIRECTIONS[face]
     if r == rmin:
         return RIGHT_DIRECTIONS[face]
     return LEFT_DIRECTIONS[face]
@@ -2483,6 +2480,8 @@ def roll_library_layout(
     rng: random.Random, width: int, length: int
 ) -> dict:
     """Планирует внутреннее оформление библиотеки (относительные клетки)."""
+    if width not in LIBRARY_SIZES or length not in LIBRARY_SIZES:
+        raise ValueError("Стороны библиотеки должны быть 5, 7, 9 или 11 блоков")
     rmin, rmax = library_r_extents(width)
     outer_far = length + 2
     center_f, center_r = library_center(length, width)
@@ -2506,23 +2505,13 @@ def roll_library_layout(
             if f in (2, outer_far - 1) or r in (rmin, rmax):
                 if (f, r) not in skip_front:
                     shelf_cells.append((f, r))
-    # Отдельная стенка с проходом по периметру и свободным входом.
-    partition = []
-    if width >= 8 and length >= 7:
-        partition = [(f, rmax - 2) for f in range(4, outer_far - 2)]
-    elif length >= 8 and width >= 7:
-        partition = [(outer_far - 3, r) for r in range(rmin + 2, rmax - 1)]
-    shelf_cells.extend(partition)
+    # При стороне 5 блоков на стол уже действуют шкафы вдоль стен.
+    # Четыре разрыва по осям оставляют проходы к столу и окнам.
+    aisles = {(f, 0) for f in range(3, center_f)}
+    if min(width, length) >= 7:
+        shelf_cells.extend((center_f + df, r) for df in (-2, -1, 1, 2) for r in (-2, 2))
+        aisles.update((center_f + df, dr) for df in (-1, 0, 1) for dr in (-1, 0, 1))
     shelf_set = set(shelf_cells)
-    aisles = set()
-    if partition:
-        aisles = {
-            (f + df, r + dr)
-            for f, r in partition
-            for df in (-1, 0, 1)
-            for dr in (-1, 0, 1)
-        }
-        aisles.update((f, 0) for f in range(3, center_f + 1))
 
     # Под потолком вдоль внутреннего края шкафов, вне проёмов и фонаря.
     cobweb_candidates = [
@@ -2544,7 +2533,7 @@ def roll_library_layout(
         cartography_table = rng.choice(window_cells)
 
     # Сундук сбоку от входа открывается со свободной клетки (3, 0).
-    chest_cell = (3, -1 if (3, 1) in aisles else rng.choice((-1, 1)))
+    chest_cell = (3, rng.choice((-1, 1)))
     # Каждая следующая допустимая площадь повышает обе границы на один.
     tier = LIBRARY_AREAS.index(width * length)
     chest = {
@@ -2584,6 +2573,7 @@ def roll_library_layout(
         ((f, r), (f + df, r + dr), direction)
         for f, r in floor_cells
         if rmin < r < rmax and f < outer_far - 1
+        if width == length == 5 or max(abs(f - center_f), abs(r)) > 1
         for df, dr, direction in ((1, 0, "east"), (-1, 0, "west"),
                                   (0, 1, "south"), (0, -1, "north"))
         if (f + df, r + dr) in shelf_set
@@ -2592,14 +2582,37 @@ def roll_library_layout(
     floor_cells.remove(ladder_cell)
     cobwebs = [(f, y, r) for f, y, r in cobwebs if (f, r) != ladder_cell]
 
+    # На высоте 0 и 1 игра учитывает шкафы по периметру квадрата 5×5.
+    # Сначала заполняем верхний ярус. В комнатах шириной или длиной 5
+    # его хватает даже при открытых окнах. В 5×5 обходим лестницу.
+    ring = [(f, r) for f, r in shelf_cells if max(abs(f - center_f), abs(r)) == 2]
+    power = min(15, 15 * width * length // LIBRARY_AREAS[-2])
+    shelf_bases = {cell: 2 for cell in ring}
+    for y in (1, 0):
+        for f, r in ring:
+            gap = (center_f + int((f - center_f) / 2), int(r / 2))
+            if gap == ladder_cell or (y == 0 and gap not in aisles):
+                continue
+            if power:
+                shelf_bases[f, r] = y
+                power -= 1
+    assert power == 0
+
     # Резные полки среди книжных шкафов: минимум 1 на комнату.
-    # Угловые шкафы исключаем: их лицевую сторону заслоняют соседние шкафы.
+    # Резные полки только у стен. В углах и за внутренними шкафами
+    # нельзя достать книги с лицевой стороны.
+    def accessible_wall(f, r):
+        if f in (2, outer_far - 1):
+            return (f + (1 if f == 2 else -1), r) not in shelf_set
+        if r in (rmin, rmax):
+            return (f, r + (1 if r == rmin else -1)) not in shelf_set
+        return False
+
     all_shelf_blocks = [
         (f, r, y)
         for f, r in shelf_cells
-        if not (f in (2, outer_far - 1) and r in (rmin, rmax))
-        if (f, r) != ladder_shelf
-        for y in range(4)
+        if (f, r) != ladder_shelf and accessible_wall(f, r)
+        for y in range(2 if (f, r) in shelf_bases else 0, 4)
     ]
     max_chiseled = max(1, min(6, len(all_shelf_blocks) // 12))
     chiseled_count = rng.randint(1, max_chiseled)
@@ -2658,8 +2671,8 @@ def roll_library_layout(
         "length": length,
         "windows": windows,
         "shelf_cells": shelf_cells,
+        "shelf_bases": shelf_bases,
         "chiseled": chiseled,
-        "enchanting_table": rng.random() < 0.5,
         "chest": chest,
         "cartography_table": cartography_table,
         "ladder": (ladder_cell, ladder_direction),
@@ -2723,9 +2736,10 @@ def library_structure_commands(
 
     commands.append("# Книжные шкафы до потолка")
     for f, r in layout["shelf_cells"]:
-        commands.append(
-            f"fill {p(f, 0, r)} {p(f, 3, r)} minecraft:bookshelf"
-        )
+        base = layout["shelf_bases"].get((f, r), 0)
+        if base:
+            commands.append(f"fill {p(f, 0, r)} {p(f, base - 1, r)} minecraft:oak_planks")
+        commands.append(f"fill {p(f, base, r)} {p(f, 3, r)} minecraft:bookshelf")
     # Резные полки с книгами зачарования.
     if layout["chiseled"]:
         commands.append("# Резные полки с книгами зачарования")
@@ -2738,12 +2752,8 @@ def library_structure_commands(
                 f"setblock {p(f, y, r)} "
                 f"minecraft:chiseled_bookshelf[facing={facing},{states}]{nbt}"
             )
-    # Стол зачарования в центре (может отсутствовать).
-    if layout["enchanting_table"]:
-        commands.append("# Стол зачарования в центре комнаты")
-        commands.append(
-            f"setblock {p(center_f, 0, center_r)} minecraft:enchanting_table"
-        )
+    commands.append("# Стол зачарования в центре комнаты")
+    commands.append(f"setblock {p(center_f, 0, center_r)} minecraft:enchanting_table")
     if layout["cartography_table"] is not None:
         f, r = layout["cartography_table"]
         commands.append(f"setblock {p(f, 0, r)} minecraft:cartography_table")
@@ -2801,8 +2811,8 @@ def generate_library_commands(
 ) -> list[str]:
     """Возвращает строки функции minotaurus:library."""
     rng = random.Random(seed) if seed is not None else random.Random()
-    width = rng.randint(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE)
-    length = rng.randint(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE)
+    width = rng.choice(LIBRARY_SIZES)
+    length = rng.choice(LIBRARY_SIZES)
     layout = roll_library_layout(rng, width, length)
     _record_library_stats(stats, LIBRARY_FUNCTION_NAME, layout)
     commands = [
@@ -6045,7 +6055,7 @@ def _try_plan_maze(
                 side_open.append((i, d))
     # Сначала ставим самые стеснённые комнаты: гостиные (только за
     # двойными дверями, размер 10–12), затем казармы (8×9–21), склады (7–10), затем
-    # библиотеки (5–10), затем спальни (3x3) и кухни (5x5).
+    # библиотеки (5, 7, 9, 11), затем спальни (3x3) и кухни (5x5).
     rng.shuffle(room_types)
     room_priority = {
         STAIRCASE_FUNCTION_NAME: -1,
@@ -6139,23 +6149,12 @@ def _try_plan_maze(
             if compact:
                 # Для ветви через corridor_type3 достаточно компактных
                 # библиотек: это ускоряет перебор неудачных вариантов.
-                max_side = min(LIBRARY_MAX_SIZE, LIBRARY_MIN_SIZE + 3)
-                sizes = [
-                    (width, length)
-                    for width in range(LIBRARY_MIN_SIZE, max_side + 1)
-                    for length in range(LIBRARY_MIN_SIZE, max_side + 1)
-                ]
-                sizes.sort(key=lambda size: size[0] * size[1])
+                sizes = sorted(
+                    (size for size in ROOM_SIZES["library"] if max(size) <= 7),
+                    key=lambda size: size[0] * size[1],
+                )
             else:
-                sizes = [
-                    (width, length)
-                    for width in range(
-                        LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1
-                    )
-                    for length in range(
-                        LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1
-                    )
-                ]
+                sizes = ROOM_SIZES["library"].copy()
                 rng.shuffle(sizes)
             for width, length in ([fixed] if fixed else sizes):
                 cand = _attach_candidate(
@@ -6690,7 +6689,7 @@ ROOM_SIZES = {
     "barracks": [(BARRACKS_WIDTH, length) for length in BARRACKS_LENGTHS],
 }
 for _kind, _sides in (
-    ("library", range(LIBRARY_MIN_SIZE, LIBRARY_MAX_SIZE + 1)),
+    ("library", LIBRARY_SIZES),
     ("warehouse", range(WAREHOUSE_MIN_SIZE, WAREHOUSE_MAX_SIZE + 1)),
     ("living_room", LIVING_ROOM_SIZES),
 ):
@@ -7201,9 +7200,6 @@ def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed,
     floors = len(plans)
     stage(71, "Размещение предметов и лестниц")
     for level, plan in enumerate(plans):
-        libraries = [room["library"] for room in plan if room["type"] == "library"]
-        if libraries and not any(lib["enchanting_table"] for lib in libraries):
-            layout_rng.choice(libraries)["enchanting_table"] = True
         if room_plan is not None:
             _assign_monsters(plan, room_plan[level])
         distribute_floor_supplies(plan)
@@ -9578,6 +9574,7 @@ def _window_header(root):
             ("Генерация", "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, корзина удаляет план. "
              "В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт "
              f"(от {MAZE_MIN_ROOMS} до {GUI_MAX_ROOMS} в зависимости от числа этажей). "
+             "Ширина и длина библиотеки выбираются независимо из 5, 7, 9 и 11 блоков. "
              "У нового плана сид копируется с панели. Изменения сида на панели действуют "
              "на одну генерацию, в редакторе — сохраняются вместе с планом. "
              "Для повторения планировки используйте тот же Seed "
@@ -9599,9 +9596,11 @@ def _window_header(root):
              "ведьма выбирает одно из отмеченных зелий. Снимите все отметки атак, чтобы "
              "вернуть обычное поведение монстра."),
             ("Добыча", "В каждой спальне у кровати лежит один щит, в оружейной — по одному "
-             "в каждом сундуке у стен. В библиотеке 5×5 лежит 1–3 бутылки опыта, в 10×10 — 21–23. "
+             "в каждом сундуке у стен. В библиотеке 5×5 лежит 1–3 бутылки опыта, в 11×11 — 10–12. "
              "Чем больше площадь, тем выше обе границы. Выпейте бутылку, чтобы получить "
-             "один уровень. Призванные монстры оставляют драгоценность и свою "
+             "один уровень. В центре каждой библиотеки стоит стол зачарования. "
+             "Сила стола растёт с площадью. Уровень 30 доступен только в библиотеках "
+             "9×11, 11×9 и 11×11. Призванные монстры оставляют драгоценность и свою "
              "экипировку с чарами и остатком прочности 1–5%. Скелеты также оставляют 1–9 стрел. "
              "При удалении лабиринта через <tt>demaze</tt> добыча с монстров не выпадает."),
             ("3D-превью и статистика", "Вращайте модель левой кнопкой мыши, меняйте "
@@ -9880,6 +9879,12 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
             plan = plan.get("floors")
         if seed is not None and type(seed) is not int:
             raise ValueError(f"Неверный сид плана «{name}»")
+        # В старых сохранённых планах стороны 6, 8 и 10 уменьшаем на один блок.
+        if isinstance(plan, list):
+            for rows in plan:
+                for kind, size, *_ in rows:
+                    if kind == "library" and isinstance(size, list):
+                        size[:] = [n - 1 if n in (6, 8, 10) else n for n in size]
         plan_count(plan)
         floors = [[_plan_row(row) for row in rows] for rows in plan]
         plans[name] = SavedRoomPlan(floors, seed, expansion=expansion, **appearance)
