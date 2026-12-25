@@ -1397,7 +1397,7 @@ class VaseTests(unittest.TestCase):
     def test_adventure_vase_breakers(self):
         component = '"minecraft:can_break":{blocks:"minecraft:decorated_pot"}'
         for item in (maze.WAREHOUSE_TOOLS + maze.FORGE_TOOLS + maze.CHEST_AXES
-                     + maze.ARMORY_SWORDS + maze.ARMORY_SPEARS + ("trident",)):
+                     + maze.ARMORY_SWORDS + maze.ARMORY_SPEARS + ("trident", "arrow")):
             self.assertIn(component, maze.chest_item_snbt(item, 1, 0), item)
         for item in ("bow", "crossbow", "shield", "torch"):
             self.assertNotIn("can_break", maze.chest_item_snbt(item, 1, 0))

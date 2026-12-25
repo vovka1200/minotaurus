@@ -74,7 +74,7 @@
 бронёй, полки на стенах с мечами, копьями, луками и арбалетами и ящик со светильником в случайном углу.
 С вероятностью 5% на одной из полок оружейной лежит трезубец.
 В режиме приключений вазы можно разбивать любым инструментом из лабиринта,
-мечом, копьём или трезубцем.
+мечом, копьём, трезубцем или выстрелом стрелой из сундука или со скелета.
 
 Использование:
     python3 minotaurus.py                  # открыть графический интерфейс
@@ -694,7 +694,7 @@ def light_placement(wall="stone_bricks", floor="oak_planks", planks="birch_plank
 
 LIGHT_PLACEMENT = light_placement()
 VASE_BREAKERS = frozenset(
-    WAREHOUSE_TOOLS + FORGE_TOOLS + CHEST_AXES + ARMORY_SWORDS + ARMORY_SPEARS + ("trident",)
+    WAREHOUSE_TOOLS + FORGE_TOOLS + CHEST_AXES + ARMORY_SWORDS + ARMORY_SPEARS + ("trident", "arrow")
 )
 BREAK_VASE = '"minecraft:can_break":{blocks:"minecraft:decorated_pot"}'
 
@@ -7991,8 +7991,12 @@ def _monster_loot_tables():
         {"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": f"{NAMESPACE}:monster"}]},
         {"rolls": 1, "entries": [{
             "type": "minecraft:item", "name": "minecraft:arrow",
-            "modifier": {"type": "minecraft:set_count",
-                         "count": {"type": "minecraft:uniform", "min": 1, "max": 9}},
+            "modifier": [
+                {"type": "minecraft:set_count",
+                 "count": {"type": "minecraft:uniform", "min": 1, "max": 9}},
+                {"type": "minecraft:set_components",
+                 "components": {"minecraft:can_break": {"blocks": "minecraft:decorated_pot"}}},
+            ],
         }]},
     ]}
     return {"monster": common, "skeleton": skeleton, "empty": {"type": "minecraft:entity", "pools": []}}

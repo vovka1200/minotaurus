@@ -170,7 +170,13 @@ class MonsterTests(unittest.TestCase):
         self.assertEqual(common["entries"][0]["value"], "minotaurus:monster")
         arrow, = arrows["entries"]
         self.assertEqual(arrow["name"], "minecraft:arrow")
-        self.assertEqual(arrow["modifier"]["count"], {"type": "minecraft:uniform", "min": 1, "max": 9})
+        quantity, permission = arrow["modifier"]
+        self.assertEqual(permission, {
+            "type": "minecraft:set_components",
+            "components": {"minecraft:can_break": {"blocks": "minecraft:decorated_pot"}},
+        })
+        self.assertEqual(quantity["type"], "minecraft:set_count")
+        self.assertEqual(quantity["count"], {"type": "minecraft:uniform", "min": 1, "max": 9})
 
     def test_monster_loot_and_enchantments(self):
         for mob in maze.MONSTER_LABELS:
