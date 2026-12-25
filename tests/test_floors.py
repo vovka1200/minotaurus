@@ -599,6 +599,14 @@ class ArmorLootTests(unittest.TestCase):
 
 
 class GuiSettingsTests(unittest.TestCase):
+    def test_fill_depth_settings(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            for value, depth in ((True, 1), (False, 0), (0, 0), (32, 32), (33, 0), (-1, 0)):
+                maze._save_config(path, {"fill_under": value})
+                self.assertEqual(maze._load_gui_settings(path)["fill_under"], depth)
+
+
     @patch.object(maze, "_confirm_action")
     def test_world_folder_confirmation(self, confirm):
         with TemporaryDirectory() as directory:
@@ -619,7 +627,7 @@ class GuiSettingsTests(unittest.TestCase):
             settings = maze._load_gui_settings(path)
             self.assertTrue(settings["interior"])
             settings.update(interior=False, world="/tmp/Мир", manual=True, floors=5, rooms=60,
-                            fill_under=True, roof_exit=True, highlights=[maze.MAZE_YARD2_FUNCTION_NAME])
+                            fill_under=17, roof_exit=True, highlights=[maze.MAZE_YARD2_FUNCTION_NAME])
             for key, (_, choices) in maze.APPEARANCE_FIELDS.items():
                 settings[key] = list(choices)[-1]
             settings["plan_structures"] = {"План 1": "castle", "План 2": "dungeon"}
@@ -2310,6 +2318,17 @@ class FloorTests(unittest.TestCase):
         self.assertCountEqual([c for c in commands if c.startswith("fill ")], [
             f"fill ~5 ~5 ~{z} ~7 ~11 ~{z} stone" for z in (-1, 0, 1)
         ])
+
+    def test_fill_depth_from_anchor(self):
+        room = dict(type="bedroom", y=0, protected=set(), doors=[],
+                    footprint={(x, z) for x in range(4) for z in range(4)})
+        for material in ("stone", "air"):
+            for depth in (0, 1, 2, 17, 32):
+                expected = [] if depth <= 1 else [
+                    f"fill ~0 ~{-1-depth} ~{z} ~3 ~-3 ~{z} {material}" for z in range(4)
+                ]
+                self.assertEqual(maze._fill_under_commands([room], material, fill_under=depth),
+                                 expected)
 
     def test_fill_under_build_and_remove(self):
         room = maze._room_geometry(maze.COURTYARD_FUNCTION_NAME, "east", (0, 0), 7, 5)

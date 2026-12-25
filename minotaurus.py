@@ -167,6 +167,7 @@ STAIRCASE3_FUNCTION_NAME = "staircase_type3"
 STAIRCASE3_MIN_LENGTH = 4  # две ступени и по площадке с каждой стороны
 SPIRAL_STAIRCASE_TYPES = (STAIRCASE_FUNCTION_NAME, STAIRCASE2_FUNCTION_NAME)
 STAIRCASE_TYPES = (*SPIRAL_STAIRCASE_TYPES, STAIRCASE3_FUNCTION_NAME)
+MAX_FILL_DEPTH = 32
 MAZE_DEFAULT_FLOORS = len(SPIRAL_STAIRCASE_TYPES) + 1
 GUI_MAX_ROOMS = 100
 # Для старта на Y=64 оставляем место под расчистку над верхним двором.
@@ -8046,6 +8047,11 @@ def _diagonal_supports(placements, gaps, directions, anchors, remove):
     return commands
 
 
+def _fill_bottom(fill_under: int) -> int:
+    # Якорь на Y=-1. Без заполнения подпорки по-прежнему ограничены подполом.
+    return -1 - max(1, fill_under)
+
+
 def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
     """Рассчитывает кладку и места для подпорок до выпуска команд."""
     columns = defaultdict(list)
@@ -8092,10 +8098,11 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
                 for cell in _exit_clear_cells(door):
                     columns[cell].append((y, top, False, False))
 
+    base = _fill_bottom(fill_under)
     # Сохраняем воздух под мостом, короткой лестницей или балконом до крыши ближайшего нижнего помещения.
     for cell, deck in spans:
         roof = max((top for _, top, structure, _ in columns[cell]
-                    if structure and top < deck), default=-3)
+                    if structure and top < deck), default=base - 1)
         columns[cell].append((roof + 1, deck, False, False))
 
     # Каждый промежуток относится к ближайшей постройке над ним.
@@ -8112,7 +8119,7 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
     blocked = set()
     directions = defaultdict(Counter)
     for cell, intervals in columns.items():
-        start = -2
+        start = base
         above_courtyard = False
         gaps = []
         for bottom, top, structure, courtyard in sorted(intervals):
@@ -8207,10 +8214,10 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
 
 
 def _fill_under_commands(
-    placements: list[dict], material: str, *, fill_under: bool = True
+    placements: list[dict], material: str, *, fill_under: int = 1
 ) -> list[str]:
     """Строит подпорки и, по запросу, заполнение под помещениями."""
-    if all(_vertical_bounds(room)[0] <= -2 for room in placements):
+    if all(_vertical_bounds(room)[0] <= _fill_bottom(fill_under) for room in placements):
         return []
     remove = material in ("air", "minecraft:air")
     rows, gaps, directions, anchors, commands = _under_layout(placements, fill_under, remove)
@@ -8648,7 +8655,7 @@ def _maze_variant_commands(
     seed: int | None,
     target_face: str,
     rooms_count: int,
-    fill_under: bool = False,
+    fill_under: int = 0,
     interior: bool = True,
     monsters: bool = False,
 ) -> list[str]:
@@ -8698,7 +8705,7 @@ COMMAND_LIMIT = 65_536  # minecraft:max_command_sequence_length
 
 
 def estimate_operations(
-    floors: int, rooms: int, *, seeded: bool, fill_under: bool, interior: bool = True,
+    floors: int, rooms: int, *, seeded: bool, fill_under: int, interior: bool = True,
     monsters: bool = False,
 ) -> int:
     """Приблизительная стоимость maze по пробным сборкам, без планирования этажей."""
@@ -8709,7 +8716,7 @@ def estimate_operations(
     upper = floors - 1
     # В базовую сборку входят дворы с изгородями даже без интерьера.
     structure = 2_850 + 600 * upper + 75 * additional + 220 * yards
-    if floors > 1 and fill_under:
+    if fill_under and (floors > 1 or fill_under > 1):
         structure += structure // 10
     decor = 850 + 95 * upper + 55 * additional + 30 * yards
     if not seeded:
@@ -9272,7 +9279,7 @@ def _build_maze_variants(
     stage: StageReporter = _ignore_stage,
     room_plan: RoomPlan | None = None,
     roof_exit: bool = False,
-    fill_under: bool = False,
+    fill_under: int = 0,
     interior: bool = True,
     dungeon: bool = False,
 ) -> tuple[int, dict[str, list[dict]]]:
@@ -9302,7 +9309,7 @@ def _maze_commands(
     stats: dict | None = None,
     flag_color: str | None = None,
     built: tuple[int, dict[str, list[dict]]] | None = None,
-    fill_under: bool = False,
+    fill_under: int = 0,
     bodies: dict[str, list[str]] | None = None,
     stage: StageReporter = _ignore_stage,
     interior: bool = True,
@@ -9412,7 +9419,7 @@ def _demaze_commands(
     rooms_count: int | None,
     flag_color: str | None = None,
     built: tuple[int, dict[str, list[dict]]] | None = None,
-    fill_under: bool = False,
+    fill_under: int = 0,
     bodies: dict[str, list[str]] | None = None,
     stage: StageReporter = _ignore_stage,
     monsters: bool = False,
@@ -9487,7 +9494,7 @@ def generate_maze_commands(
     face: str = "east",
     rooms_count: int | None = None,
     flag_color: str | None = None,
-    fill_under: bool = False,
+    fill_under: int = 0,
     monsters: bool = False,
 ) -> list[str]:
     """Возвращает строки корневой функции minotaurus:maze."""
@@ -9705,7 +9712,7 @@ def write_datapack(
     flag_color: str | None = None,
     progress: Callable[[int, int], None] | None = None,
     floors: int = MAZE_DEFAULT_FLOORS,
-    fill_under: bool = False,
+    fill_under: int = 0,
     retry: RetryPlanning | None = None,
     stage: StageReporter = _ignore_stage,
     room_plan: RoomPlan | None = None,
@@ -10241,7 +10248,7 @@ def _window_header(root):
              "для <tt>maze</tt> и <tt>demaze</tt>. При превышении лимита строительство "
              "или удаление может прерваться.\n"
              "Если Seed пуст, укажите число, чтобы генератор заранее выбрал декор. "
-             "Отключите «Заполнить пустоты под лабиринтом» и повторите генерацию. "
+             "Установите «Заполнять» на 0 и повторите генерацию. "
              "Если превышение осталось, уменьшите число этажей или комнат.\n\n"
              "<b>Лабиринт не помещается по высоте</b>\n"
              f"В обычном мире при старте на Y=64 можно выбрать до {GUI_MAX_FLOORS} этажей замка. "
@@ -10568,7 +10575,8 @@ def _load_gui_settings(path: Path) -> dict:
         "world": world if isinstance(world, str) and "\0" not in world else "",
         "highlights": [k for k in highlights if isinstance(k, str)] if isinstance(highlights, list) else [],
         "interior": data.get("interior") is not False,
-        **{key: data.get(key) is True for key in ("manual", "fill_under", "roof_exit", "monsters")},
+        "fill_under": number("fill_under", int(data.get("fill_under") is True), MAX_FILL_DEPTH),
+        **{key: data.get(key) is True for key in ("manual", "roof_exit", "monsters")},
         **{key: data[key] if isinstance(data.get(key), str) and data[key] in choices
            else next(iter(choices)) for key, (_, choices) in APPEARANCE_FIELDS.items()},
     }
@@ -11095,12 +11103,13 @@ def run_gui() -> None:
     tabs.append_page(stats_panel, Gtk.Label(label="Статистика"))
     summary = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
     fill_row = Gtk.Box(spacing=12)
-    fill_label = Gtk.Label(label="Заполнить пустоты под лабиринтом", xalign=0, wrap=True)
-    fill_under = Gtk.Switch(valign=Gtk.Align.CENTER)
-    fill_under.get_accessible().set_name(fill_label.get_text())
-    fill_under.set_tooltip_text("Заполнить пустоты под комнатами, дворами, фонтанами и коридорами типа 2. Подпорки строятся и без заполнения")
-    fill_row.pack_start(fill_label, True, True, 0)
-    fill_row.pack_end(fill_under, False, False, 0)
+    fill_under = integer_slider("Заполнять", 0, MAX_FILL_DEPTH, settings["fill_under"])
+    fill_under.set_tooltip_text(
+        "Глубина заполнения пустот в блоках вниз от якоря. "
+        "0 — не заполнять. Подпорки строятся и без заполнения."
+    )
+    fill_row.pack_start(Gtk.Label(label="Заполнять", xalign=0), False, False, 0)
+    fill_row.pack_end(fill_under, True, True, 0)
     materials, selectors, _ = _appearance_controls(Gtk, settings, seed, "Seed")
     auto_appearance = _appearance_values(selectors)
     plan_structures = settings["plan_structures"]
@@ -11138,7 +11147,6 @@ def run_gui() -> None:
     monster_row.pack_end(monsters, False, False, 0)
     options.add(monster_row)
     monsters.set_active(settings["monsters"])
-    fill_under.set_active(settings["fill_under"])
     roof_exit.set_active(settings["roof_exit"])
     panel.attach(options, 0, 9, 2, 1)
     operations_label = Gtk.Label(xalign=0, valign=Gtk.Align.END, vexpand=True, selectable=True)
@@ -11157,7 +11165,7 @@ def run_gui() -> None:
             plan_summary.set_text(f"Этажей — {levels} · Комнат — {count}")
         estimate = estimate_operations(
             levels, count, seeded=bool(seed.get_text().strip()),
-            fill_under=fill_row.get_sensitive() and fill_under.get_active(), interior=interior.get_active(),
+            fill_under=fill_row.get_sensitive() and int(fill_under.get_value()), interior=interior.get_active(),
             monsters=monsters.get_active(),
         )
         if manual.get_active() and monsters.get_active():
@@ -11309,7 +11317,7 @@ def run_gui() -> None:
     floors.connect("value-changed", update_room_limit)
     rooms.connect("value-changed", update_forecast)
     seed.connect("changed", update_forecast)
-    fill_under.connect("notify::active", update_forecast)
+    fill_under.connect("value-changed", update_forecast)
     interior.connect("notify::active", update_forecast)
     monsters.connect("notify::active", update_forecast)
     roof_exit.connect("notify::active", update_forecast)
@@ -11480,8 +11488,8 @@ def run_gui() -> None:
         else:
             command.extend(["--floors", str(int(floors.get_value())),
                             "--rooms", str(int(rooms.get_value()))])
-        if fill_row.get_sensitive() and fill_under.get_active():
-            command.append("--fill-under")
+        if fill_row.get_sensitive() and int(fill_under.get_value()):
+            command.extend(["--fill-under", str(int(fill_under.get_value()))])
         if monsters.get_active():
             command.append("--monsters")
         if not interior.get_active():
@@ -11546,7 +11554,7 @@ def run_gui() -> None:
                 "rooms": int(rooms.get_value()),
                 "seed": (auto_seed if planned else seed.get_text()).strip(),
                 **(auto_appearance if planned else _appearance_values(selectors)),
-                "fill_under": fill_under.get_active(),
+                "fill_under": int(fill_under.get_value()),
                 "interior": interior.get_active(),
                 "monsters": monsters.get_active(),
                 "roof_exit": roof_exit.get_active(),
@@ -11631,8 +11639,9 @@ def main() -> None:
         help="добавить спуск из коридора на подходящую нижнюю крышу по лестнице типа 3",
     )
     parser.add_argument(
-        "--fill-under", action="store_true",
-        help="заполнить пустоты под комнатами, дворами, фонтанами и коридорами типа 2. Подпорки строятся и без заполнения",
+        "--fill-under", nargs="?", type=int, default=0, const=1, metavar="N",
+        help=f"глубина заполнения пустот вниз от якоря (0–{MAX_FILL_DEPTH} блоков, "
+             "по умолчанию 0 — не заполнять, без числа — 1)",
     )
     parser.add_argument(
         "--floors", "--floor", type=int, default=MAZE_DEFAULT_FLOORS, metavar="N",
@@ -11659,8 +11668,11 @@ def main() -> None:
             args.floors = len(args.room_plan)
         except (ValueError, TypeError) as error:
             parser.error(str(error))
+    if not 0 <= args.fill_under <= MAX_FILL_DEPTH:
+        parser.error(f"--fill-under должно быть от 0 до {MAX_FILL_DEPTH}")
     if args.structure == "dungeon":
-        args.fill_under = args.roof_exit = False
+        args.fill_under = 0
+        args.roof_exit = False
     if args.floors < 1:
         parser.error("--floors должно быть не меньше 1")
     if args.room_plan is None and args.rooms is not None and args.rooms < MAZE_MIN_ROOMS:
