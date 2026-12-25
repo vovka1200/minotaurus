@@ -2988,13 +2988,24 @@ class FloorTests(unittest.TestCase):
                 left, _ = maze.living_room_r_extents(width)
                 blocks = [
                     "minecraft:jukebox",
-                    "minecraft:hopper[facing=down]",
                     f"minecraft:chest[facing={face},type=single]"
                     '{Items:[{id:"minecraft:' + disc + '",count:1,Slot:0b}]}',
                 ]
                 for height, block in enumerate(blocks):
                     pos = maze.rel(face, 2, height, left, origin)
                     self.assertIn(f"setblock {pos} {block}", commands)
+
+    def test_shared_jukebox_across_floors(self):
+        rooms = [
+            dict(type="living_room", face="east", origin=(0, 0), y=y, doors=[],
+                 living_room=maze.roll_living_room_layout(random.Random(y), 10, 10))
+            for y in (0, 8, 16)
+        ]
+        lines = maze._maze_room_commands(rooms, random.Random(1))
+        self.assertEqual(sum("minecraft:jukebox" in line for line in lines), 1)
+        self.assertEqual(sum("minecraft:music_disc_" in line for line in lines), 1)
+        self.assertFalse(any("minecraft:hopper" in line for line in lines))
+        self.assertIn("setblock ~2 ~0 ~-5 minecraft:jukebox", lines)
 
     def test_living_room_balcony_only_above_first_floor(self):
         for level in (0, 1):

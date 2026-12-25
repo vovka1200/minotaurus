@@ -4544,7 +4544,7 @@ def roll_living_room_layout(
     # Музыка и шкафы не должны менять дальнейшую планировку лабиринта.
     decor = copy.copy(rng)
     music_disc = decor.choice(LIVING_ROOM_MUSIC_DISCS)
-    # Ближний левый угол занят проигрывателем.
+    # Ближний левый угол оставляем свободным для общего проигрывателя.
     corners = [(2, rmax - 1), (length + 1, rmin), (length + 1, rmax - 1)]
     bookcases = []
     for f, r in decor.sample(corners, decor.randint(1, len(corners))):
@@ -4711,13 +4711,13 @@ def living_room_structure_commands(
     if not interior:
         return commands
 
-    commands += [
-        "# Проигрыватель в ближнем левом углу, над ним воронка и сундук",
-        f"setblock {p(2, 0, rmin)} minecraft:jukebox",
-        f"setblock {p(2, 1, rmin)} minecraft:hopper[facing=down]",
-        f"setblock {p(2, 2, rmin)} minecraft:chest[facing={face},type=single]"
-        f"{warehouse_chest_items_snbt([(layout['music_disc'], 1)])}",
-    ]
+    if layout["music_disc"]:
+        commands += [
+            "# Сундук прямо над проигрывателем включает повтор пластинки",
+            f"setblock {p(2, 0, rmin)} minecraft:jukebox",
+            f"setblock {p(2, 1, rmin)} minecraft:chest[facing={face},type=single]"
+            f"{warehouse_chest_items_snbt([(layout['music_disc'], 1)])}",
+        ]
 
     commands.append("# Книжные шкафы в углах гостиной")
     for bookcase in layout["bookcases"]:
@@ -7887,7 +7887,13 @@ def _maze_room_commands(
     placements: list[dict], decor_rng: random.Random | None, *, interior: bool = True
 ) -> list[str]:
     commands: list[str] = []
+    has_jukebox = False
     for index, placement in enumerate(placements, start=1):
+        if placement["type"] == "living_room":
+            if has_jukebox:
+                layout = {**placement["living_room"], "music_disc": None}
+                placement = {**placement, "living_room": layout}
+            has_jukebox = True
         origin = placement["origin"]
         commands.append(
             f"# Комната {index}: {placement['type']} "
