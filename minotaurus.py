@@ -111,7 +111,9 @@ MC_VERSION = "26.4.1"            # версия Minecraft Java, под кото�
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
 PACK_FORMAT = 129                # формат датапаков Minecraft Java 26.4.1
-DEFAULT_DATAPACK_DIR = Path(__file__).resolve().parent / "dist" / "minotaurus"
+PROJECT_DIR = Path(__file__).resolve().parent
+DEFAULT_DATAPACK_DIR = PROJECT_DIR / "dist" / "minotaurus"
+BOOKS_DIR = PROJECT_DIR / "books"
 BEDROOM_FUNCTION_NAME = "bedroom"   # команда в игре: /function minotaurus:bedroom
 CORRIDOR_FUNCTION_NAME = "corridor_type1"  # /function minotaurus:corridor_type1
 CORRIDOR2_FUNCTION_NAME = "corridor_type2"  # /function minotaurus:corridor_type2
@@ -169,6 +171,7 @@ BARRACKS_LENGTHS = tuple(2 * beds + 1 for beds in range(4, 11))
 LABORATORY_FUNCTION_NAME = "laboratory"
 ARMORY_FUNCTION_NAME = "armory"  # /function minotaurus:armory
 DEMAZE_FUNCTION_NAME = "demaze"    # /function minotaurus:demaze
+SHUTTER_TAG = "minotaurus_shutter"
 PANTRY_SNOW_TAG = "minotaurus_pantry_snow"
 MAZE_ENTITY_TAG = "minotaurus_maze"  # тег сущностей, созданных maze
 CORRIDOR_MIN_LENGTH = 3
@@ -723,6 +726,8 @@ def chest_item_snbt(item: str, count: int, slot: int) -> str:
         components = f",components:{{{LIGHT_PLACEMENT}}}"
     if item in VASE_BREAKERS:
         components = f",components:{{{BREAK_VASE}}}"
+    if item == "lever":
+        components = ',components:{"minecraft:can_place_on":{blocks:"minecraft:diamond_block"}}'
     if item == "oak_trapdoor":
         components = ',components:{"minecraft:can_place_on":{blocks:"#minecraft:leaves"}}'
     return f'{{id:"minecraft:{item}",count:{count},Slot:{slot}b{components}}}'
@@ -812,9 +817,9 @@ def distribute_floor_supplies(rooms: list[dict]) -> None:
 
 
 def distribute_door_buttons(rooms: list[dict], rng: random.Random) -> None:
-    """Все оружейные можно открыть в любом порядке, без доступа к их добыче."""
-    armories = [room["armory"] for room in rooms if room["type"] == "armory"]
-    if not armories:
+    """Все запертые залы можно открыть в любом порядке, без доступа к их добыче."""
+    locked = [room[room["type"]] for room in rooms if room["type"] in ("armory", "treasury")]
+    if not locked:
         return
     chests = []
     for room in rooms:
@@ -824,10 +829,10 @@ def distribute_door_buttons(rooms: list[dict], rng: random.Random) -> None:
         elif kind in ("warehouse", "kitchen"):
             chests.extend(room[kind]["chests"])
     rng.shuffle(chests)
-    for chest in chests[:len(armories)]:
+    for chest in chests[:len(locked)]:
         chest["items"].append(("oak_button", 1))
     # В ручном плане может не быть ни одного доступного сундука.
-    for layout in armories[len(chests):]:
+    for layout in locked[len(chests):]:
         layout["entrance_chest"] = [("oak_button", 1)]
 
 
@@ -3856,6 +3861,185 @@ def laboratory_structure_commands(
     return commands
 
 
+TREASURY_GEMS = ("diamond", "emerald", "amethyst_shard", "lapis_lazuli", "quartz")
+TREASURY_ENCHANTMENTS = (
+    ("sharpness", 5), ("efficiency", 5), ("power", 5), ("protection", 4),
+    ("fortune", 3), ("looting", 3), ("unbreaking", 3), ("feather_falling", 4),
+)
+
+
+def roll_treasury_layout(rng: random.Random, *, include_lever: bool = False) -> dict:
+    chests = []
+    for _ in range(16):
+        items = [("gold_ingot", rng.randint(16, 48)), ("gold_nugget", rng.randint(32, 64))]
+        for gem in ("diamond", *rng.sample(TREASURY_GEMS[1:], 2)):
+            items.extend((gem, rng.randint(1, 9)) for _ in range(rng.randint(3, 5)))
+        chests.append({"items": items, "book": rng.choice(TREASURY_ENCHANTMENTS)})
+    rng.choice(chests)["items"].append(("nether_star", 1))
+    if include_lever:
+        rng.choice(chests)["items"].append(("lever", 1))
+    for chest in chests:
+        # В каждой половине двойного сундука 27 слотов, один займёт книга.
+        chest["slots"] = rng.sample(range(27), len(chest["items"]) + 1)
+    frames = rng.choices(TREASURY_GEMS, k=24)
+    chest_blocks = [
+        "waxed_copper_chest", "waxed_exposed_copper_chest",
+        "waxed_weathered_copper_chest", "waxed_oxidized_copper_chest",
+    ] * 2
+    rng.shuffle(chest_blocks)
+    # Выбираем свободный слот после раскладки остальной добычи.
+    chest = rng.choice(chests)
+    chest["guide_slot"] = rng.choice([i for i in range(27) if i not in chest["slots"]])
+    guide = json.loads((BOOKS_DIR / "beacon.json").read_text(encoding="utf-8"))
+    location = guide["locations"]["treasury" if include_lever else "warehouse"]
+    guide["pages"] = [page.replace("{location}", location) for page in guide["pages"]]
+    chest["guide"] = guide
+    return {"chests": chests, "frames": frames, "chest_blocks": chest_blocks}
+
+
+def treasury_shutter_commands(face, origin):
+    """Два ряда поршней между потолком зала и крышей. Начальное положение закрыто."""
+    p = lambda f, y: rel(face, f, y, 0, origin)
+    toward_door = OPPOSITE_DIRECTIONS[face]
+    center = rel_block_center(face, 9, 6, 0, (0.5, 0.5, 0.5), origin)
+    # Центральный блок железного потолка на y=5 служит самой заслонкой.
+    commands = [
+        f"setblock {p(9, 1)} minecraft:beacon",
+        f"setblock {p(9, 8)} minecraft:glass",
+        f"setblock {p(7, 5)} minecraft:diamond_block",
+        f"setblock {p(8, 7)} minecraft:redstone_block",
+        f"setblock {p(9, 7)} minecraft:sticky_piston[facing=down,extended=true]",
+        f"setblock {p(9, 6)} minecraft:piston_head[facing=down,type=sticky]",
+        f"fill {p(12, 6)} {p(12, 7)} minecraft:redstone_block",
+    ]
+    # Нижний поршень забирает железный блок, верхний — сам подъёмник.
+    for y in (6, 7):
+        commands += [
+            f"setblock {p(11, y)} minecraft:sticky_piston[facing={toward_door},extended=true]",
+            f"setblock {p(10, y)} minecraft:piston_head[facing={toward_door},type=sticky]",
+        ]
+    commands += [
+        f"execute align xyz positioned {center} run kill @e[type=minecraft:marker,tag={SHUTTER_TAG},distance=..0.1]",
+        f"execute align xyz run summon minecraft:marker {center} "
+        f'{{Tags:["{MAZE_ENTITY_TAG}","{SHUTTER_TAG}"],Rotation:[{ARMOR_STAND_YAWS[face]}f,0f]}}',
+    ]
+    return commands
+
+
+def _shutter_tick_commands():
+    """Маркер смотрит к двери. Начинаем следующий ход только после остановки обоих блоков."""
+    at = f"execute at @e[type=minecraft:marker,tag={SHUTTER_TAG}]"
+    opening = f"{at} if block ^ ^-2 ^2 minecraft:lever[powered=true]"
+    closing = f"{at} if block ^ ^-2 ^2 minecraft:lever[powered=false]"
+    raised = ("if block ^ ^ ^ minecraft:iron_block "
+              "if block ^ ^1 ^ minecraft:sticky_piston[facing=down,extended=false]")
+    return [
+        f"{opening} if block ^ ^-1 ^ minecraft:iron_block "
+        "if block ^ ^1 ^1 minecraft:redstone_block run setblock ^ ^1 ^1 minecraft:air",
+        f"{opening} {raised} if block ^ ^ ^-3 minecraft:redstone_block "
+        "run fill ^ ^ ^-3 ^ ^1 ^-3 minecraft:air",
+        f"{closing} if block ^ ^ ^-1 minecraft:iron_block "
+        "if block ^ ^1 ^-1 minecraft:sticky_piston[facing=down,extended=false] "
+        "if block ^ ^ ^-3 minecraft:air run fill ^ ^ ^-3 ^ ^1 ^-3 minecraft:redstone_block",
+        f"{closing} {raised} if block ^ ^1 ^1 minecraft:air "
+        "run setblock ^ ^1 ^1 minecraft:redstone_block",
+    ]
+
+
+def treasury_structure_commands(face, origin, layout, *, interior=True):
+    """Зал 13×13×6 с железной облицовкой внутри обычной оболочки."""
+    p = lambda f, y, r: rel(face, f, y, r, origin)
+    commands = [
+        f"fill {p(1, -3, -8)} {p(17, 8, 8)} minecraft:stone_bricks",
+        f"fill {p(2, -2, -7)} {p(16, 5, 7)} minecraft:iron_block",
+        f"fill {p(3, -1, -6)} {p(15, 4, 6)} minecraft:air",
+        f"fill {p(1, 0, 0)} {p(2, 1, 0)} minecraft:air",
+        # Дверь и плита остаются на уровне коридора.
+        f"setblock {p(3, -1, 0)} minecraft:waxed_cut_copper_stairs[facing={OPPOSITE_DIRECTIONS[face]}]",
+    ]
+    if not interior:
+        return commands
+    commands += [
+        f"setblock {p(2, -1, 0)} minecraft:waxed_copper_block",
+        f"fill {p(3, -2, 0)} {p(15, -2, 0)} minecraft:waxed_copper_block",
+        f"fill {p(9, -2, -6)} {p(9, -2, 6)} minecraft:waxed_copper_block",
+        f"setblock {p(1, 0, 0)} minecraft:iron_door[half=lower,facing={face}]",
+        f"setblock {p(1, 1, 0)} minecraft:iron_door[half=upper,facing={face}]",
+        f"setblock {p(2, 0, 0)} minecraft:stone_pressure_plate[powered=false]",
+        # В Java 26.4.1 нет медной плиты. Накладка повторяет размеры каменной.
+        f"execute align xyz positioned {p(2, 0, 0)} run summon minecraft:block_display ~ ~ ~ "
+        f'{{Tags:["{MAZE_ENTITY_TAG}"],block_state:{{Name:"minecraft:waxed_copper_block"}},'
+        'transformation:{translation:[0.062f,0f,0.062f],scale:[0.876f,0.064f,0.876f],'
+        'left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f]}}',
+    ]
+    if "entrance_chest" in layout:
+        # В коридоре сундук утоплен в пол и не перекрывает проход.
+        commands.append(
+            f"setblock {p(0, -1, 0)} minecraft:chest[facing={OPPOSITE_DIRECTIONS[face]},type=single]"
+            f"{warehouse_chest_items_snbt(layout['entrance_chest'])}"
+        )
+
+    for radius in range(3, 0, -1):
+        y = 1 - radius
+        commands.append(
+            f"fill {p(9-radius, y, -radius)} {p(9+radius, y, radius)} minecraft:gold_block"
+        )
+    commands += treasury_shutter_commands(face, origin)
+    for f in range(3, 16, 2):
+        for r in range(-6, 7, 2):
+            if r == 0 and f in (7, 9):
+                continue
+            commands.append(
+                f"setblock {p(f, 5, r)} minecraft:waxed_copper_bulb[lit=true,powered=false]"
+            )
+
+    frames = iter(layout["frames"])
+    chests = iter(layout["chests"])
+    chest_blocks = iter(layout["chest_blocks"])
+    # Обходим стены так, чтобы сосед справа от сундука был по часовой
+    # стрелке от направления его фасада (type=left соединяется с ним).
+    walls = (
+        (face, 3, 0, 0, 1),
+        (RIGHT_DIRECTIONS[face], 9, -6, -1, 0),
+        (OPPOSITE_DIRECTIONS[face], 15, 0, 0, -1),
+        (LEFT_DIRECTIONS[face], 9, 6, 1, 0),
+    )
+    for facing, f, r, df, dr in walls:
+        for offset in (-5, -3, -1, 1, 3, 5):
+            center = rel_block_center(face, f + df*offset, 2, r + dr*offset,
+                                      FRAME_CENTER_OFFSETS[facing], origin)
+            commands.append(
+                f"execute align xyz positioned {center} run summon minecraft:item_frame ~ ~ ~ "
+                f'{{block_pos:[I;0,0,0],Facing:{FACING_BYTE_IDS[facing]}b,Tags:["{MAZE_ENTITY_TAG}"],'
+                f'Item:{{id:"minecraft:{next(frames)}",count:1}}}}'
+            )
+        for start in (-4, 3):
+            block = next(chest_blocks)
+            for half, side in enumerate(("left", "right")):
+                offset = start + half
+                pos = p(f + df*offset, -1, r + dr*offset)
+                chest = next(chests)
+                slots = chest["slots"]
+                entries = [chest_item_snbt(item, count, slot)
+                           for slot, (item, count) in zip(slots, chest["items"])]
+                entries.append(enchanted_book_nbt(slots[-1], *chest["book"]))
+                if "guide" in chest:
+                    guide = chest["guide"]
+                    pages = json.dumps(guide["pages"], ensure_ascii=False)
+                    entries.append(
+                        f'{{id:"minecraft:written_book",count:1,Slot:{chest["guide_slot"]}b,'
+                        'components:{"minecraft:enchantment_glint_override":false,'
+                        '"minecraft:written_book_content":{'
+                        f'title:{snbt_string(guide["title"])},author:{snbt_string(guide["author"])},'
+                        f'pages:{pages}}}}}}}'
+                    )
+                commands.append(
+                    f"setblock {pos} minecraft:{block}[facing={facing},type={side}]"
+                    + "{Items:[" + ",".join(entries) + "]}"
+                )
+    return commands
+
+
 def armory_r_extents(width: int = ARMORY_WIDTH) -> tuple[int, int]:
     """Границы интерьера оружейной по оси right (дверь — в клетке right=0)."""
     rmin = -(width // 2)
@@ -5223,6 +5407,11 @@ def _room_geometry(
         outer_far = length + 2
         rmin, rmax = kitchen_r_extents(width)
         rw_min, rw_max = rmin - 1, rmax + 1
+    elif room_type == "treasury":
+        length = width = 13
+        outer_far = 17
+        rmin, rmax = -7, 7
+        rw_min, rw_max = -8, 8
     elif room_type == "pantry":
         length = width = 3
         outer_far = 7
@@ -5746,6 +5935,7 @@ class FloorRooms:
     sizes: dict[str, list[tuple[int, int] | None]] | None = None
     level: int = 0
     pantries: int | None = None  # None — автоматический режим, 0 — только кухни.
+    treasury: bool = False
 
 
 def _snake_direction(
@@ -6322,6 +6512,12 @@ def _try_plan_maze(
             (floor_types.exit, len(placements) - 1, 1, entrance_clear),
             (floor_types.entrance, 0, 0, exit_clear),
         )
+        if floor_types.treasury:
+            parent = len(placements) - 1
+            hall = _attach_candidate(placements[parent], 1, "treasury", None, placements)
+            if hall is None or hall["footprint"] & (entrance_clear | entrance_wall):
+                return None
+            _commit_room(placements, parent, 1, hall)
         for room_type, parent_index, door_index, opposite_clear in ends:
             if room_type is None:
                 continue
@@ -6541,6 +6737,8 @@ def _room_structure_commands(
     room_type = placement["type"]
     face = placement["face"]
     origin = placement["origin"]
+    if room_type == "treasury":
+        return treasury_structure_commands(face, origin, placement["treasury"], interior=interior)
     if room_type in MAZE_COURTYARD_TYPES:
         return courtyard_structure_commands(
             face, origin, placement["length"], placement["width"],
@@ -6884,7 +7082,7 @@ def planned_floors(plan: RoomPlan, rng: random.Random) -> list[FloorRooms]:
         stair_count = int(i > 0) + int(i < len(plan) - 1)
         rooms.extend([STAIRCASE_FUNCTION_NAME] * stair_count)
         result.append(FloorRooms(tuple(rooms), entrance, exit_room, tuple(yards[i]),
-                                 bridges[i], sizes, level=i, pantries=pantries))
+                                 bridges[i], sizes, level=i, treasury=i == len(plan) - 1, pantries=pantries))
     return result
 
 
@@ -6940,7 +7138,8 @@ def _floor_rooms(rooms_count: int, floors: int, rng: random.Random) -> list[Floo
             rooms.append(kind)
         rooms.extend([STAIRCASE_FUNCTION_NAME] * stair_count)
         result.append(FloorRooms(
-            tuple(rooms), entrance_room, exit_room, tuple(yards[level]), bridges[level], level=level
+            tuple(rooms), entrance_room, exit_room, tuple(yards[level]), bridges[level], level=level,
+            treasury=level == floors - 1
         ))
     return result
 
@@ -6952,6 +7151,8 @@ def _vertical_bounds(room: dict) -> tuple[int, int]:
     if kind == STAIRCASE3_FUNCTION_NAME:
         other = y + room["rise"]
         return min(y, other) - (1 if room.get("roof_exit") else 2), max(y, other) + 4
+    if kind == "treasury":
+        return y - 3, y + 8
     if kind in SPIRAL_STAIRCASE_TYPES:
         top = STAIRCASE_TOP
     elif kind in ("living_room", "kitchen", "forge", "barracks", *MAZE_COURTYARD_TYPES):
@@ -7260,17 +7461,24 @@ def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed,
         else random.Random()
     )
     torch_rng = random.Random(f"{seed}:maze_torches" if seed is not None else None)
+    # Один рычаг на весь лабиринт. В ручном плане складов может не быть.
+    warehouse_chests = [chest for room in placements if room["type"] == "warehouse"
+                        for chest in room["warehouse"]["chests"]]
     for placement in placements:
         if placement["type"] == "bedroom":
             placement["torches"] = torch_rng.randint(1, 3)
             placement["bed_color"] = resolved_flag_color
             placement["chest_loot"] = roll_chest_loot(chest_rng)
             placement["armor_loot"] = roll_armor_loot(armor_rng)
+        elif placement["type"] == "treasury":
+            placement["treasury"] = roll_treasury_layout(chest_rng, include_lever=not warehouse_chests)
         elif placement["type"] == "forge":
             placement["forge"] = roll_forge_layout(layout_rng, resolved_flag_color)
         elif placement["type"] == "laboratory":
             placement["laboratory_crates"] = roll_laboratory_crates(layout_rng)
     distribute_door_buttons(placements, chest_rng)
+    if warehouse_chests:
+        chest_rng.choice(warehouse_chests)["items"].append(("lever", 1))
     counted = MAZE_ROOM_TYPES if room_plan is None else (*MAZE_ROOM_TYPES, "pantry")
     return _separate_balconies(placements), sum(r["type"] in counted for r in placements)
 
@@ -7368,6 +7576,7 @@ def _transform_placements(
                 "armor_loot": placement.get("armor_loot"),
                 "bed_color": placement.get("bed_color"),
                 "library": placement.get("library"),
+                "treasury": placement.get("treasury"),
                 "warehouse": placement.get("warehouse"),
                 "kitchen": placement.get("kitchen"),
                 "pantry": placement.get("pantry"),
@@ -8453,11 +8662,18 @@ def _stack_floors(candidates: list[list[list[dict]]], transitions: list[str],
             return True
         y = level * FLOOR_HEIGHT
         blocked = set()
+        treasury_blocked = set()
         for lower in plans:
             for room in lower:
-                if (room["type"] in MAZE_COURTYARD_TYPES
-                        and room["y"] + COURTYARD_CLEAR_TOP >= y - 2):
-                    blocked.update(room["footprint"])
+                top = _vertical_bounds(room)[1]
+                if room["type"] in MAZE_COURTYARD_TYPES:
+                    top = room["y"] + COURTYARD_CLEAR_TOP
+                    if top >= y - 2:
+                        blocked.update(room["footprint"])
+                # Подпол сокровищницы на блок ниже обычного. С потолком
+                # нижней комнаты может совпасть только каменный слой.
+                if top > y - 3:
+                    treasury_blocked.update(room["footprint"])
 
         options = candidates[level]
         if up is not None:
@@ -8495,6 +8711,9 @@ def _stack_floors(candidates: list[list[list[dict]]], transitions: list[str],
                 # Шахта уже входит в нижний этаж.
                 plan.pop(candidate.index(down))
                 if any(not blocked.isdisjoint(r["footprint"]) for r in plan):
+                    continue
+                if any(r["type"] == "treasury" and not treasury_blocked.isdisjoint(r["footprint"])
+                       for r in plan):
                     continue
 
             next_up = None
@@ -8792,6 +9011,9 @@ def _maze_commands(
                 entry["markers"]["roof_exit"] = (x, room["y"] + room["rise"] + 0.5, z)
                 break
         entry["roof_exit"] = "roof_exit" in entry["markers"]
+        entry["treasury_count"] = sum(
+            room["type"] == "treasury" for room in variants[canonical_face]
+        )
         entry["pantry_count"] = sum(
             room["type"] == "pantry" for room in variants[canonical_face]
         )
@@ -8821,10 +9043,15 @@ def _maze_commands(
             _record_library_stats(stats, "maze", placement["library"])
         elif placement["type"] == "warehouse":
             _record_warehouse_stats(stats, "maze", placement["warehouse"])
-        elif placement["type"] in ("kitchen", "pantry", "forge") and stats is not None:
+        elif placement["type"] in ("kitchen", "pantry", "forge", "treasury") and stats is not None:
             kind = placement["type"]
             items = _stats_entry(stats, "maze").setdefault(f"{kind}_items", Counter())
             layout = placement[kind]
+            if kind == "treasury":
+                items["enchanted_book"] += len(layout["chests"])
+                items["written_book"] += sum("guide" in chest for chest in layout["chests"])
+                for item, count in layout.get("entrance_chest", ()):
+                    items[item] += count
             for container in (*layout["chests"], *layout.get("shelves", ())):
                 for item, count in container["items"]:
                     items[item] += count
@@ -8883,11 +9110,13 @@ def _demaze_commands(
         commands.append(f"# Seed: {seed}")
     commands += [
         "# Удаляем сущности, созданные maze",
+        f"kill @e[type=minecraft:block_display,tag={MAZE_ENTITY_TAG}]",
         f"kill @e[type=minecraft:item_frame,tag={MAZE_ENTITY_TAG}]",
         f"kill @e[type=minecraft:painting,tag={MAZE_ENTITY_TAG}]",
         f"kill @e[type=minecraft:armor_stand,tag={MAZE_ENTITY_TAG}]",
         f"kill @e[type=minecraft:cushion,tag={MAZE_ENTITY_TAG}]",
         f"kill @e[type=minecraft:marker,tag={MAZE_ENTITY_TAG},tag={PANTRY_SNOW_TAG}]",
+        f"kill @e[type=minecraft:marker,tag={MAZE_ENTITY_TAG},tag={SHUTTER_TAG}]",
         "# Тропинку (dirt_path) под ногами игрока не трогаем (якорь)",
     ]
     if monsters:
@@ -9250,6 +9479,10 @@ def write_datapack(
     standalone = _pantry_snow_functions()
     attacks = _attack_functions(room_plan) if monsters else {}
     standalone.update(attacks)
+    tick_functions = [f"{NAMESPACE}:attacks"] if attacks else []
+    if interior:
+        standalone["treasury_shutter"] = (_shutter_tick_commands(), {})
+        tick_functions.append(f"{NAMESPACE}:treasury_shutter")
     # Сбрасываем достижение только у выпившего, чтобы сработала и следующая бутылка.
     standalone["library_level"] = ([
         f"advancement revoke @s only {NAMESPACE}:library_level",
@@ -9285,7 +9518,7 @@ def write_datapack(
     load.write_text(json.dumps({"values": [f"{NAMESPACE}:pantry_snow"]}) + "\n", encoding="utf-8")
     # Пустой тег отключает обработку при установке поверх предыдущего плана.
     tick = load.with_name("tick.json")
-    tick.write_text(json.dumps({"values": [f"{NAMESPACE}:attacks"] if attacks else []}) + "\n", encoding="utf-8")
+    tick.write_text(json.dumps({"values": tick_functions}) + "\n", encoding="utf-8")
     level = datapack_dir / "data" / NAMESPACE / "advancement/library_level.json"
     level.parent.mkdir(parents=True, exist_ok=True)
     advancement = {
@@ -9324,6 +9557,7 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
     """Суммарное содержимое комнат каждого типа на всех этажах лабиринта."""
     entry = stats.get("maze", {})
     counts = {**entry.get("room_counts", {}), **entry.get("courtyard_counts", {})}
+    counts["treasury"] = entry.get("treasury_count", 0)
     counts["pantry"] = entry.get("pantry_count", 0)
     rows = (
         ("bedroom", "Спальня", ("chest_items", "armor_items")),
@@ -9338,6 +9572,7 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
             "armory_chest_items", "armory_armor_items", "armory_shelf_items",
         )),
         ("barracks", "Казарма", ("barracks_items",)),
+        ("treasury", "Сокровищница", ("treasury_items",)),
         *((kind, name, ()) for kind, name in MAZE_COURTYARD_TYPES.items()),
     )
     result = []
@@ -9617,7 +9852,11 @@ def _window_header(root):
              "У ведьмы и вызывателя можно отметить несколько атак. Для каждого броска "
              "ведьма выбирает одно из отмеченных зелий. Снимите все отметки атак, чтобы "
              "вернуть обычное поведение монстра."),
-            ("Добыча", "В каждой спальне у кровати лежит один щит, в оружейной — по одному "
+            ("Добыча", "В конце лабиринта находится сокровищница. Найдите в сундуках кнопку для "
+             "железной двери. В одном из восьми двойных медных сундуков зала лежит звезда Незера.\n"
+             "Ищите рычаг для маяка в сундуках склада. Если складов нет, проверьте сундуки "
+             "сокровищницы. Установите рычаг снизу на алмазный блок потолка над пирамидой.\n"
+             "В каждой спальне у кровати лежит один щит, в оружейной — по одному "
              "в каждом сундуке у стен. В библиотеке 5×5 лежит 1–3 бутылки опыта, в 11×11 — 10–12. "
              "Чем больше площадь, тем выше обе границы. Выпейте бутылку, чтобы получить "
              "один уровень. В центре каждой библиотеки стоит стол зачарования. "

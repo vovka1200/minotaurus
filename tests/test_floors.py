@@ -13,6 +13,179 @@ import minotaurus as maze
 PATH_BLOCKS = ("minecraft:dirt_path", "minecraft:gravel")
 
 
+class TreasuryTests(unittest.TestCase):
+    def test_treasury(self):
+        for face in maze.DIR_ORDER:
+            for seed in range(10):
+                lines = maze.treasury_structure_commands(
+                    face, (0, 0), maze.roll_treasury_layout(random.Random(seed))
+                )
+                text = "\n".join(lines)
+                self.assertNotIn("minecraft:lantern", text)
+                self.assertEqual(text.count("minecraft:waxed_copper_bulb[lit=true,powered=false]"), 47)
+                self.assertEqual(text.count("summon minecraft:item_frame"), 24)
+                self.assertEqual(text.count("minecraft:iron_door["), 2)
+                self.assertNotIn("button", text)
+                self.assertIn("minecraft:stone_pressure_plate", text)
+                self.assertEqual(text.count("minecraft:beacon"), 1)
+                toward_door = maze.OPPOSITE_DIRECTIONS[face]
+                self.assertEqual(text.count("minecraft:sticky_piston["), 3)
+                for f, y, state in (
+                    (7, 5, "diamond_block"),
+                    (9, 6, "piston_head[facing=down,type=sticky]"),
+                    (9, 7, "sticky_piston[facing=down,extended=true]"),
+                    (11, 6, f"sticky_piston[facing={toward_door},extended=true]"),
+                    (11, 7, f"sticky_piston[facing={toward_door},extended=true]"),
+                    (9, 8, "glass"),
+                ):
+                    self.assertIn(f"setblock {maze.rel(face, f, y, 0)} minecraft:{state}", lines)
+                self.assertIn(f"Rotation:[{maze.ARMOR_STAND_YAWS[face]}f,0f]", text)
+                self.assertIn(f"setblock {maze.rel(face, 9, 1, 0)} minecraft:beacon", lines)
+                self.assertEqual(text.count("minecraft:gold_block"), 3)
+                for radius in range(1, 4):
+                    low = maze.rel(face, 9-radius, 1-radius, -radius)
+                    high = maze.rel(face, 9+radius, 1-radius, radius)
+                    self.assertIn(f"fill {low} {high} minecraft:gold_block", lines)
+                chests = [line for line in lines if "copper_chest[" in line]
+                self.assertEqual(len(chests), 16)
+                blocks = [line.split("minecraft:", 1)[1].split("[", 1)[0] for line in chests]
+                self.assertEqual(blocks[::2], blocks[1::2])
+                self.assertEqual(Counter(blocks[::2]), {
+                    "waxed_copper_chest": 2, "waxed_exposed_copper_chest": 2,
+                    "waxed_weathered_copper_chest": 2, "waxed_oxidized_copper_chest": 2,
+                })
+                for direction in maze.DIR_ORDER:
+                    for side in ("left", "right"):
+                        self.assertEqual(text.count(f"chest[facing={direction},type={side}]"), 2)
+                self.assertEqual("".join(chests).count('id:"minecraft:nether_star",count:1,'), 1)
+                self.assertEqual("".join(chests).count('id:"minecraft:written_book",count:1,'), 1)
+                guide = next(line for line in chests if "written_book_content" in line)
+                self.assertEqual(text.count('"minecraft:enchantment_glint_override":false'), 1)
+                self.assertRegex(guide, r'id:"minecraft:written_book",count:1,Slot:\d+b,components:'
+                                        r'\{"minecraft:enchantment_glint_override":false,')
+                self.assertIn('title:"Как включить маяк"', guide)
+                self.assertIn("Найди рычаг в сундуках на складах", guide)
+                self.assertIn("снизу на алмазный блок потолка и переключи его", guide)
+                for chest in chests:
+                    slots = [int(slot) for slot in re.findall(r"Slot:(\d+)b", chest)]
+                    self.assertEqual(len(slots), len(set(slots)))
+                    self.assertTrue(all(0 <= slot < 27 for slot in slots))
+                    self.assertNotEqual(slots, list(range(len(slots))))
+                    gems = [int(n) for item, n in re.findall(r'id:"minecraft:(\w+)",count:(\d+)', chest)
+                            if item in maze.TREASURY_GEMS]
+                    self.assertGreaterEqual(len(gems), 9)
+                    self.assertTrue(all(1 <= n <= 9 for n in gems))
+                    for item in ("diamond", "gold_ingot", "gold_nugget", "enchanted_book"):
+                        self.assertIn(f'id:"minecraft:{item}"', chest)
+
+    def test_floor_and_chest_clearance(self):
+        from preview.maze_preview import block_map
+
+        layout = maze.roll_treasury_layout(random.Random(42))
+        blocks = block_map(maze.treasury_structure_commands("east", (0, 0), layout))
+        for x, z in product(range(-6, 7), repeat=2):
+            expected = "iron_block"
+            if max(abs(x), abs(z)) <= 3:
+                expected = "gold_block"
+            elif not x or not z:
+                expected = "waxed_copper_block"
+            self.assertEqual(blocks[9+x, -2, z], expected)
+            ceiling = "waxed_copper_bulb" if x % 2 == z % 2 == 0 else "iron_block"
+            if (x, z) == (0, 0):
+                ceiling = "iron_block"
+            elif (x, z) == (-2, 0):
+                ceiling = "diamond_block"
+            self.assertEqual(blocks[9+x, 5, z], ceiling)
+            self.assertEqual(blocks[9+x, 8, z], "glass" if x == z == 0 else "stone_bricks")
+        self.assertEqual(blocks[9, 1, 0], "beacon")
+        for y in range(2, 5):
+            self.assertNotIn((9, y, 0), blocks)
+        self.assertNotIn((7, 4, 0), blocks)
+        self.assertNotIn("lever", blocks.values())
+        for (x, y, z), block in blocks.items():
+            if block in ("redstone_block", "sticky_piston", "piston_head"):
+                self.assertIn(y, (6, 7))
+        self.assertEqual(blocks[3, -1, 0], "waxed_cut_copper_stairs")
+        self.assertEqual(blocks[2, 0, 0], "stone_pressure_plate")
+        self.assertEqual(maze._vertical_bounds({"type": "treasury"}), (-3, 8))
+        for (x, y, z), block in blocks.items():
+            if block.endswith("copper_chest"):
+                self.assertEqual(y, -1)
+                self.assertNotIn((x, y+1, z), blocks)
+
+    def test_shutter_datapack(self):
+        layout = maze.roll_treasury_layout(random.Random(42))
+        variants = {}
+        for face in maze.DIR_ORDER:
+            room = maze._room_geometry("treasury", face, (0, 0))
+            room.update(y=7, floor_y=7, treasury=layout)
+            variants[face] = [room]
+        with TemporaryDirectory() as folder, patch.object(
+            maze, "_build_maze_variants", return_value=(0, variants)
+        ):
+            root = Path(folder)
+            functions = root / "data/minotaurus/function"
+            tick = root / "data/minecraft/tags/function/tick.json"
+            maze.write_datapack(root, seed=42)
+            self.assertIn("minotaurus:treasury_shutter", json.loads(tick.read_text())["values"])
+            controller = (functions / "treasury_shutter.mcfunction").read_text()
+            self.assertIn("if block ^ ^ ^ minecraft:iron_block", controller)
+            self.assertIn("if block ^ ^ ^-1 minecraft:iron_block", controller)
+            self.assertIn(maze.SHUTTER_TAG, (functions / "demaze.mcfunction").read_text())
+            for face in maze.DIR_ORDER:
+                build = (functions / f"maze_{face}.mcfunction").read_text()
+                self.assertIn(maze.SHUTTER_TAG, build)
+                self.assertIn(f"setblock {maze.rel(face, 9, 15, 0)} minecraft:glass", build)
+            maze.write_datapack(root, seed=42, interior=False)
+            self.assertNotIn("minotaurus:treasury_shutter", json.loads(tick.read_text())["values"])
+
+    def test_warehouse_lever(self):
+        plan = [[("warehouse", None, 2), (maze.COURTYARD_FUNCTION_NAME, None, 1)]]
+        with patch.object(maze, "_passes_per_floor", return_value=32), \
+                patch.object(maze, "_maze_worker_count", return_value=1):
+            _, variants = maze._build_maze_variants(42, "east", None, room_plan=plan)
+        for rooms in variants.values():
+            lines = [(room["type"], line) for room in rooms
+                     for line in maze._room_build_commands(room, random.Random(42))
+                     if "minecraft:lever" in line]
+            self.assertEqual(len(lines), 1)
+            kind, line = lines[0]
+            self.assertEqual(kind, "warehouse")
+            self.assertIn("minecraft:chest[", line)
+            self.assertRegex(line, r'id:"minecraft:lever",count:1,Slot:\d+b,components:'
+                                   r'\{"minecraft:can_place_on":\{blocks:"minecraft:diamond_block"\}\}')
+
+    def test_treasury_lever_without_warehouse(self):
+        plan = [[(maze.COURTYARD_FUNCTION_NAME, None, 1)]]
+        with patch.object(maze, "_passes_per_floor", return_value=32), \
+                patch.object(maze, "_maze_worker_count", return_value=1):
+            _, variants = maze._build_maze_variants(42, "east", None, room_plan=plan)
+        for rooms in variants.values():
+            hall, = [room for room in rooms if room["type"] == "treasury"]
+            lines = maze._room_build_commands(hall, None)
+            text = "\n".join(lines)
+            self.assertEqual(text.count('id:"minecraft:lever",count:1,'), 1)
+            self.assertEqual(text.count('id:"minecraft:nether_star",count:1,'), 1)
+            self.assertEqual(text.count('id:"minecraft:written_book",count:1,'), 1)
+            self.assertIn("Найди рычаг в медных сундуках сокровищницы", text)
+            chest = next(line for line in lines if "minecraft:lever" in line)
+            self.assertIn("copper_chest[", chest)
+            self.assertIn('"minecraft:can_place_on":{blocks:"minecraft:diamond_block"}', chest)
+            slots = re.findall(r"Slot:(\d+)b", chest)
+            self.assertEqual(len(slots), len(set(slots)))
+
+    def test_manual_plan_without_chests(self):
+        floor, = maze.planned_floors([[]], random.Random(42))
+        self.assertTrue(floor.treasury)
+        room = maze._room_geometry("treasury", "east", (0, 0))
+        room["treasury"] = maze.roll_treasury_layout(random.Random(42))
+        maze.distribute_door_buttons([room], random.Random(42))
+        commands = maze._room_build_commands(room, None)
+        self.assertTrue(any(maze.BUTTON_WALL in line and "chest[" in line for line in commands))
+        bare = "\n".join(maze._room_build_commands(room, None, interior=False))
+        self.assertNotRegex(bare, "chest|door|pressure_plate|summon|gold_block|beacon|lever|piston")
+
+
 class CrateTests(unittest.TestCase):
     def test_bedroom_torches(self):
         counts = set()
@@ -3174,6 +3347,8 @@ class FloorTests(unittest.TestCase):
                 self.assertTrue(plan)
                 for role, kind in (("entrance", spec.entrance), ("exit", spec.exit)):
                     door = next(d for r in plan for d in r["doors"] if d["role"] == role)
+                    if role == "exit" and level == floors - 1:
+                        kind = "treasury"
                     self.assertEqual(door["used"], kind is not None)
                     if kind:
                         self.assertTrue(any(
@@ -3203,7 +3378,7 @@ class FloorTests(unittest.TestCase):
         buttons = 0
         doors = 0
         for room in variants["east"]:
-            if room["type"] in ("armory", "warehouse", "library", "kitchen"):
+            if room["type"] in ("armory", "warehouse", "library", "kitchen", "treasury"):
                 for cmd in maze._room_build_commands(room, random.Random(42)):
                     for count in re.findall(r'minecraft:arrow",count:(\d+)', cmd):
                         arrows[room["floor_y"]] += int(count)
@@ -3215,6 +3390,10 @@ class FloorTests(unittest.TestCase):
                         self.assertIn(maze.BUTTON_WALL, cmd)
                         buttons += 1
         self.assertEqual(buttons, doors)
+        self.assertEqual(stats["maze"]["treasury_count"], 1)
+        self.assertEqual(stats["maze"]["treasury_items"]["nether_star"], 1)
+        self.assertEqual(stats["maze"]["treasury_items"]["written_book"], 1)
+        self.assertEqual(stats["maze"]["warehouse_items"]["lever"], 1)
         self.assertEqual(arrows, {i * maze.FLOOR_HEIGHT: 64 for i in range(floors)})
         markers = stats["maze"]["markers"]
         self.assertEqual(set(markers), {"entrance", "exit"})
@@ -3227,6 +3406,10 @@ class FloorTests(unittest.TestCase):
             self.assertIn(f"{name:<10}  {yard_counts[kind]:>4}  —", maze._format_chest_stats(stats))
         for face, rooms in variants.items():
             with self.subTest(floors=floors, face=face):
+                hall, = [r for r in rooms if r["type"] == "treasury"]
+                for lower in rooms:
+                    if lower["floor_y"] < hall["floor_y"] and lower["footprint"] & hall["footprint"]:
+                        self.assertLessEqual(maze._vertical_bounds(lower)[1], maze._vertical_bounds(hall)[0])
                 required = {*maze.MAZE_ROOM_TYPES, *maze.MAZE_CORRIDOR_ROOM_TYPES}
                 if floors == 1:
                     self.assertFalse(any(r["type"] in maze.STAIRCASE_TYPES for r in rooms))
