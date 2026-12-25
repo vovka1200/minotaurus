@@ -46,7 +46,7 @@
 Варианты по направлениям взгляда встроены прямо в maze/demaze (отдельных
 функций по сторонам света нет).
 Отдельные комнаты и коридоры также строятся по направлению взгляда игрока.
-Функция minotaurus:bedroom строит спальню с одним щитом в сундуке.
+Функция minotaurus:bedroom строит спальню со щитом и 1–3 факелами в сундуке.
 Функция minotaurus:corridor_type1 строит коридор типа 1.
 Функция minotaurus:corridor_type2 строит коридор типа 2 (от 3x3 до 7x7, высота 4, стены с проёмами).
 Функция minotaurus:corridor_type3 строит коридор типа 3 (как тип 1, с
@@ -63,6 +63,7 @@
 Функция minotaurus:warehouse строит склад размером 7..10 x 7..10 x 4
 без окон: одна дверь, у стен сундуки со случайными вещами (3–15), вазы
 (5–10), 3–10 полок с инструментами и 1–5 ящиков со светильниками.
+В каждом сундуке склада есть 1–10 факелов и 0–5 фонарей.
 Функция minotaurus:kitchen строит кухню 5x5x5: одна дубовая дверь, 1–2 окна из решёток 1x1, верстаки под окнами (иначе ящики со светильниками), 2–4 печи по углам с каменным забором от печи до
 потолка и сундуками рядом, 2 блока гладкого камня по середине (нажимная
 плита и возможно рамка с едой), бочки с готовым мясом, котёл у верстака,
@@ -658,7 +659,6 @@ WAREHOUSE_CHEST_ITEMS = (
     ("bone", 16),
     ("paper", 24),
     ("book", 8),
-    ("torch", 32),
     ("gunpowder", 12),
     ("flint", 12),
     ("clay_ball", 16),
@@ -667,17 +667,33 @@ WAREHOUSE_CHEST_ITEMS = (
 
 
 def roll_warehouse_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
-    """Случайные вещи для сундука склада: 1–4 стека разных предметов."""
+    """В каждом сундуке склада лежат 1–4 стека разных вещей, факелы и иногда фонари."""
     stack_count = rng.randint(1, 4)
     chosen = rng.sample(WAREHOUSE_CHEST_ITEMS, stack_count)
-    return [(item, rng.randint(1, max_count)) for item, max_count in chosen]
+    items = [(item, rng.randint(1, max_count)) for item, max_count in chosen]
+    items.append(("torch", rng.randint(1, 10)))
+    lanterns = rng.randint(0, 5)
+    if lanterns:
+        items.append(("lantern", lanterns))
+    return items
 
 
 BUTTON_WALL = '"minecraft:can_place_on":{blocks:"minecraft:stone_bricks"}'
 
 
+def light_placement(wall="stone_bricks", floor="oak_planks", planks="birch_planks") -> str:
+    allowed = dict.fromkeys((wall, floor, planks, "barrel"))
+    blocks = ",".join(f'"minecraft:{block}"' for block in allowed)
+    return f'"minecraft:can_place_on":{{blocks:[{blocks}]}}'
+
+
+LIGHT_PLACEMENT = light_placement()
+
+
 def chest_item_snbt(item: str, count: int, slot: int) -> str:
     components = f",components:{{{BUTTON_WALL}}}" if item == "oak_button" else ""
+    if item in ("torch", "lantern"):
+        components = f",components:{{{LIGHT_PLACEMENT}}}"
     if item == "oak_trapdoor":
         components = ',components:{"minecraft:can_place_on":{blocks:"#minecraft:leaves"}}'
     return f'{{id:"minecraft:{item}",count:{count},Slot:{slot}b{components}}}'
@@ -834,15 +850,12 @@ def roll_chest_loot(rng: random.Random) -> tuple[str, str, int]:
     return weapon, food, rng.randint(1, max_count)
 
 
-def bedroom_chest_items(loot: tuple[str, str, int] | None) -> list[tuple[str, int]]:
-    if loot is None:
-        return [("shield", 1)]
-    weapon, food, food_count = loot
-    return [(weapon, 1), (food, food_count), ("shield", 1)]
-
-
-def chest_items_snbt(loot: tuple[str, str, int] | None, extra_items=()) -> str:
-    return warehouse_chest_items_snbt([*bedroom_chest_items(loot), *extra_items])
+def bedroom_chest_items(loot: tuple[str, str, int] | None, torches: int) -> list[tuple[str, int]]:
+    items = []
+    if loot is not None:
+        weapon, food, food_count = loot
+        items.extend([(weapon, 1), (food, food_count)])
+    return [*items, ("shield", 1), ("torch", torches)]
 
 
 def _stats_entry(stats: dict | None, source: str) -> dict:
@@ -876,14 +889,14 @@ def _stats_entry(stats: dict | None, source: str) -> dict:
 
 
 def _record_chest_stats(
-    stats: dict | None, source: str, loot: tuple[str, str, int]
+    stats: dict | None, source: str, loot: tuple[str, str, int], torches: int
 ) -> None:
     """Учитывает содержимое сундука спальни в статистике генерации."""
     if stats is None:
         return
     entry = _stats_entry(stats, source)
     entry["chests"] += 1
-    for item, count in bedroom_chest_items(loot):
+    for item, count in bedroom_chest_items(loot, torches):
         entry["chest_items"][item] = entry["chest_items"].get(item, 0) + count
 
 
@@ -1024,7 +1037,7 @@ def bedroom_structure_commands(
     face: str = "east",
     origin: tuple[int, int] = (0, 0),
     chest_loot: tuple[str, str, int] | None = None,
-    *, interior: bool = True, extra_items=(),
+    *, interior: bool = True, torches: int = 1, extra_items=(),
 ) -> list[str]:
     """Строит саму спальню: оболочку, дверь, окно и мебель.
 
@@ -1040,11 +1053,12 @@ def bedroom_structure_commands(
         f"setblock {p(4, 0, 1)} "
         f"minecraft:chest[facing={exit_facing},type=single,waterlogged=false]"
     )
-    chest += chest_items_snbt(chest_loot, extra_items)
+    items = bedroom_chest_items(chest_loot, torches)
+    chest += warehouse_chest_items_snbt([*items, *extra_items])
     chest_comment = "# Справа от кровати — сундук лицом к выходу"
     if chest_loot is not None:
         weapon, food, food_count = chest_loot
-        chest_comment += f" ({weapon}, {food} x{food_count}, shield)"
+        chest_comment += f" ({weapon}, {food} x{food_count}, shield, torch x{torches})"
     return [
         f"# Спальня в направлении {face} от игрока: интерьер 3x3, высота 4",
         "# Подпол, основание и стены (каменный кирпич), деревянный пол, потолок",
@@ -6503,6 +6517,7 @@ def _room_structure_commands(
         return (
             bedroom_structure_commands(
                 face, origin, placement.get("chest_loot"), interior=interior,
+                torches=placement.get("torches", 1),
                 extra_items=placement.get("extra_items", ())
             )
             + decor(
@@ -7199,8 +7214,10 @@ def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed,
         if seed is not None
         else random.Random()
     )
+    torch_rng = random.Random(f"{seed}:maze_torches" if seed is not None else None)
     for placement in placements:
         if placement["type"] == "bedroom":
+            placement["torches"] = torch_rng.randint(1, 3)
             placement["bed_color"] = resolved_flag_color
             placement["chest_loot"] = roll_chest_loot(chest_rng)
             placement["armor_loot"] = roll_armor_loot(armor_rng)
@@ -7301,6 +7318,7 @@ def _transform_placements(
                 "protected": {tr(cell) for cell in placement["protected"]},
                 "monsters": placement.get("monsters"),
                 "chest_loot": placement.get("chest_loot"),
+                "torches": placement.get("torches", 1),
                 "extra_items": list(placement.get("extra_items", ())),
                 "armor_loot": placement.get("armor_loot"),
                 "bed_color": placement.get("bed_color"),
@@ -8746,7 +8764,7 @@ def _maze_commands(
             for item, count in placement["extra_items"]:
                 items[item] = items.get(item, 0) + count
         if placement["type"] == "bedroom":
-            _record_chest_stats(stats, "maze", placement["chest_loot"])
+            _record_chest_stats(stats, "maze", placement["chest_loot"], placement["torches"])
             _record_armor_stats(stats, "maze", placement["armor_loot"])
         elif placement["type"] == "library":
             _record_library_stats(stats, "maze", placement["library"])
@@ -8897,7 +8915,8 @@ def generate_bedroom_commands(
         else random.Random()
     )
     chest_loot = roll_chest_loot(chest_rng)
-    _record_chest_stats(stats, "bedroom", chest_loot)
+    torches = chest_rng.randint(1, 3)
+    _record_chest_stats(stats, "bedroom", chest_loot, torches)
     armor_rng = (
         random.Random(f"{loot_seed}:bedroom_armor_loot")
         if loot_seed is not None
@@ -8912,7 +8931,7 @@ def generate_bedroom_commands(
     ]
     if seed is not None:
         commands.append(f"# Seed: {seed}")
-    commands += bedroom_structure_commands(face, chest_loot=chest_loot)
+    commands += bedroom_structure_commands(face, chest_loot=chest_loot, torches=torches)
     commands += bedroom_cobweb_commands(rng, face)
     commands += bedroom_clock_commands(rng, face)
     commands += bedroom_bed_commands(color or random.Random(loot_seed).choice(BANNER_COLORS), face)
@@ -8992,6 +9011,12 @@ def _function_text(commands, materials):
 
     if "stone_bricks" in materials:
         content = content.replace(BUTTON_WALL, BUTTON_WALL.replace("stone_bricks", materials["stone_bricks"]))
+    if LIGHT_PLACEMENT in content:
+        content = content.replace(LIGHT_PLACEMENT, light_placement(
+            materials.get("stone_bricks", "stone_bricks"),
+            materials.get("oak_planks", "oak_planks"),
+            materials.get("birch_planks", "birch_planks"),
+        ))
     # Люк со склада должен совпадать с люком у лаза. Остальную добычу не меняем.
     if "oak_trapdoor" in materials:
         content = content.replace('id:"minecraft:oak_trapdoor"',

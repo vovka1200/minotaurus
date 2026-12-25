@@ -14,6 +14,25 @@ PATH_BLOCKS = ("minecraft:dirt_path", "minecraft:gravel")
 
 
 class CrateTests(unittest.TestCase):
+    def test_bedroom_torches(self):
+        counts = set()
+        for seed in range(20):
+            stats = {}
+            commands = maze.generate_bedroom_commands(seed, "east", stats)
+            count = stats["bedroom"]["chest_items"]["torch"]
+            counts.add(count)
+            chest = next(line for line in commands if "minecraft:chest[" in line)
+            self.assertEqual(chest.count('id:"minecraft:torch"'), 1)
+            self.assertIn(f'id:"minecraft:torch",count:{count},Slot:3b', chest)
+            self.assertIn('blocks:["minecraft:stone_bricks","minecraft:oak_planks","minecraft:birch_planks","minecraft:barrel"]', chest)
+        self.assertEqual(counts, {1, 2, 3})
+        for wall, floor in product(maze.WALL_BLOCKS, maze.FLOOR_BLOCKS):
+            materials = maze._material_map(wall, floor, "spruce")
+            text = maze._function_text(commands, materials)
+            blocks = dict.fromkeys((wall, floor, "spruce_planks", "barrel"))
+            expected = ",".join(f'"minecraft:{block}"' for block in blocks)
+            self.assertIn('"minecraft:can_place_on":{blocks:[' + expected + ']}', text)
+
     def test_barrel_loot(self):
         rng = random.Random(23)
         outcomes = set()
@@ -53,6 +72,35 @@ class CrateTests(unittest.TestCase):
 
 
 class WarehouseTests(unittest.TestCase):
+    def test_warehouse_lights(self):
+        materials = maze._material_map("bricks", "sandstone", "spruce")
+        placement = ('"minecraft:can_place_on":{blocks:["minecraft:bricks","minecraft:sandstone",'
+                     '"minecraft:spruce_planks","minecraft:barrel"]}')
+        torches, lanterns = set(), set()
+        for seed in range(20):
+            stats = {}
+            commands = maze.generate_warehouse_commands(seed, "east", stats)
+            text = maze._function_text(commands, materials)
+            chests = [line for line in text.splitlines() if "minecraft:chest[" in line]
+            self.assertEqual(len(chests), stats["warehouse"]["warehouse_chests"])
+            totals = Counter()
+            for chest in chests:
+                counts = {}
+                for item in ("torch", "lantern"):
+                    stacks = re.findall(f'id:"minecraft:{item}",count:([0-9]+)', chest)
+                    self.assertLessEqual(len(stacks), 1)
+                    if stacks:
+                        self.assertGreater(int(stacks[0]), 0)
+                    counts[item] = int(stacks[0]) if stacks else 0
+                torches.add(counts["torch"])
+                lanterns.add(counts["lantern"])
+                self.assertEqual(chest.count(placement), 1 + bool(counts["lantern"]))
+                totals.update(counts)
+            for item, count in totals.items():
+                self.assertEqual(stats["warehouse"]["warehouse_items"].get(item, 0), count)
+        self.assertEqual(torches, set(range(1, 11)))
+        self.assertEqual(lanterns, set(range(6)))
+
     def test_one_trapdoor_per_warehouse(self):
         for width, length in product(range(7, 11), repeat=2):
             layout = maze.roll_warehouse_layout(random.Random(width * length), width, length)
