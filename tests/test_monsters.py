@@ -88,7 +88,7 @@ class MonsterTests(unittest.TestCase):
         variants = {}
         for face in maze.DIR_ORDER:
             room = maze._room_geometry("bedroom", face, (0, 0))
-            room.update(y=0, bed_color="red", chest_loot=maze.roll_chest_loot(random.Random(1)),
+            room.update(y=0, bed_color="red", torches=1, chest_loot=maze.roll_chest_loot(random.Random(1)),
                         armor_loot=maze.roll_armor_loot(random.Random(2)))
             variants[face] = [room]
         for interior in (False, True):

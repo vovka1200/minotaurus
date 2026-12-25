@@ -72,6 +72,9 @@
 кнопки снаружи (кнопка внутри), у стен сундуки со стрелами,
 снежками и щитами, перед дверью сундук с кнопкой, стойки со случайной
 бронёй, полки на стенах с мечами, копьями, луками и арбалетами и ящик со светильником в случайном углу.
+С вероятностью 5% на одной из полок оружейной лежит трезубец.
+В режиме приключений вазы можно разбивать любым инструментом из лабиринта,
+мечом, копьём или трезубцем.
 
 Использование:
     python3 minotaurus.py                  # открыть графический интерфейс
@@ -185,6 +188,7 @@ WAREHOUSE_TOOLS = (
     "iron_axe", "iron_shovel", "iron_hoe",
     "shears", "fishing_rod", "flint_and_steel", "brush",
 )
+FORGE_TOOLS = ("iron_pickaxe", "iron_shovel", "iron_axe", "iron_hoe", "shears")
 WAREHOUSE_VASE_MIN = 5
 WAREHOUSE_VASE_MAX = 10
 WAREHOUSE_CRATE_MIN = 1
@@ -248,6 +252,7 @@ KITCHEN_DISH_ITEMS = (
 ARMORY_WIDTH = 5
 ARMORY_LENGTH = 5
 ARMORY_HEIGHT = 3
+ARMORY_TRIDENT_CHANCE = 0.05
 ARMORY_CHEST_MIN = 3
 ARMORY_CHEST_MAX = 5
 ARMORY_STAND_MIN = 2
@@ -688,12 +693,18 @@ def light_placement(wall="stone_bricks", floor="oak_planks", planks="birch_plank
 
 
 LIGHT_PLACEMENT = light_placement()
+VASE_BREAKERS = frozenset(
+    WAREHOUSE_TOOLS + FORGE_TOOLS + CHEST_AXES + ARMORY_SWORDS + ARMORY_SPEARS + ("trident",)
+)
+BREAK_VASE = '"minecraft:can_break":{blocks:"minecraft:decorated_pot"}'
 
 
 def chest_item_snbt(item: str, count: int, slot: int) -> str:
     components = f",components:{{{BUTTON_WALL}}}" if item == "oak_button" else ""
     if item in ("torch", "lantern"):
         components = f",components:{{{LIGHT_PLACEMENT}}}"
+    if item in VASE_BREAKERS:
+        components = f",components:{{{BREAK_VASE}}}"
     if item == "oak_trapdoor":
         components = ',components:{"minecraft:can_place_on":{blocks:"#minecraft:leaves"}}'
     return f'{{id:"minecraft:{item}",count:{count},Slot:{slot}b{components}}}'
@@ -824,15 +835,15 @@ def roll_weapon(rng: random.Random, weapons: tuple[str, ...]) -> str:
 
 
 def roll_armory_shelf_items(
-    rng: random.Random, ranged_weapon: str | None = None,
+    rng: random.Random, extra_weapon: str | None = None,
 ) -> list[tuple[str, int]]:
     """На полке всегда есть меч и копьё, третий слот необязателен."""
     items = [
         (roll_weapon(rng, ARMORY_SWORDS), 1),
         (roll_weapon(rng, ARMORY_SPEARS), 1),
     ]
-    if ranged_weapon:
-        items.append((ranged_weapon, 1))
+    if extra_weapon:
+        items.append((extra_weapon, 1))
     elif rng.choice((True, False)):
         items.append((roll_weapon(rng, ARMORY_SWORDS + ARMORY_SPEARS), 1))
     rng.shuffle(items)
@@ -3609,7 +3620,6 @@ def generate_barracks_commands(
 
 FORGE_ORES = ("iron_ore", "gold_ore", "copper_ore", "coal_ore")
 FORGE_METALS = ("iron_ingot", "gold_ingot", "copper_ingot")
-FORGE_TOOLS = ("iron_pickaxe", "iron_shovel", "iron_axe", "iron_hoe", "shears")
 
 
 def chair_commands(face, origin, f, r, facing, color, entity_tag):
@@ -3894,13 +3904,15 @@ def roll_armory_layout(rng: random.Random) -> dict:
         }
         for f, r in sorted(stand_cells)
     ]
-    bow_cell, crossbow_cell = rng.sample(shelf_cells, 2)
-    ranged = {bow_cell: "bow", crossbow_cell: "crossbow"}
+    extras = ["bow", "crossbow"]
+    if rng.random() < ARMORY_TRIDENT_CHANCE:
+        extras.append("trident")
+    shelf_extras = dict(zip(rng.sample(shelf_cells, len(extras)), extras))
     shelves = [
         {
             "f": f,
             "r": r,
-            "items": roll_armory_shelf_items(rng, ranged.get((f, r))),
+            "items": roll_armory_shelf_items(rng, shelf_extras.get((f, r))),
         }
         for f, r in sorted(shelf_cells)
     ]
@@ -7988,6 +8000,8 @@ def _monster_loot_tables():
 
 def _monster_item(slot, item, rng, protect):
     components = []
+    if item in VASE_BREAKERS:
+        components.append(BREAK_VASE)
     if protect and slot == "head":
         components.append('"minecraft:unbreakable":{}')
     if rng.random() < 0.25:

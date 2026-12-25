@@ -1089,6 +1089,23 @@ class ArmoryTests(unittest.TestCase):
                 for common, rare in zip(frequencies, frequencies[1:]):
                     self.assertGreater(common, rare)
 
+    def test_rare_trident_on_separate_shelf(self):
+        rng = random.Random(42)
+        total = 0
+        for _ in range(1000):
+            layout = maze.roll_armory_layout(rng)
+            for chest in layout["chests"]:
+                self.assertNotIn("trident", dict(chest["items"]))
+            found = [s for s in layout["shelves"] if ("trident", 1) in s["items"]]
+            self.assertLessEqual(len(found), 1)
+            for shelf in found:
+                items = dict(shelf["items"])
+                self.assertEqual(len(shelf["items"]), 3)
+                self.assertTrue(items.keys() & set(maze.ARMORY_SWORDS))
+                self.assertTrue(items.keys() & set(maze.ARMORY_SPEARS))
+            total += len(found)
+        self.assertIn(total, range(25, 76))
+
     def test_bow_and_crossbow_on_separate_shelves(self):
         for seed in range(100):
             shelves = maze.roll_armory_layout(random.Random(seed))["shelves"]
@@ -1377,6 +1394,19 @@ class Corridor2Tests(unittest.TestCase):
 
 
 class VaseTests(unittest.TestCase):
+    def test_adventure_vase_breakers(self):
+        component = '"minecraft:can_break":{blocks:"minecraft:decorated_pot"}'
+        for item in (maze.WAREHOUSE_TOOLS + maze.FORGE_TOOLS + maze.CHEST_AXES
+                     + maze.ARMORY_SWORDS + maze.ARMORY_SPEARS + ("trident",)):
+            self.assertIn(component, maze.chest_item_snbt(item, 1, 0), item)
+        for item in ("bow", "crossbow", "shield", "torch"):
+            self.assertNotIn("can_break", maze.chest_item_snbt(item, 1, 0))
+        for item in ("iron_axe", "iron_sword"):
+            weapon = maze._monster_item("mainhand", item, random.Random(1), False)
+            self.assertIn(component, weapon)
+            self.assertIn("minecraft:enchantments", weapon)
+
+
     def test_vase_rarity(self):
         vases = maze.fill_vases(random.Random(42), [(i, 0) for i in range(10000)])
         counts = Counter(
@@ -1406,7 +1436,7 @@ class VaseTests(unittest.TestCase):
                 (warehouse, maze.warehouse_structure_commands("east", (0, 0), layout),
                  len(layout["vases"])),
             ):
-                pots = [cmd.split()[-1] for cmd in commands if "minecraft:decorated_pot" in cmd]
+                pots = [cmd.split()[-1] for cmd in commands if " minecraft:decorated_pot{" in cmd]
                 self.assertEqual(len(pots), count)
                 blocks.update(pots)
         for blocks in (corridor, warehouse):
