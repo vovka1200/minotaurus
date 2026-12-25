@@ -164,8 +164,8 @@ class MonsterTests(unittest.TestCase):
                 damage = rule["on_pass"]["damage"]
                 for limit in ("min", "max"):
                     remaining = maximum - int((1 - damage[limit]) * maximum)
-                    self.assertGreaterEqual(remaining / maximum, .01)
-                    self.assertLessEqual(remaining / maximum, .05)
+                    self.assertGreaterEqual(remaining / maximum, .02)
+                    self.assertLessEqual(remaining / maximum, .10)
         common, arrows = tables["skeleton"]["pools"]
         self.assertEqual(common["entries"][0]["value"], "minotaurus:monster")
         arrow, = arrows["entries"]

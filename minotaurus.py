@@ -106,7 +106,7 @@ from itertools import combinations
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.8.4"                # версия генератора (выводится в чат Minecraft)
+VERSION = "0.9"                  # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -5853,7 +5853,7 @@ def _commit_room(
 
 
 def _arrange_corridor_chain(
-    corridors: list[str], rng: random.Random
+    corridors: list[str], rng: random.Random, *, stairs_before=False, stairs_after=False
 ) -> list[str] | None:
     """Порядок коридоров цепочки без соседей одного типа.
 
@@ -5865,6 +5865,9 @@ def _arrange_corridor_chain(
     """
     types = (*MAZE_CORRIDOR_ROOM_TYPES, BRIDGE_FUNCTION_NAME)
     counts = [corridors.count(t) for t in types]
+    wide = types.index(CORRIDOR4_FUNCTION_NAME)
+    wide_total = counts[wide]
+    hedges = [types.index(kind) for kind in HEDGE_MAZES]
     total = len(corridors)
     result: list[str] = []
     failed: set[tuple[tuple[int, ...], int]] = set()
@@ -5878,6 +5881,11 @@ def _arrange_corridor_chain(
         candidates = []
         for i, c in enumerate(counts):
             if c == 0 or i == prev:
+                continue
+            # Оставляем двойные двери для лестниц по краям участка с изгородями.
+            if stairs_before and counts[wide] == wide_total and i in hedges:
+                continue
+            if stairs_after and i == wide and c == 1 and any(counts[j] for j in hedges):
                 continue
             # Боковые двери короткого коридора типа 2 не должны упираться
             # в широкие стены соседнего коридора типа 4/5: иначе комнаты
@@ -6030,11 +6038,20 @@ def _try_plan_maze(
     # типа 1] соседние коридоры должны быть разных типов. Тупики и
     # гостиные в цепочку не входят — они пристраиваются к боковым дверям
     # коридоров и не продолжают цепочку.
+    stair_count = room_types.count(STAIRCASE_FUNCTION_NAME)
+    stairs_before = bool(floor_types and floor_types.level and stair_count)
+    stairs_after = stair_count > int(stairs_before)
     # Между одинаковыми дворами нужен коридор-разделитель.
     if floor_types and floor_types.courtyards:
         repeats = max(floor_types.courtyards.count(k) for k in MAZE_COURTYARD_TYPES)
         corridors.extend(["corridor_type3"] * max(0, 2 * repeats - len(corridors) + 1))
-    corridor_order = _arrange_corridor_chain(corridors, rng)
+        # Лестничные коридоры по краям и перекрёстки не разделяют изгороди.
+        repeated_hedges = max(floor_types.courtyards.count(k) for k in HEDGE_MAZES)
+        separators = len(corridors) - 2 * type2_count - stair_count - repeated_hedges
+        corridors.extend(["corridor_type3"] * max(0, repeated_hedges - 1 - separators))
+    corridor_order = _arrange_corridor_chain(
+        corridors, rng, stairs_before=stairs_before, stairs_after=stairs_after
+    )
     if corridor_order is None:
         return None
 
@@ -6271,9 +6288,10 @@ def _try_plan_maze(
     # Сначала ставим самые стеснённые комнаты: гостиные (только за
     # двойными дверями, размер 10–12), затем казармы (8×9–21), склады (7–10), затем
     # библиотеки (5, 7, 9, 11), затем спальни (3x3) и кухни (5x5).
+    hedge_indices = [i for i, room in enumerate(placements) if room["type"] in HEDGE_MAZES]
     rng.shuffle(room_types)
     room_priority = {
-        STAIRCASE_FUNCTION_NAME: -1,
+        STAIRCASE_FUNCTION_NAME: -2 if hedge_indices else -1,
         "living_room": -1,
         "barracks": 0,
         "forge": 0,
@@ -6532,6 +6550,8 @@ def _try_plan_maze(
             else:
                 return None
 
+    # При стыковке первая шахта этажа ведёт вниз, следующая — вверх.
+    placing_down = stairs_before
     for room_type in room_types:
         pool = (
             double_open
@@ -6556,6 +6576,12 @@ def _try_plan_maze(
         if placed:
             continue
         choices = list(pool)
+        if hedge_indices and room_type == STAIRCASE_FUNCTION_NAME:
+            if placing_down:
+                choices = [slot for slot in choices if slot[0] < hedge_indices[0]]
+                placing_down = False
+            else:
+                choices = [slot for slot in choices if slot[0] > hedge_indices[-1]]
         rng.shuffle(choices)
         for parent_index, door_index in choices:
             for cand, meta in room_variants(
@@ -8190,11 +8216,11 @@ def _worn_equipment_pool(slots, durability):
     """Копируем предметы со всеми чарами и меняем только прочность копий."""
     modifiers = [{"type": "minecraft:set_components", "components": {"!minecraft:unbreakable": {}}}]
     # set_damage округляет износ вниз. Выбираем целые границы остатка заранее,
-    # иначе у золотого меча могут остаться 2 из 32 единиц (6,25%).
+    # иначе у золотого меча могут остаться 4 из 32 единиц (12,5%).
     for maximum in sorted(durability):
         # Отступ в 0,001 единицы защищает границы от округления float в игре.
-        low = (maximum + 99) // 100
-        high = maximum // 20
+        low = (maximum + 49) // 50
+        high = maximum // 10
         modifiers.append({
             "type": "minecraft:filtered",
             "item_filter": {"components": {"minecraft:max_damage": maximum}},
@@ -9905,7 +9931,10 @@ def _window_header(root):
              "У ведьмы и вызывателя можно отметить несколько атак. Для каждого броска "
              "ведьма выбирает одно из отмеченных зелий. Снимите все отметки атак, чтобы "
              "вернуть обычное поведение монстра."),
-            ("Добыча", "В конце лабиринта находится сокровищница. Найдите в сундуках кнопку для "
+            ("Добыча", "Если включён интерьер, справа от блока-якоря стоит сундук «Дары Минотавра». "
+             "В нём вы найдёте снаряжение и книгу «Песнь Минотавра» о вашем лабиринте.\n"
+             "По пути к выходу нужно пройти все дворы-лабиринты. "
+             "В конце лабиринта находится сокровищница. Найдите в сундуках кнопку для "
              "железной двери. В одном из восьми двойных медных сундуков зала лежит звезда Незера.\n"
              "Ищите рычаг для маяка в сундуках склада. Если складов нет, проверьте сундуки "
              "сокровищницы. Установите рычаг снизу на алмазный блок потолка над пирамидой.\n"
@@ -9915,7 +9944,7 @@ def _window_header(root):
              "один уровень. В центре каждой библиотеки стоит стол зачарования. "
              "Сила стола растёт с площадью. Уровень 30 доступен только в библиотеках "
              "9×11, 11×9 и 11×11. Призванные монстры оставляют драгоценность и свою "
-             "экипировку с чарами и остатком прочности 1–5%. Скелеты также оставляют 1–9 стрел. "
+             "экипировку с чарами и остатком прочности 2–10%. Скелеты также оставляют 1–9 стрел. "
              "При удалении лабиринта через <tt>demaze</tt> добыча с монстров не выпадает."),
             ("3D-превью и статистика", "Вращайте модель левой кнопкой мыши, меняйте "
              "масштаб колёсиком. В меню «Выделить помещения» можно отметить несколько "

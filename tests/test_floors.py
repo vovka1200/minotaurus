@@ -3403,6 +3403,25 @@ class FloorTests(unittest.TestCase):
                             for r in plan
                         ))
 
+    def test_repeated_hedges_between_stairs(self):
+        floor = maze.FloorRooms((maze.STAIRCASE_FUNCTION_NAME,) * 2, level=1,
+                                courtyards=(maze.MAZE_YARD_FUNCTION_NAME,) * 5)
+        rng = random.Random(42)
+        for _ in range(100):
+            rooms = maze._try_plan_maze(2, "east", rng, floor_types=floor)
+            if rooms:
+                break
+        self.assertTrue(rooms)
+        positions = {
+            frozenset(maze._door_cells(d)): i
+            for i, r in enumerate(rooms) if r["type"] == maze.CORRIDOR4_FUNCTION_NAME
+            for d in r["doors"] if d["used"] and d.get("extra_cells")
+        }
+        down, up = [positions[frozenset(maze._door_cells(r["doors"][0]))]
+                    for r in rooms if r["type"] == maze.STAIRCASE_FUNCTION_NAME]
+        section = rooms[down + 1:up]
+        self.assertEqual(sum(r["type"] in maze.HEDGE_MAZES for r in section), 5)
+
     def test_connections_and_room_counts_1(self):
         self._check_connections_and_room_counts(1)
 
@@ -3539,19 +3558,33 @@ class FloorTests(unittest.TestCase):
                     for r in rooms if r["type"] == maze.CORRIDOR4_FUNCTION_NAME
                     for d in r["doors"] if d["used"] and d["extra_cells"]
                 )
+                # Коридоры и дворы основной цепочки идут в порядке обхода.
+                positions = {
+                    (r["y"], frozenset(maze._door_cells(d))): i
+                    for i, r in enumerate(rooms) if r["type"] == maze.CORRIDOR4_FUNCTION_NAME
+                    for d in r["doors"] if d["used"] and d["extra_cells"]
+                }
                 expected = Counter()
                 for room in rooms:
                     cells = frozenset(maze._door_cells(room["doors"][0]))
                     if room["type"] in ("living_room", *maze.SPIRAL_STAIRCASE_TYPES):
                         expected[room["y"], cells] += 1
                     if room["type"] in maze.SPIRAL_STAIRCASE_TYPES:
+                        y = room["y"]
+                        up = positions[y, cells]
+                        self.assertTrue(all(i < up for i, r in enumerate(rooms)
+                                            if r["y"] == y and r["type"] in maze.HEDGE_MAZES))
                         if room["type"] == maze.STAIRCASE2_FUNCTION_NAME:
                             x, z = room["origin"]
                             fx, fz, rx, rz = maze.FACE_VECTORS[room["face"]]
                             cells = frozenset(
                                 (x + f * fx - rx, z + f * fz - rz) for f in (2, 3)
                             )
-                        expected[room["y"] + maze.FLOOR_HEIGHT, cells] += 1
+                        y += maze.FLOOR_HEIGHT
+                        expected[y, cells] += 1
+                        down = positions[y, cells]
+                        self.assertTrue(all(i > down for i, r in enumerate(rooms)
+                                            if r["y"] == y and r["type"] in maze.HEDGE_MAZES))
                 self.assertEqual(openings, expected)
 
 
