@@ -1,7 +1,9 @@
+import json
 import random
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import minotaurus as maze
 
@@ -20,29 +22,110 @@ class MonsterTests(unittest.TestCase):
             maze._save_config(path, dict(settings, monsters=True))
             self.assertTrue(maze._load_gui_settings(path)["monsters"])
 
+    def test_shooting_range_archers(self):
+        counts = set()
+        for seed in range(20):
+            lines = maze.generate_courtyard_commands(seed, "east", maze.SHOOTING_RANGE, monsters=True)
+            mobs = [line for line in lines if line.startswith("summon ")]
+            counts.add(len(mobs))
+            for line in mobs:
+                self.assertIn("summon minecraft:skeleton ", line)
+                self.assertIn('mainhand:{id:"minecraft:bow"', line)
+                self.assertIn("unbreakable", line)
+        self.assertEqual(counts, {3, 4, 5})
+
+    def test_training_hall(self):
+        from preview.maze_preview import block_map
+
+        dummies, torches, skeletons = set(), set(), set()
+        for dungeon in (False, True):
+            for seed in range(20):
+                lines = maze.generate_courtyard_commands(
+                    seed, "east", maze.TRAINING_HALL, dungeon=dungeon, monsters=True)
+                blocks = block_map(lines)
+                stands = [(x, z) for (x, y, z), b in blocks.items() if b == "carved_pumpkin"]
+                dummies.add(len(stands))
+                for x, z in stands:
+                    self.assertEqual(blocks[x, 1, z], "hay_block")
+                    front = 2 if z > 0 else -2
+                    for i in range(x-1, x+2):
+                        self.assertEqual(blocks[i, -1, front], "gravel" if dungeon else "dirt_path")
+                        self.assertNotIn((i, 0, front), blocks)
+                lights = list(blocks.values()).count("wall_torch")
+                if dungeon:
+                    torches.add(lights)
+                else:
+                    self.assertEqual(lights, 0)
+                mobs = [line for line in lines if line.startswith("summon minecraft:skeleton ")]
+                skeletons.add(len(mobs))
+                for line in mobs:
+                    self.assertRegex(line, r'mainhand:{id:"minecraft:[a-z]+_sword"')
+        self.assertEqual(dummies, {3, 4, 5})
+        self.assertEqual(torches, {1, 2})
+        self.assertEqual(skeletons, {2, 3, 4, 5})
+
     def test_room_rules(self):
         for kind in (*maze.MAZE_ROOM_TYPES, *maze.MAZE_COURTYARD_TYPES, "pantry"):
             with self.subTest(kind=kind):
+                if kind in (maze.SHOOTING_RANGE, maze.TRAINING_HALL):
+                    continue  # Несколько скелетов, проверены отдельно.
                 if kind == "bedroom":
                     self.assertIsNone(maze._default_monster(kind, random.Random(42)))
                     self.assertFalse(self.commands(kind))
                     continue
                 allowed = {
-                    "living_room": {"zombie_villager"}, "barracks": {"zombie_villager"},
+                    maze.MINOTAUR_YARD: {"ravager"},
+                    "laboratory": {"witch"},
+                    "forge": {"zombie_villager"}, "living_room": {"zombie_villager"}, "barracks": {"zombie_villager"},
                     "warehouse": {"spider", "cave_spider"}, "library": {"cave_spider"},
                 }.get(kind, {"husk", "skeleton"} if kind in maze.MAZE_COURTYARD_TYPES else {"skeleton", "zombie"})
                 if kind in maze.HEDGE_MAZES:
                     allowed = {"cave_spider"} if kind in (maze.MAZE_YARD_FUNCTION_NAME, maze.MAZE_YARD2_FUNCTION_NAME) else {"spider"}
                 seen = set()
                 for seed in range(20):
-                    command, = self.commands(kind, seed)
+                    command, = (line for line in self.commands(kind, seed) if line.startswith("summon "))
                     mob = command.split()[1].removeprefix("minecraft:")
                     seen.add(mob)
                     self.assertIn(maze.MONSTER_TAG, command)
                     self.assertNotIn("netherite", command)
-                    self.assertEqual("mainhand:" in command, "spider" not in mob)
-                    self.assertEqual("equipment:" in command, "spider" not in mob)
+                    self.assertEqual("mainhand:" in command, mob not in maze.UNARMED_MONSTERS | maze.CASTER_ATTACKS.keys())
+                    self.assertEqual("equipment:" in command, mob not in maze.UNARMED_MONSTERS)
                 self.assertEqual(seen, allowed)
+
+    def test_room_population(self):
+        rng = random.Random(42)
+        for length in maze.BARRACKS_LENGTHS:
+            room = maze._room_geometry("barracks", "east", (0, 0), length, 8)
+            room["barracks"] = maze.roll_barracks_layout(rng, length)
+            beds = room["barracks"]["beds"]
+            for bed in beds:
+                armor = [item for item, _ in bed["items"]
+                         if item.endswith(("_helmet", "_chestplate", "_leggings", "_boots"))]
+                self.assertTrue(armor)
+                self.assertTrue(all(item.startswith(("leather_", "chainmail_")) for item in armor))
+            commands = maze._maze_room_commands([room], rng)
+            mobs = maze._monster_commands([room], commands, 42, "east", interior=True)
+            self.assertEqual(sum(m.startswith("summon minecraft:zombie_villager ") for m in mobs),
+                             len(beds) // 2)
+        for width in maze.LIBRARY_SIZES:
+            for length in maze.LIBRARY_SIZES:
+                room = maze._room_geometry("library", "east", (0, 0), length, width)
+                room["library"] = maze.roll_library_layout(rng, width, length)
+                commands = maze._maze_room_commands([room], rng)
+                mobs = maze._monster_commands([room], commands, 42, "east", interior=True)
+                self.assertEqual(sum(m.startswith("summon minecraft:cave_spider ") for m in mobs),
+                                 (width * length + 24) // 25)
+
+    def test_room_equipment(self):
+        for kind in ("living_room", "armory", "forge"):
+            for seed in range(10):
+                line, = self.commands(kind, seed)
+                material = "golden" if kind == "living_room" else (
+                    "diamond" if "diamond_helmet" in line else "iron")
+                for item in maze.MONSTER_ARMOR[material]:
+                    self.assertIn(item, line)
+                weapon = "axe" if kind == "forge" else "sword"
+                self.assertIn(f"{material}_{weapon}", line)
 
     def test_courtyard_skeleton_armor(self):
         for kind in (*maze.MAZE_COURTYARD_TYPES, "library"):
@@ -58,6 +141,26 @@ class MonsterTests(unittest.TestCase):
                     self.assertIn(slot + ":", line)
                 self.assertEqual(line.count("unbreakable"), 1)
                 self.assertNotIn("netherite", line)
+
+    def test_spider_aggression_datapack(self):
+        variants = {face: [maze._room_geometry("corridor_type1", face, (0, 0), length=3)]
+                    for face in maze.DIR_ORDER}
+        with TemporaryDirectory() as folder, patch.object(
+            maze, "_build_maze_variants", return_value=(0, variants)
+        ):
+            root = Path(folder)
+            tick = root / "data/minecraft/tags/function/tick.json"
+            functions = root / "data/minotaurus/function"
+            maze.write_datapack(root, seed=42, monsters=True)
+            self.assertIn("minotaurus:spiders", json.loads(tick.read_text())["values"])
+            controller = (functions / "spiders.mcfunction").read_text()
+            for mob in ("spider", "cave_spider"):
+                self.assertIn(f"type=minecraft:{mob},tag={maze.MONSTER_TAG}", controller)
+            target = (functions / "spider_target.mcfunction").read_text()
+            self.assertIn("execute on target run return 0", target)
+            self.assertIn("damage @s 0 minecraft:generic by @p[gamemode=!creative,gamemode=!spectator", target)
+            maze.write_datapack(root, seed=42, monsters=False)
+            self.assertNotIn("minotaurus:spiders", json.loads(tick.read_text())["values"])
 
     def test_hedge_spiders(self):
         for kind in maze.HEDGE_MAZES:
@@ -229,7 +332,8 @@ class MonsterTests(unittest.TestCase):
     def test_pillagers_only_in_manual_plan(self):
         for kind in (*maze.MAZE_ROOM_TYPES, *maze.MAZE_COURTYARD_TYPES, "pantry"):
             for seed in range(20):
-                self.assertNotIn(maze._default_monster(kind, random.Random(seed)), maze.RAIDER_LABELS)
+                if kind not in (maze.MINOTAUR_YARD, "laboratory"):
+                    self.assertNotIn(maze._default_monster(kind, random.Random(seed)), maze.RAIDER_LABELS)
         plan = [[("library", (5, 7), 1, [("pillager", 2, "crossbow", "iron")])]]
         self.assertEqual(maze.plan_count(plan), 1)
         room = {"type": "library", "interior": {(0, 0), (1, 0)}}

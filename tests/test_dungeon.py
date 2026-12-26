@@ -24,11 +24,13 @@ class DungeonTests(unittest.TestCase):
         rooms = [dict(type=kind, dungeon=True, floor_y=-7 * (kind == "treasury"))
                  for kind in kinds]
         pages = maze._labyrinth_book(rooms, {"spider"})["pages"]
-        self.assertIn("Этажей в моём подземелье — 2", pages[0])
-        self.assertIn("глубоком чертоге", pages[-1])
-        self.assertIn("маяк", pages[-1])
         text = " ".join(pages)
-        for word in ("арками", "грибы", "Ариадны", "Афины", "Арахна"):
+        self.assertIn("вглубь уходили чертоги Миноса", text)
+        self.assertIn("Числом их — два,", text)
+        self.assertIn("глубоком чертоге", pages[-2])
+        self.assertIn("маяк", pages[-2])
+        self.assertIn("нить из огня", pages[-1])
+        for word in ("Гулкое эхо под сводами", "грибы", "Ариадны", "Афины", "Арахна"):
             self.assertIn(word, text)
         for word in ("небо Эллады", "оливы", "цветёт", "достигнешь вершины"):
             self.assertNotIn(word, text)
@@ -55,6 +57,30 @@ class DungeonTests(unittest.TestCase):
         for previous, current in zip(plan, plan[1:]):
             self.assertIn(current["doors"][0]["cell"],
                           [door["cell"] for door in previous["doors"] if door["used"]])
+
+    def test_entrance_beyond_centered_square(self):
+        for face, (dx, dz) in maze.DIR_VECTORS.items():
+            with self.subTest(face=face):
+                start = maze._room_geometry("corridor_type1", face, (0, 0), 5)
+                start["doors"][0]["role"] = "entrance"
+                plan = [start]
+                # Дверь уже на краю прямоугольника, но нижний этаж
+                # вытягивает общий габарит поперёк входного коридора.
+                lower = maze._room_geometry("corridor_type1", face, (-30 * dz, 30 * dx), 5)
+                width, depth = maze._maze_bbox([start, lower])
+                padding = abs(width - depth) // 2
+                self.assertTrue(maze._bring_dungeon_entrance_to_edge(plan, [[lower]], set()))
+                entrance, = [d for r in plan for d in r["doors"] if d["role"] == "entrance"]
+                x, z = entrance["cell"]
+                x0, z0 = start["doors"][0]["cell"]
+                self.assertEqual((x, z), (x0 - dx * (padding + 1), z0 - dz * (padding + 1)))
+
+    def test_entrance_on_square_edge_needs_no_extension(self):
+        start = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
+        start["doors"][0]["role"] = "entrance"
+        plan = [start]
+        self.assertTrue(maze._bring_dungeon_entrance_to_edge(plan, [], set()))
+        self.assertEqual(plan, [start])
 
     def test_descent_and_beacon(self):
         plan = [[("library", None, 1), (maze.MAZE_YARD2_FUNCTION_NAME, None, 1)],
@@ -158,8 +184,36 @@ class DungeonTests(unittest.TestCase):
                         if block in plants:
                             seen.add(block)
                             self.assertEqual(full[x, y-1, z], "mycelium")
-            if kind not in maze.HEDGE_MAZES:
+            if kind not in maze.ROUTE_MAZES:
                 self.assertEqual(seen, plants)
+
+    def test_yard_lichen_and_fireflies(self):
+        for kind in maze.MAZE_COURTYARD_TYPES:
+            if kind == maze.MINOTAUR_YARD:
+                continue
+            for face in maze.DIR_ORDER:
+                with self.subTest(kind=kind, face=face):
+                    options = maze.courtyard_options(kind)[0]
+                    def ground(dungeon, interior):
+                        return maze.courtyard_ground_commands(
+                            face, (0, 0), *options, random.Random(42), kind,
+                            dungeon=dungeon, interior=interior)
+
+                    lines = ground(True, True)
+                    blocks = block_map(maze.courtyard_structure_commands(
+                        face, (0, 0), *options, kind, dungeon=True) + lines)
+                    self.assertIn("glow_lichen", blocks.values())
+                    self.assertIn("firefly_bush", blocks.values())
+                    for (x, y, z), block in blocks.items():
+                        if block == "firefly_bush":
+                            self.assertEqual(blocks[x, y-1, z], "mycelium")
+                    for line in lines:
+                        if "minecraft:glow_lichen[" in line:
+                            x, y, z = (int(v[1:]) for v in line.split()[1:4])
+                            dx, dz = maze.DIR_VECTORS[line.split("[")[1].split("=")[0]]
+                            self.assertEqual(blocks[x+dx, y, z+dz], "stone_bricks")
+                    for bare in (ground(True, False), ground(False, True)):
+                        self.assertTrue({"glow_lichen", "firefly_bush"}.isdisjoint(block_map(bare).values()))
 
     def test_gravel_paths(self):
         for kind in maze.MAZE_COURTYARD_TYPES:
@@ -169,10 +223,15 @@ class DungeonTests(unittest.TestCase):
                     blocks = block_map(lines)
                     self.assertTrue({"dirt_path", "polished_deepslate"}.isdisjoint(blocks.values()))
                     path = {(x, z) for (x, y, z), block in blocks.items() if block == "gravel"}
+                    if kind == maze.MINOTAUR_YARD:
+                        # Здесь гравий лежит пятнами вокруг обломков.
+                        self.assertEqual(blocks[1, -1, 0], "stone")
+                        self.assertTrue(path)
+                        path.update((x, z) for (x, y, z), name in blocks.items() if name in ("mycelium", "stone"))
                     self.assertIn((1, 0), path)
                     self.assertGreater(len(path), 2)
                     for x, z in path:
-                        self.assertEqual(blocks[x, -2, z], "stone_bricks")
+                        self.assertEqual(blocks[x, -2, z], "deepslate_bricks" if kind == maze.MINOTAUR_YARD else "stone_bricks")
                     pending = [(1, 0)]
                     while pending:
                         x, z = pending.pop()
@@ -181,8 +240,31 @@ class DungeonTests(unittest.TestCase):
                             pending.extend((x+dx, z+dz) for dx, dz in maze.DIR_VECTORS.values())
                     self.assertFalse(path)
 
+    def test_courtyard_preview_light(self):
+        from preview.lighting import DAY, OUTDOORS
+        from preview.maze_preview import surface_blocks
+
+        for kind in maze.MAZE_COURTYARD_TYPES:
+            options = maze.courtyard_options(kind)[0]
+            _, inner, _ = maze.courtyard_layout(*options, kind)
+            cells = [(x, z) for x0, x1, z0, z1 in inner
+                     for x in range(x0, x1+1) for z in range(z0, z1+1)]
+            for dungeon in (False, True):
+                with self.subTest(kind=kind, dungeon=dungeon):
+                    lines = maze.courtyard_structure_commands("east", (0, 0), *options, kind, dungeon=dungeon)
+                    lines += maze.courtyard_ground_commands(
+                        "east", (0, 0), *options, random.Random(42), kind, dungeon=dungeon)
+                    inside = {}
+                    surface_blocks(lines, "", [(kind, -2, 5, cells)], inside=inside, dungeon=dungeon)
+                    levels = {block[-2] for layer in inside.values() for block in layer[kind]}
+                    if dungeon:
+                        self.assertFalse(any(level >> DAY for level in levels))
+                        self.assertTrue(any(levels))
+                    else:
+                        self.assertEqual(levels, {OUTDOORS})
+
     def test_dim_maze_lighting(self):
-        for kind, (width, _, height) in maze.HEDGE_MAZES.items():
+        for kind, (width, _, _) in maze.HEDGE_MAZES.items():
             with self.subTest(kind=kind):
                 options = maze.courtyard_options(kind)[-1]
 
@@ -193,9 +275,9 @@ class DungeonTests(unittest.TestCase):
 
                 lines = ground(True)
                 blocks = block_map(lines)
-                self.assertIn("shroomlight", blocks.values())
+                self.assertNotIn("shroomlight", blocks.values())
                 self.assertNotIn("crying_obsidian", blocks.values())
-                self.assertEqual("firefly_bush" in blocks.values(), width == 3)
+                self.assertIn("firefly_bush", blocks.values())
                 self.assertEqual("cave_vines" in blocks.values(), width > 1)
                 self.assertEqual(list(blocks.values()).count("cave_vines"),
                                  sum("cave_vines[age=25,berries=true]" in line for line in lines))
@@ -203,14 +285,35 @@ class DungeonTests(unittest.TestCase):
                 for (x, y, z), block in blocks.items():
                     if block == "firefly_bush":
                         self.assertEqual(blocks[x, y-1, z], "mycelium")
-                    if block in ("shroomlight", "cave_vines"):
-                        self.assertEqual(y, height - 1 if block == "shroomlight" else 4)
-                        self.assertTrue(all(abs(x-a) + abs(z-b) >= 9 for a, b in lights))
+                    if block == "cave_vines":
+                        self.assertEqual(y, 3)
+                        self.assertTrue(all(abs(x-a) + abs(z-b) >= 14 for a, b in lights))
                         lights.append((x, z))
+                self.assertLessEqual(len(lights), round(options[0] * options[1] / 512))
                 bare = block_map(ground(True, False))
                 self.assertTrue({"firefly_bush", "cave_vines"}.isdisjoint(bare.values()))
                 castle = block_map(ground(False))
                 self.assertTrue({"firefly_bush", "cave_vines", "shroomlight"}.isdisjoint(castle.values()))
+
+    def test_dungeon_maze_ceiling(self):
+        for kind in maze.ROUTE_MAZES:
+            with self.subTest(kind=kind):
+                options = maze.courtyard_options(kind)[-1]
+                lines = maze.courtyard_structure_commands("east", (0, 0), *options, kind, dungeon=True)
+                lines += maze.courtyard_ground_commands(
+                    "east", (0, 0), *options, random.Random(42), kind, dungeon=True)
+                blocks = block_map(lines)
+                if kind == maze.MINOTAUR_YARD:
+                    self.assertEqual(blocks[2, 5, 0], "deepslate_bricks")
+                    continue
+                _, inner, _ = maze.courtyard_layout(*options, kind)
+                for x0, x1, z0, z1 in inner:
+                    for x in range(x0, x1 + 1):
+                        for z in range(z0, z1 + 1):
+                            self.assertEqual(blocks[x, 4, z], "dripstone_block")
+                for line in lines:
+                    if "vertical_direction=down" in line:
+                        self.assertEqual(line.split()[2], "~3")
 
     def test_cave_yards(self):
         for kind in maze.HEDGE_MAZES:

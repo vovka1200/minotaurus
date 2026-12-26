@@ -1,7 +1,17 @@
 """Orthographic preview of the static blocks in a generated maze."""
 
 import math
+from array import array
 from collections import defaultdict
+from dataclasses import dataclass
+from functools import cached_property, lru_cache
+from itertools import groupby
+from random import Random
+
+from . import lighting, resources
+from .monsters import MONSTER_LAYER, monster_model, outline, silhouette, trap_model
+from .interior import (BOX, EMISSIVE, TILTED, DYE_COLORS, bars, block_parts, entity_model,
+                       railing, torch_axes, wall_mount)
 
 
 MARKER_STYLES = {
@@ -11,40 +21,43 @@ MARKER_STYLES = {
 }
 
 
-ROOM_STYLES = {
-    "bedroom": ("Спальня", "#e95283"),
-    "library": ("Библиотека", "#4988ee"),
-    "warehouse": ("Склад", "#e4a126"),
-    "kitchen": ("Кухня", "#12b59f"),
-    "forge": ("Кузница", "#bf5722"),
-    "pantry": ("Кладовая", "#84d9fa"),
-    "balcony_type1": ("Балкон 1", "#d582ce"),
-    "living_room": ("Гостиная", "#a46bef"),
-    "laboratory": ("Лаборатория", "#b94fbc"),
-    "armory": ("Оружейная", "#e54737"),
-    "treasury": ("Сокровищница", "#f7ba19"),
-    "barracks": ("Казарма", "#599e3e"),
-    "courtyard_type1": ("Двор 1", "#85c43e"),
-    "courtyard_type3": ("Двор 3", "#589d27"),
-    "courtyard_type4": ("Двор 4", "#b2cb42"),
-    "courtyard_maze_type5": ("Лабиринт 5 «Заросший»", "#53732a"),
-    "courtyard_maze_type4": ("Двор-лабиринт 4", "#39775e"),
-    "courtyard_maze_type3": ("Двор-лабиринт 3", "#154c32"),
-    "courtyard_maze_type2": ("Двор-лабиринт 2", "#246939"),
-    "courtyard_maze_type1": ("Двор-лабиринт 1", "#459744"),
-    "courtyard_type5": ("Двор 5 · Фонтан", "#37c3ed"),
-    "courtyard_type2": ("Двор 2", "#2a936b"),
-    "corridor_type1": ("Коридор 1", "#199dcc"),
-    "corridor_type2": ("Коридор 2", "#5071ac"),
-    "corridor_type3": ("Коридор 3", "#20c8dc"),
-    "corridor_type4": ("Коридор 4", "#6260ef"),
-    "corridor_type5": ("Коридор 5", "#af49b6"),
-    "bridge_type1": ("Мост 1", "#c68b58"),
-    "bridge_type2": ("Мост 2", "#99a6b5"),
-    "bridge_type3": ("Мост 3", "#718ba6"),
-    "staircase_type1": ("Лестница 1", "#f47725"),
-    "staircase_type2": ("Лестница 2", "#b46536"),
-    "staircase_type3": ("Лестница 3", "#e9c834"),
+ROOM_NAMES = {
+    "bedroom": "Спальня",
+    "library": "Библиотека",
+    "warehouse": "Склад",
+    "kitchen": "Кухня",
+    "forge": "Кузница",
+    "pantry": "Кладовая",
+    "balcony_type1": "Балкон 1",
+    "living_room": "Гостиная",
+    "laboratory": "Лаборатория",
+    "armory": "Оружейная",
+    "treasury": "Сокровищница",
+    "barracks": "Казарма",
+    "courtyard_shooting_range": "Стрельбище",
+    "courtyard_training_hall": "Тренировочный зал",
+    "courtyard_minotaur": "Лабиринт Минотавра",
+    "courtyard_type1": "Двор 1",
+    "courtyard_type3": "Двор 3",
+    "courtyard_type4": "Двор 4",
+    "courtyard_maze_type5": "Лабиринт 5 «Заросший»",
+    "courtyard_maze_type4": "Двор-лабиринт 4",
+    "courtyard_maze_type3": "Двор-лабиринт 3",
+    "courtyard_maze_type2": "Двор-лабиринт 2",
+    "courtyard_maze_type1": "Двор-лабиринт 1",
+    "courtyard_type5": "Двор 5 · Фонтан",
+    "courtyard_type2": "Двор 2",
+    "corridor_type1": "Коридор 1",
+    "corridor_type2": "Коридор 2",
+    "corridor_type3": "Коридор 3",
+    "corridor_type4": "Коридор 4",
+    "corridor_type5": "Коридор 5",
+    "bridge_type1": "Мост 1",
+    "bridge_type2": "Мост 2",
+    "bridge_type3": "Мост 3",
+    "staircase_type1": "Лестница 1",
+    "staircase_type2": "Лестница 2",
+    "staircase_type3": "Лестница 3",
 }
 
 
@@ -53,6 +66,9 @@ def add_highlight_controls(preview, view, selected=()):
 
     bar = Gtk.Box(spacing=10)
     preview.pack_start(bar, False, False, 0)
+    floor = Gtk.ComboBoxText()
+    floor.set_tooltip_text("Выделить этаж. Остальные этажи останутся едва видны")
+    bar.pack_start(floor, False, False, 0)
     menu = Gtk.MenuButton(label="Выделить помещения ▾")
     bar.pack_start(menu, False, False, 0)
     legend = Gtk.Label(xalign=0, wrap=True)
@@ -65,37 +81,48 @@ def add_highlight_controls(preview, view, selected=()):
     popup.add(grid)
     checks = {}
 
-    def label(kind):
-        name, color = ROOM_STYLES[kind]
-        return f'<span foreground="{color}">●</span> {name}'
-
     def get_highlights():
         return [k for k, check in checks.items() if check.get_active()]
 
     def refresh(*_):
         active = get_highlights()
-        legend.set_markup("   ".join(map(label, active)))
-        clear.set_sensitive(bool(active))
+        legend.set_text(", ".join(ROOM_NAMES[kind] for kind in active))
+        clear.set_sensitive(bool(active) or floor.get_active() > 0)
         view.highlight(active)
 
-    for index, kind in enumerate(ROOM_STYLES):
-        check = Gtk.CheckButton()
-        check.add(Gtk.Label(use_markup=True, label=label(kind)))
+    for index, kind in enumerate(sorted(ROOM_NAMES, key=lambda k: ROOM_NAMES[k].casefold())):
+        check = Gtk.CheckButton(label=ROOM_NAMES[kind])
         check.set_active(kind in selected)
         check.connect("toggled", refresh)
         grid.attach(check, index // 9, index % 9, 1, 1)
         checks[kind] = check
     grid.show_all()
 
+    def select_floor(combo):
+        key = combo.get_active_id()
+        if key is not None:
+            view.set_floor(None if key == "all" else int(key))
+            refresh()
+
+    floor.connect("changed", select_floor)
+
     def deselect(*_):
+        floor.set_active(0)
         for check in checks.values():
             check.set_active(False)
 
     def update(counts):
+        floor.remove_all()
+        floor.append("all", "Все этажи")
+        heights = sorted(view.floors, key=abs)
+        for number, y in enumerate(heights, 1):
+            floor.append(str(y), f"Этаж {number}")
+        floor.set_active(0)
+        floor.set_sensitive(len(heights) > 1)
         menu.set_sensitive(bool(counts))
         for kind, check in checks.items():
             check.set_sensitive(bool(counts.get(kind, 0)))
-            check.get_child().set_markup(f"{label(kind)}  ({counts.get(kind, 0)})")
+            check.set_label(f"{ROOM_NAMES[kind]}  ({counts.get(kind, 0)})")
         refresh()
 
     clear.connect("clicked", deselect)
@@ -103,8 +130,41 @@ def add_highlight_controls(preview, view, selected=()):
     return update, get_highlights
 
 
-def block_map(commands, prefix=""):
+# The low six bits describe visible faces. Above them, surface_blocks stores
+# occupied octants for partial blocks. The prepared model stores one octant ID.
+FACE_BITS = 6
+OCTANTS = tuple((i & 1, (i >> 1) & 1, (i >> 2) & 1) for i in range(8))
+
+
+@lru_cache(maxsize=256)
+def block_shape(state):
+    material, _, properties = state.removesuffix("]").partition("[")
+    options = dict(field.split("=", 1) for field in properties.split(",") if "=" in field)
+    slab = material.endswith("_slab")
+    if slab and options.get("type") == "double":
+        return 0
+    top = options.get("type" if slab else "half") == "top"
+    facing = options.get("facing", "north")
+    fx, fz = {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}[facing]
+    shape = options.get("shape", "straight")
+    occupied = 0
+    for i, (x, y, z) in enumerate(OCTANTS):
+        # The full layer and the raised step swap places for upside-down stairs.
+        forward = (2*x-1)*fx + (2*z-1)*fz > 0
+        left = (2*x-1)*fz - (2*z-1)*fx > 0
+        side = left if shape.endswith("_left") else not left
+        if shape.startswith("outer_"):
+            forward = forward and side
+        elif shape.startswith("inner_"):
+            forward = forward or side
+        if y == top or (not slab and forward):
+            occupied |= 1 << i
+    return occupied
+
+
+def block_map(commands, prefix="", *, shapes=None, models=None, entities=None, monsters=None, mounts=None, sources=None, chests=None):
     blocks = {}
+    trap_target = None
     for line in commands:
         if not line.startswith(prefix):
             continue
@@ -113,6 +173,20 @@ def block_map(commands, prefix=""):
         if command.startswith("execute positioned ~ ~"):
             position, _, command = command.partition(" run ")
             height = int(position.split()[3][1:] or 0)
+        if monsters is not None and command.startswith("execute if block ") and command.rstrip().endswith("_pressure_plate"):
+            # Без сида игра выбирает ловушки при постройке. Отмечаем возможные плиты.
+            coords = command.rsplit(" run setblock ", 1)[1].split()[:3]
+            x, y, z = (int(token[1:] or 0) for token in coords)
+            cell, entry = trap_model((x, y + height, z), None)
+            monsters[cell].append(entry)
+        if monsters is not None and '"minotaurus_monster"' in command:
+            if model := monster_model(command, height):
+                cell, entry = model
+                monsters[cell].append(entry)
+        if entities is not None and " run summon " in command:
+            entity = entity_model(command, height)
+            if entity:
+                entities.append(entity)
         if not command.startswith(("fill ", "setblock ")):
             continue
         parts = command.split()
@@ -120,14 +194,63 @@ def block_map(commands, prefix=""):
         coords = [int(token[1:] or 0) for token in parts[1:end]]
         x, y, z = coords[:3]
         keep = parts[-1] == "keep"
+        replace = (parts[end+2].removeprefix("minecraft:")
+                   if parts[0] == "fill" and parts[end+1:end+2] == ["replace"] and len(parts) > end+2 else None)
         u, v, w = coords[-3:]
-        material = parts[end].split("[")[0].split("{")[0].removeprefix("minecraft:")
+        state = parts[end].split("{", 1)[0].removeprefix("minecraft:")
+        material = state.split("[", 1)[0]
+        if monsters is not None:
+            # Генератор ставит раздатчик, затем накладку и плиту одной ловушки.
+            if material == "dispenser" and "minotaurus_trap:1b" in command:
+                trap_target = (x, y + height + 1, z)
+            elif trap_target is not None and material.endswith("_pressure_plate"):
+                cell, entry = trap_model((x, y + height, z), trap_target)
+                monsters[cell].append(entry)
+                trap_target = None
+        if models is not None and material == "pointed_dripstone":
+            direction = "down" if "vertical_direction=down" in state else "up"
+            if "thickness=base" in state or "thickness=frustum" in state:
+                thickness = "base" if "thickness=base" in state else "frustum"
+                material = f"pointed_dripstone_{direction}_{thickness}"
+            elif direction == "down":
+                material = "pointed_dripstone_down"
+        light = lighting.emission(material, state) if sources is not None else 0
+        mount = wall_mount(material, state) if mounts is not None else None
+        model = list(block_parts(material, parts[end])) if models is not None else None
+        shape = block_shape(state) if shapes is not None and material.endswith(("_slab", "_stairs")) else 0
         for i in range(min(x, u), max(x, u) + 1):
             for j in range(min(y, v) + height, max(y, v) + height + 1):
                 for k in range(min(z, w), max(z, w) + 1):
                     key = (i, j, k)
                     if keep and key in blocks:
                         continue
+                    if replace is not None and blocks.get(key, "air") != replace:
+                        continue
+                    if chests is not None:
+                        if material.endswith("chest"):
+                            chests[key] = state, command.partition("Items:[")[2]
+                        else:
+                            chests.pop(key, None)
+                    if sources is not None:
+                        if light:
+                            sources[key] = light
+                        else:
+                            sources.pop(key, None)
+                    if mounts is not None:
+                        if mount:
+                            mounts[key] = mount
+                        else:
+                            mounts.pop(key, None)
+                    if models is not None:
+                        if model:
+                            models[key] = model
+                        else:
+                            models.pop(key, None)
+                    if shapes is not None:
+                        if shape:
+                            shapes[key] = shape
+                        else:
+                            shapes.pop(key, None)
                     if material == "air":
                         blocks.pop(key, None)
                     else:
@@ -136,46 +259,342 @@ def block_map(commands, prefix=""):
     return blocks
 
 
-def surface_blocks(commands, prefix, regions=(), groups=None, *, stage=None):
-    blocks = block_map(commands, prefix)
-    if groups is not None:
+# Minecraft 26.4.1, with the plains tint applied to the grass and foliage.
+SHORT_GRASS = ((61, 80, 38), (67, 88, 41), (74, 96, 46),
+               (82, 107, 51), (91, 119, 56), (105, 136, 64))
+TALL_GRASS = ((59, 78, 36), (65, 87, 40), (74, 96, 46), (84, 107, 52), (98, 126, 60))
+FLOWERS = {
+    "poppy": (237, 48, 44),
+    "dandelion": (255, 236, 79),
+    "cornflower": (70, 106, 235),
+    "oxeye_daisy": (247, 247, 247),
+}
+DUNGEON_SPRITES = {
+    "red_mushroom", "brown_mushroom", "warped_fungus", "crimson_fungus",
+    "warped_roots", "crimson_roots", "nether_sprouts", "firefly_bush", "cave_vines",
+    "pointed_dripstone", "pointed_dripstone_down",
+    "pointed_dripstone_down_base", "pointed_dripstone_down_frustum", "pointed_dripstone_up_frustum",
+}
+SPRITE_MATERIALS = {*DUNGEON_SPRITES, "short_grass", "tall_grass", "cobweb", *FLOWERS}
+
+
+def plant_pixels(name):
+    """Original pixel art, row zero at ground level for both renderers."""
+    pixels = [(0, 0, 0, 0)] * 256
+
+    def dot(x, y, color):
+        pixels[y*16+x] = (*color, 255)
+
+    path = {"pointed_dripstone": "pointed_dripstone_up_tip",
+            "pointed_dripstone_down": "pointed_dripstone_down_tip",
+            "cave_vines": "cave_vines_lit", "tall_grass": "tall_grass_bottom"}.get(name, name)
+    image = resources.pixels("block/" + path)
+    if image:
+        for i, color in enumerate(image):
+            if color:
+                if "grass" in name:
+                    color = tuple(c*t//255 for c, t in zip(color, (145, 189, 89)))
+                dot(i%16, i//16, color)
+    elif name in DUNGEON_SPRITES:
+        hanging = name.startswith("pointed_dripstone_down") or name == "cave_vines"
+        cap = name.endswith(("mushroom", "fungus"))
+        stem = name.endswith(("_base", "_frustum"))
+        height = 16 if stem else 8 if cap else 14
+        for y in range(height):
+            width = (4 if y >= 4 else 1) if cap else max(1, (15-y)//4)
+            if stem:
+                width = 6 if name.endswith("_base") else 5-y//8
+            for x in range(8-width, 8+width):
+                if not cap and "dripstone" not in name and (x+y)%3 == 0:
+                    continue
+                color = (222, 203, 172) if cap and y < 4 else block_color(name)
+                dot(x, 15-y if hanging else y, color)
+    elif name == "cobweb":
+        for y in range(16):
+            for x in range(16):
+                a, b = abs(2*x-15), abs(2*y-15)
+                if a == b or a+b in (8, 18) or (a == 1 and y % 3):
+                    dot(x, y, (220, 223, 224))
+    elif name in FLOWERS:
+        stem, leaf, shade = {
+            "poppy": ((32, 70, 38), (38, 90, 37), (191, 37, 41)),
+            "dandelion": ((23, 124, 4), (85, 171, 45), (254, 214, 57)),
+            "cornflower": ((46, 105, 36), (87, 140, 77), (42, 76, 199)),
+            "oxeye_daisy": ((23, 124, 4), (82, 154, 46), (214, 232, 232)),
+        }[name]
+        for y in range(10):
+            dot(7 + (y // 4) % 2, y, stem)
+        for x, y in ((4, 5), (5, 5), (5, 4), (6, 4), (6, 3), (7, 3),
+                     (9, 6), (9, 7), (10, 7), (10, 8), (11, 8)):
+            dot(x, y, leaf if (x+y) % 2 else stem)
+        petals = {
+            "poppy": ("##..##", "######", ".####.", "..oo.."),
+            "dandelion": ("..##..", ".####.", "######", ".####."),
+            "cornflower": ("#.#.#", "#####", ".###.", "..#.."),
+            "oxeye_daisy": ("..###..", ".#####.", "##ooo##", ".#ooo#.", "..###.."),
+        }[name]
+        for j, row in enumerate(reversed(petals)):
+            for i, char in enumerate(row):
+                if char == ".":
+                    continue
+                color = FLOWERS[name]
+                if char == "o":
+                    color = (254, 214, 57) if name == "oxeye_daisy" else (155, 34, 26)
+                elif j == 0 or (i+j*3) % 5 == 0:
+                    color = shade
+                dot(7 - len(row)//2 + i, 9+j, color)
+    else:
+        tall = name.startswith("tall_grass")
+        base = 16 if name == "tall_grass_top" else 0
+        palette = TALL_GRASS if tall else SHORT_GRASS
+        for x, lean, height, tone in (
+            (4, -4, 7, 0), (5, -2, 11, 1), (6, 2, 8, -1),
+            (7, -1, 13, 0), (8, 4, 10, 1), (9, 1, 12, -1),
+            (10, 5, 7, 1), (11, 2, 9, 0), (7, -5, 6, -2),
+        ):
+            height = height*2 + 4 if tall else height
+            for y in range(base, min(base+16, height)):
+                index = 1 + tone + round(3*y/height)
+                color = palette[max(0, min(index, len(palette)-1))]
+                u = x + round(lean * (y/height)**1.5)
+                dot(u, y-base, color)
+                if y < height*0.55:
+                    dot(u+1, y-base, color)
+    return bytes(channel for pixel in pixels for channel in pixel)
+
+
+
+@lru_cache(maxsize=256)
+def cairo_plant(tile, tint):
+    import cairo
+
+    pixels = array("I")
+    data = SPRITES[tile]
+    for i in range(0, len(data), 4):
+        r, g, b, a = data[i:i+4]
+        if tint != (1, 1, 1):
+            r, g, b = (round(c*255) for c in tint)
+        pixels.append((a << 24 | r << 16 | g << 8 | b) if a else 0)
+    surface = cairo.ImageSurface.create_for_data(pixels, cairo.FORMAT_ARGB32, 16, 16)
+    pattern = cairo.SurfacePattern(surface)
+    pattern.set_filter(cairo.FILTER_NEAREST)
+    return pattern
+
+
+def largest_room_diameter(regions):
+    diameter = 0
+    for _, bottom, top, cells in regions:
+        if cells:
+            xs, zs = zip(*cells)
+            diameter = max(diameter, math.hypot(max(xs)-min(xs)+1, top-bottom+1, max(zs)-min(zs)+1))
+    return diameter
+
+
+def room_sections(kind, bottom, top, cells, occupied, mounts, blocks):
+    # Group blocks by the directions from which they obstruct the interior.
+    # Include the ice lining and snow ceiling in the pantry cut, and the
+    # iron lining and shutter mechanism in the treasury cut.
+    thickness = 2 if kind in ("treasury", "pantry") else 1
+    ceiling = top - {"treasury": 3, "pantry": 1}.get(kind, 0)
+    footprint = set(map(tuple, cells))
+    sections = defaultdict(set)
+    for x, z in footprint:
+        wall = 0
+        for bit, (dx, dz) in enumerate(((1, 0), (-1, 0), (0, 1), (0, -1))):
+            if (x + dx*thickness, z + dz*thickness) not in footprint:
+                wall |= 1 << bit
+        floor = bottom + 1
+        roof = ceiling
+        if kind == "barracks" and blocks.get((x, top-1, z), "").endswith("_stairs"):
+            # Hide the cornice with the ceiling, keeping the lantern chains visible.
+            roof -= 1
+        if kind == "staircase_type3":
+            # The ceiling follows the two steps of the short flight.
+            roof = max((y for y in range(top-2, top+1) if (x, y, z) in occupied), default=top)
+            floor = roof - 5
+        for y in range(bottom, top+1):
+            pos = x, y, z
+            if pos in occupied:
+                direction = 32 if y <= floor else 16 if y >= roof else mounts.get(pos, wall)
+                if isinstance(direction, tuple):
+                    # Only lichen attached to the perimeter disappears with the near wall.
+                    dx, dz = direction
+                    direction = 0
+                    if (x + 2*dx, z + 2*dz) not in footprint:
+                        direction = {(1, 0): 1, (-1, 0): 2, (0, 1): 4, (0, -1): 8}[dx, dz]
+                sections[direction].add(pos)
+    return sections
+
+
+def chest_contents(chests):
+    """Both halves open the same inventory."""
+    contents = {pos: data for pos, (_, data) in chests.items()}
+    right = {"north": (1, 0), "east": (0, 1), "south": (-1, 0), "west": (0, -1)}
+    for pos, (state, data) in chests.items():
+        if "type=left" not in state:
+            continue
+        facing = state.partition("facing=")[2].split(",")[0].rstrip("]")
+        if facing in right:
+            x, y, z = pos
+            dx, dz = right[facing]
+            other = x + dx, y, z + dz
+            if other in chests and chests[other][0] == state.replace("type=left", "type=right"):
+                contents[pos] = contents[other] = data + "," + chests[other][1]
+    return contents
+
+
+def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, floor_ys=None,
+                   dungeon=None, stage=None, inventories=None):
+    shapes, models, entities, mounts = {}, {}, [], {}
+    monsters = defaultdict(list) if inside is not None else None
+    chests = {}
+    sources = {} if inside is not None else None
+    blocks = block_map(commands, prefix, shapes=shapes, models=models, entities=entities, monsters=monsters,
+                       mounts=mounts if inside is not None else None, sources=sources,
+                       chests=chests if inventories is not None else None)
+    if inventories is not None:
+        inventories.extend(chest_contents(chests).items())
+    # Small furnishings carry a list of parts instead of a voxel mask.
+    # A partial block can expose the faces of its neighbours.
+    partial = {pos: shape << FACE_BITS for pos, shape in shapes.items()}
+    partial.update(models)
+    railings = []
+    for pos, material in blocks.items():
+        if material.endswith(("_fence", "_wall")):
+            railings.append(pos)
+        elif material == "iron_bars":
+            partial[pos] = list(bars(pos, blocks))
+        elif material in SPRITE_MATERIALS:
+            partial[pos] = 31
+        elif material == "glass" or material.endswith("_leaves"):
+            # Keep each layer of the hedge and the surfaces behind it.
+            partial[pos] = 63
+    # Resolve connections only once all non-solid neighbours are known.
+    for pos in railings:
+        partial[pos] = list(railing(pos, blocks, partial))
+    # Entities may share a cell with a chair or plate and never occlude neighbours.
+    by_column = defaultdict(list)
+    for (x, y, z), parts, kind, direction in entities:
+        by_column[x, z].append(((x, y, z, parts, kind), direction))
+    if groups is not None or inside is not None:
         if stage:
             stage(94, "Предпросмотр · группировка помещений")
         # A wall hidden by the neighbouring room becomes visible when highlighted.
-        for kind, bottom, top, cells in regions:
+        for index, (kind, bottom, top, cells) in enumerate(regions):
+            # Keep shifted rooms, stairs and balconies on their planned floor.
+            layers = inside
+            if inside is not None and floor_ys is not None:
+                layers = inside.setdefault(floor_ys[index], {})
             occupied = {
                 (x, y, z) for x, z in cells for y in range(bottom, top + 1)
                 if (x, y, z) in blocks
             }
-            groups.setdefault(kind, []).extend(visible_faces(occupied))
+            outdoors = kind.startswith(("bridge_", "balcony_"))
+            room_sources = sources
+            if kind.startswith("courtyard_"):
+                # Для отдельных дворов без плана определяем подземелье по грунту и потолку.
+                underground = dungeon
+                if underground is None:
+                    underground = any(blocks[pos] in ("mycelium", "dripstone_block") for pos in occupied)
+                outdoors = not underground
+                if inside is not None and not outdoors:
+                    # Решётки в выбоинах не являются окнами.
+                    room_sources = {pos: sources[pos] for pos in occupied
+                                    if pos in sources and blocks[pos] != "iron_bars"}
+            levels = {}
+            if inside is not None and not outdoors:
+                levels = lighting.room_light(blocks, occupied, room_sources, cells, bottom, top)
+            default = lighting.OUTDOORS if outdoors else 0
+            decor = []
+            for cell in cells:
+                if monsters:
+                    for x, y, z, parts, mob, data, roof in monsters.get(tuple(cell), ()):
+                        if (y == top + 1 if roof else bottom <= y <= top):
+                            level = lighting.OUTDOORS if roof else levels.get((cell[0], y, cell[1]), default)
+                            layer = layers.setdefault(MONSTER_LAYER, {}).setdefault(kind, [])
+                            layer.append((x, y, z, parts, level, mob, data))
+                for entry, direction in by_column.get(tuple(cell), ()):
+                    if bottom <= entry[1] <= top:
+                        decor.append(entry)
+                        if inside is not None:
+                            level = levels.get(entry[:3], default)
+                            layer = layers.setdefault(direction, {}).setdefault(kind, [])
+                            layer.append((*entry[:4], level, entry[4]))
+            if inside is not None:
+                # Neighbours in other sections can disappear independently.
+                for direction, section in room_sections(kind, bottom, top, cells, occupied, mounts, blocks).items():
+                    layer = layers.setdefault(direction, {}).setdefault(kind, [])
+                    special = section & partial.keys()
+                    layer.extend((*pos, partial[pos], levels.get(pos, default), blocks[pos]) for pos in special)
+                    section.difference_update(special)
+                    layer.extend((*face, levels.get(face[:3], default), blocks[face[:3]])
+                                 for face in visible_faces(section))
+            if groups is None:
+                continue
+            faces = groups.setdefault(kind, [])
+            faces.extend(decor)
+            special = occupied & partial.keys()
+            faces.extend((*pos, partial[pos], blocks[pos]) for pos in special)
+            occupied.difference_update(special)
+            faces.extend((*face, blocks[face[:3]]) for face in visible_faces(occupied))
     if stage:
         stage(95, "Предпросмотр · видимые грани")
-    return [(*face, blocks[face[:3]]) for face in visible_faces(blocks)]
+    surface = [(*pos, mask, blocks.pop(pos)) for pos, mask in partial.items()]
+    surface.extend((*face, blocks[face[:3]]) for face in visible_faces(blocks))
+    surface.extend((*pos, parts, kind) for pos, parts, kind, _ in entities)
+    return surface
 
 
 def visible_faces(blocks):
-    # Store only faces that can be seen from above or from the sides.
     for x, y, z in blocks:
         mask = ((x + 1, y, z) not in blocks) | (((x - 1, y, z) not in blocks) << 1)
         mask |= (((x, y, z + 1) not in blocks) << 2) | (((x, y, z - 1) not in blocks) << 3)
         mask |= ((x, y + 1, z) not in blocks) << 4
+        mask |= ((x, y - 1, z) not in blocks) << 5
         if mask:
             yield x, y, z, mask
 
 
-DYE_COLORS = {
-    "white": (249, 255, 254), "orange": (249, 128, 29),
-    "magenta": (199, 78, 189), "light_blue": (58, 179, 218),
-    "yellow": (254, 216, 61), "lime": (128, 199, 31),
-    "pink": (243, 139, 170), "gray": (71, 79, 82),
-    "light_gray": (157, 157, 151), "cyan": (22, 156, 156),
-    "purple": (137, 50, 184), "blue": (60, 68, 170),
-    "brown": (131, 84, 50), "green": (94, 124, 22),
-    "red": (176, 46, 38), "black": (29, 29, 33),
+@lru_cache(maxsize=256)
+def shape_parts(shape):
+    cells = {cell for i, cell in enumerate(OCTANTS) if shape & (1 << i)}
+    return tuple(((x-0.5)/2, (y-0.5)/2, (z-0.5)/2,
+                  mask | ((1 + x + 2*y + 4*z) << FACE_BITS))
+                 for x, y, z, mask in visible_faces(cells))
+
+
+# Average sRGB values of Minecraft 26.4.1 building textures.
+PLANK_COLORS = {
+    "oak": (162, 131, 79), "spruce": (115, 85, 49), "birch": (192, 175, 121),
+    "dark_oak": (67, 43, 20), "jungle": (160, 115, 81), "acacia": (168, 90, 50),
+    "mangrove": (118, 54, 49), "cherry": (227, 179, 173), "pale_oak": (228, 218, 216),
+    "bamboo": (193, 173, 80), "crimson": (101, 49, 71), "warped": (43, 105, 99),
+    "poplar": (150, 137, 127),
 }
 
 
+# Plains colour, transparent pixel count and brightness levels measured in 26.4.1.
+LEAF_PALETTES = {
+    "oak_leaves": ((67, 97, 27), 84, (100, 117, 153, 153, 188)),
+    "birch_leaves": ((66, 85, 43), 112, (109, 109, 135, 153, 185)),
+    "spruce_leaves": ((48, 76, 48), 96, (66, 85, 138, 152, 154)),
+    "jungle_leaves": ((73, 103, 26), 78, (109, 135, 153, 185, 194)),
+    "acacia_leaves": ((70, 100, 27), 108, (106, 135, 158, 181)),
+    "dark_oak_leaves": ((70, 101, 28), 77, (109, 123, 153, 185, 185)),
+}
+
+
+@lru_cache(maxsize=512)
 def block_color(material):
+    if material in GAME_COLORS:
+        return GAME_COLORS[material]
+    if material in LEAF_PALETTES:
+        return LEAF_PALETTES[material][0]
+    if material.endswith(("_planks", "_stairs", "_slab", "_fence", "_button", "_shelf",
+                          "_trapdoor", "_pressure_plate")):
+        base = material.rsplit("_", 2 if material.endswith("_pressure_plate") else 1)[0]
+        if base in PLANK_COLORS:
+            return PLANK_COLORS[base]
     for suffix in ("_bed", "_wall_banner"):
         if material.endswith(suffix) and material[:-len(suffix)] in DYE_COLORS:
             return DYE_COLORS[material[:-len(suffix)]]
@@ -190,17 +609,20 @@ def block_color(material):
         ("shroomlight", (246, 147, 75)), ("cave_vines", (168, 155, 51)),
         ("red_mushroom", (192, 55, 48)), ("brown_mushroom", (157, 118, 91)),
         ("mushroom_stem", (210, 199, 182)), ("dripstone", (142, 106, 88)),
-        ("mycelium", (111, 95, 116)), ("gravel", (143, 137, 134)),
-        ("leaves", (67, 133, 54)), ("grass", (111, 158, 76)), ("glass", (143, 206, 219)),
+        ("carved_pumpkin", (205, 115, 22)), ("hay_block", (181, 145, 28)), ("target", (205, 123, 106)),
+        ("mycelium", (111, 95, 116)), ("gravel", (132, 127, 127)),
+        ("leaves", (67, 97, 27)), ("grass", (84, 109, 51)), ("glass", (143, 206, 219)),
         ("smooth_sandstone", (230, 217, 168)),
         ("sandstone", (218, 204, 158)), ("cobblestone", (122, 122, 122)),
         ("deepslate", (75, 75, 82)), ("nether_brick", (69, 34, 39)),
-        ("stone_brick", (133, 133, 134)), ("smooth_stone", (176, 176, 176)),
+        ("stone_brick", (122, 122, 122)), ("smooth_stone", (176, 176, 176)),
         ("oxidized_copper_chest", (82, 162, 132)), ("weathered_copper_chest", (108, 150, 110)),
         ("exposed_copper_chest", (165, 126, 101)), ("copper_chest", (193, 108, 78)),
-        ("diamond_block", (98, 237, 228)),
+        ("iron_block", (220, 220, 220)), ("redstone_block", (176, 25, 5)),
+        ("chest", (166, 112, 38)), ("diamond_block", (98, 237, 228)),
         ("beacon", (106, 240, 225)), ("waxed_copper_bulb", (255, 195, 106)),
-        ("gold_block", (250, 209, 49)), ("copper_block", (193, 108, 78)),
+        ("gold_block", (246, 208, 62)), ("copper_block", (193, 108, 78)),
+        ("waxed_exposed_copper", (165, 126, 101)),
         ("iron", (173, 184, 187)), ("stone", (153, 154, 158)),
         ("dark_oak", (73, 47, 24)), ("pale_oak", (224, 218, 209)),
         ("birch", (217, 202, 143)), ("cherry", (225, 175, 172)),
@@ -208,22 +630,273 @@ def block_color(material):
         ("mangrove", (118, 54, 48)),
         ("torch", (255, 190, 65)), ("lantern", (255, 174, 60)),
         ("oak", (186, 142, 83)), ("spruce", (126, 87, 53)),
-        ("brick", (162, 100, 79)), ("dirt", (143, 107, 69)),
+        ("brick", (162, 100, 79)), ("dirt_path", (148, 122, 65)), ("dirt", (134, 96, 67)),
     ):
         if name in material:
             return rgb
     return (164, 129, 90)
 
 
+# Shared 16×16 brightness maps. 128 preserves the shaded block colour.
+(PLAIN, STONE, MASONRY, PLANKS, FOLIAGE, BARK, TURF, STONE_BRICK,
+ IRON, GOLD, DIAMOND, COPPER, REDSTONE, CHEST, PATINA) = range(15)
+MINERAL_TILES = {"iron_block": IRON, "gold_block": GOLD, "diamond_block": DIAMOND,
+                 "copper_block": COPPER, "redstone_block": REDSTONE}
+
+
+@lru_cache(maxsize=512)
+def block_texture(material):
+    if material in GAME_TILES:
+        return GAME_TILES[material]
+    base = material.removeprefix("waxed_")
+    if base == "exposed_copper" or base.startswith("cut_copper"):
+        return COPPER
+    if base in MINERAL_TILES:
+        return MINERAL_TILES[base]
+    if material.endswith("chest"):
+        return PATINA if "copper" in material else CHEST
+    if (material.endswith(("_fence", "_button", "_shelf", "_trapdoor", "_pressure_plate"))
+            and not material.startswith("stone")):
+        return PLANKS
+    if material.startswith("stone_brick"):
+        return STONE_BRICK
+    if "brick" in material or ("sandstone" in material and "smooth" not in material):
+        return MASONRY
+    if material.endswith(("_planks", "_stairs", "_slab")) and "stone" not in material and "copper" not in material:
+        return PLANKS
+    if material.endswith(("_log", "_wood", "_stem")):
+        return BARK
+    if material == "grass_block":
+        return TURF
+    if material.endswith("_leaves"):
+        return LEAF_IDS.get(material, LEAF_IDS["oak_leaves"])
+    if material == "moss_block":
+        return FOLIAGE
+    if any(name in material for name in ("stone", "deepslate", "dirt", "gravel")):
+        return STONE
+    return PLAIN
+
+
+def brightness(kind, x, y):
+    def noise(u, v):
+        n = u * 173 + v * 397 + 29
+        return ((n * n * 31) >> 6) % 17 - 8
+
+    grain = noise(x, y)
+    if kind == IRON:
+        if x == 15 or y == 0:
+            return 103
+        if x == 0 or y == 15:
+            return 119
+        return 132 + (5 if y >= 11 else -4 if y <= 3 else 0) + grain//4
+    if kind in (GOLD, DIAMOND):
+        if x == 15 or y == 0:
+            return 96
+        if x == 0 or y == 15:
+            return 117
+        # Stepped bands of reflected light across a polished face.
+        band = x-y
+        return 128 + (28 if band in (-7, -6, 3) else 12 if -6 < band < -1 else
+                      -8 if band > 6 else 3)
+    if kind in (COPPER, PATINA):
+        if kind == COPPER and (x in (0, 15) or y in (0, 15)):
+            return 148 if x == 0 or y == 15 else 94
+        return 129 + grain + 2*noise(x//3, y//2)
+    if kind == CHEST:
+        return 128 + noise(x//5, y) + grain//2
+    if kind == REDSTONE:
+        return 158 if x in (0, 15) or y in (0, 15) else 118 + 2*noise(x//2, y//2)
+    if kind in (MASONRY, STONE_BRICK):
+        joint = (x + 8 * (y // 8)) % 16
+        if y % 8 == 7 or joint == 15:
+            return (101 if kind == STONE_BRICK else 91) + grain
+        if kind == STONE_BRICK:
+            return (118, 127, 130, 134, 137, 142, 157)[y % 8] + grain + noise(x // 2, y // 2)
+        bevel = 13 if y % 8 == 6 or joint == 0 else -10 if y % 8 == 0 else 0
+        return 132 + bevel + grain + noise(x // 2, y // 2)
+    if kind == PLANKS:
+        if y % 4 == 3 or x == (y // 4 * 5) % 16:
+            return 97 + grain
+        return 139 + noise(x // 4, y) + grain // 2 + (9 if y % 4 == 2 else 0)
+    if kind == BARK:
+        return 128 + 3 * noise(x, 0) + noise(x, y // 5)
+    if kind == TURF:
+        return 128 + round(grain / 2)
+    if kind == FOLIAGE:
+        return 128 + 3 * noise(x // 2, y // 2) + 2 * grain
+    if kind == STONE:
+        return 128 + grain + noise(x // 3, y // 2)
+    return 128
+
+
+TEXTURES = tuple(bytes(brightness(kind, x, y) for y in range(16) for x in range(16))
+                 for kind in range(PATINA+1))
+
+
+def leaf_texture(material):
+    # Generate a repeatable, slightly clustered pattern. Zero means transparent.
+    _, holes, levels = LEAF_PALETTES[material]
+    image = resources.pixels("block/" + material)
+    if any(image):
+        return bytes(pixel[0] for pixel in resources.normalized(image)[1])
+    rng = Random(material)
+    clusters = [rng.random() for _ in range(64)]
+    scores = [rng.random() + 0.65*clusters[(i//32)*8 + (i%16)//2] for i in range(256)]
+    gaps = set(sorted(range(256), key=scores.__getitem__)[:holes])
+    mean = sum(levels) / len(levels)
+    return bytes(0 if i in gaps else round(128*rng.choice(levels)/mean) for i in range(256))
+
+
+LEAF_IDS = {name: i for i, name in enumerate(LEAF_PALETTES, len(TEXTURES))}
+LEAF_TEXTURES = frozenset(LEAF_IDS.values())
+TEXTURES += tuple(leaf_texture(name) for name in LEAF_PALETTES)
+def texture_channels(kind, value):
+    # Gold highlights turn pale yellow, diamond highlights approach white.
+    if kind == GOLD:
+        return 128 + (value-128)//2, value, max(64, 128 + 4*(value-128))
+    if kind == DIAMOND:
+        return 128 + 3*(value-128), value, 128 + (value-128)//2
+    return value, value, value
+
+
+TEXELS = tuple(tuple(texture_channels(i, v) for v in tile) for i, tile in enumerate(TEXTURES))
+
+
+def game_tiles():
+    colors, indices, loaded = {}, {}, {}
+    maps, channels = list(TEXTURES), list(TEXELS)
+    for material, path in resources.material_textures(PLANK_COLORS).items():
+        if path not in loaded:
+            data = resources.pixels("block/" + path)
+            if not any(data):
+                continue
+            color, tile = resources.normalized(data)
+            loaded[path] = color, len(maps)
+            maps.append(bytes(round(sum(pixel)/3) for pixel in tile))
+            channels.append(tile)
+        colors[material], indices[material] = loaded[path]
+        if material == "water":
+            colors[material] = (49, 139, 224)
+    return colors, indices, tuple(maps), tuple(channels)
+
+
+GAME_COLORS, GAME_TILES, TEXTURES, TEXELS = game_tiles()
+CUTOUTS = LEAF_TEXTURES | {idx for idx in GAME_TILES.values() if 0 in TEXTURES[idx]}
+LOW_VARIATION = {TURF, *(block_texture(name) for name in MINERAL_TILES), block_texture("waxed_copper_block")}
+PLANT_TILES = {name: plant_pixels(name) for name in (*sorted(SPRITE_MATERIALS), "tall_grass_top")}
+SPRITES = {i: data for i, data in enumerate(PLANT_TILES.values(), len(TEXTURES))}
+PLANT_IDS = dict(zip(PLANT_TILES, SPRITES))
+
+
+def texture_detail(scale):
+    return min(1.0, max(0.0, (scale - 9) / 15))
+
+
+@lru_cache(maxsize=1024)
+def cairo_tile(kind, rgb, shade, detail):
+    import cairo
+
+    pixels = array("I")
+    for texel in TEXELS[kind]:
+        if not texel[0]:
+            pixels.append(0)
+            continue
+        r, g, b = (min(255, round(channel * 255 * shade * (1 + detail * (value / 128 - 1))))
+                   for channel, value in zip(rgb, texel))
+        pixels.append(0xff000000 | (r << 16) | (g << 8) | b)
+    surface = cairo.ImageSurface.create_for_data(pixels, cairo.FORMAT_ARGB32, 16, 16)
+    pattern = cairo.SurfacePattern(surface)
+    pattern.set_extend(cairo.EXTEND_PAD)
+    pattern.set_filter(cairo.FILTER_NEAREST)
+    return pattern
+
+
+@dataclass
+class Section:
+    blocks: list
+    ranges: dict
+    levels: array
+    targets: tuple = ()
+
+    @cached_property
+    def groups(self):
+        return {kind: self.blocks[start:end] for kind, (start, end) in self.ranges.items()}
+
+    def illuminate(self, blocks, levels):
+        for block, level in zip(blocks, levels):
+            x, y, z, mask, color, tile = block
+            if level == lighting.OUTDOORS or tile in SPRITES or mask & EMISSIVE:
+                yield block
+                continue
+            factors = lighting.brightness(level)
+            if tile in (block_texture("gold_block"), block_texture("diamond_block")):
+                # Preserve the hue near bright lights instead of clipping each channel.
+                lit = tuple(c*f for c, f in zip(color, factors))
+                peak = max(1, *lit)
+                rgb = tuple(c/peak for c in lit)
+            else:
+                rgb = tuple(min(1, c*f) for c, f in zip(color, factors))
+            yield x, y, z, mask, rgb, tile
+
+    @cached_property
+    def lit(self):
+        blocks = list(self.illuminate(self.blocks, self.levels))
+        return blocks, {kind: blocks[start:end] for kind, (start, end) in self.ranges.items()}
+
+
+def model_center(blocks):
+    """Центр границ модели не зависит от плотности декора и числа деталей."""
+    def midpoint(axis):
+        values = [block[axis] for block in blocks]
+        return (min(values) + max(values)) / 2
+
+    return tuple(midpoint(axis) for axis in range(3))
+
+
+def monster_card(text):
+    from gi.repository import GLib, Gtk
+
+    name, _, details = text.partition("\n")
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
+    title = Gtk.Label(xalign=0)
+    title.set_markup(f"<b>{GLib.markup_escape_text(name)}</b>")
+    card.add(title)
+    if details:
+        card.add(Gtk.Separator())
+        card.add(Gtk.Label(label=details, xalign=0))
+    card.show_all()
+    return card
+
+
 class MazeView:
+    center = (0, 0, 0)
+    zoom_step = 1.15
+    max_zoom = 1
+    pending_fit = None
     gl_area = None
     default_angles = (-math.pi / 2, math.radians(15))
+    inside = False
+    lighting = False
+    monsters = False
+    floors = None
+    floor_y = None
+    cut = None
     renderer = None
     labels = None
 
-    def __init__(self, area):
+    monster_hits = ()
+    pressed_monster = None
+    monster_popover = None
+    hover_timer = None
+    hover_text = None
+
+    def __init__(self, area, monster_tooltip=None):
+        self.monster_tooltip = monster_tooltip
         self.area = area
         self.groups = defaultdict(list)
+        self.floors = {}
+        self.highlighted = ()
+        self.focus = []
         self.selected = []
         self.blocks = []
         self.reset()
@@ -232,8 +905,11 @@ class MazeView:
 
     def bind_events(self, area):
         from gi.repository import Gdk
+        self.double_click = Gdk.EventType.DOUBLE_BUTTON_PRESS
+        area.connect("leave-notify-event", lambda *_: self.clear_hover())
+        area.connect("unmap", lambda *_: self.clear_hover())
         area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK |
-                        Gdk.EventMask.BUTTON1_MOTION_MASK |
+                        Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK |
                         Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
         area.connect("button-press-event", self.press)
         area.connect("button-release-event", self.release)
@@ -305,7 +981,81 @@ class MazeView:
                 self.renderer.close()
             self.renderer = None
 
+    def set_inside(self, active):
+        self.inside = active
+        self.redraw()
+
+    def set_lighting(self, active):
+        self.lighting = active
+        if self.inside:
+            self.cut = None
+            self.redraw()
+
+    def set_monsters(self, active):
+        self.monsters = active
+        if self.inside:
+            self.cut = None
+            self.redraw()
+
+    def set_floor(self, y):
+        if y != self.floor_y:
+            self.floor_y = y
+            self.update_sections(force=True)
+            if self.highlighted:
+                self.recenter()
+            self.redraw()
+
+    def update_sections(self, *, force=False):
+        cp = math.cos(self.pitch)
+        direction = (math.sin(self.yaw)*cp, math.cos(self.yaw)*cp, math.sin(self.pitch))
+        cut = sum(1 << (2*i + (v < 0)) for i, v in enumerate(direction) if abs(v) > 1e-8)
+        if not self.inside or not self.floors:
+            cut = None
+        if not force and cut == self.cut:
+            return
+        self.cut = cut
+        self.focus = []
+        if cut is None:
+            self.blocks, self.groups = self.exterior
+        else:
+            self.blocks, self.groups = [], defaultdict(list)
+        if self.floor_y is not None:
+            self.groups = defaultdict(list)
+        for height, sections in self.floors.items():
+            focused = height == self.floor_y
+            if cut is None and not focused:
+                continue
+            for mask, section in sections.items():
+                if mask == MONSTER_LAYER and (cut is None or not self.monsters):
+                    continue
+                # A corner stays until both adjoining walls are hidden.
+                if cut is not None and mask and mask & cut == mask:
+                    continue
+                blocks, groups = section.lit if cut is not None and self.lighting else (section.blocks, section.groups)
+                if focused:
+                    self.focus.extend(blocks)
+                elif cut is not None:
+                    self.blocks.extend(blocks)
+                if focused or self.floor_y is None:
+                    for kind, faces in groups.items():
+                        self.groups[kind].extend(faces)
+        self.selected = [block for kind in self.highlighted for block in self.groups[kind]]
+
+    def render_layers(self):
+        # Both renderers draw each layer with its own depth ordering.
+        dim = 0.06
+        if self.blocks:
+            yield 0, self.blocks, dim if self.selected or self.floor_y is not None else 1.0
+        if self.focus:
+            yield 1, self.focus, dim if self.selected else 1.0
+        if self.selected:
+            yield 2, self.selected, 1.0
+
     def redraw(self, area=None):
+        self.clear_hover()
+        self.monster_hits = ()
+        if self.inside or self.cut is not None:
+            self.update_sections()
         if self.gl_area:
             self.gl_area.queue_render()
             self.labels.queue_draw()
@@ -313,46 +1063,122 @@ class MazeView:
             (area if area is not None else self.area).queue_draw()
 
     def scale(self, width, height):
+        # После генерации размер области известен только при первой отрисовке.
+        if self.pending_fit and min(width, height) > 1:
+            span_x, span_y = self.pending_fit
+            self.zoom = min(width / span_x, height / span_y) * self.diameter / min(width, height)
+            self.max_zoom = max(self.max_zoom, self.zoom * self.zoom_step**6)
+            self.pending_fit = None
         return self.zoom * 0.92 * min(width, height) / self.diameter
+
+    def highlighted_blocks(self):
+        # Берём полные комнаты до среза стен, чтобы ось не смещалась при вращении.
+        if self.floors:
+            groups = (section.groups for y, sections in self.floors.items()
+                      if self.floor_y is None or y == self.floor_y
+                      for mask, section in sections.items() if mask != MONSTER_LAYER)
+        else:
+            groups = (self.groups,)
+        for group in groups:
+            for kind in self.highlighted:
+                yield from group.get(kind, ())
+
+    def recenter(self):
+        self.origin = None
+        self.pending_fit = None
+        self.pivot = self.center
+        if self.highlighted:
+            blocks = list(self.highlighted_blocks())
+            if blocks:
+                self.pivot = model_center(blocks)
+
+    def fit_highlight(self):
+        """Вписываем проекцию выбранных комнат с учётом размеров блоков."""
+        if not self.highlighted:
+            return
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+        cx, cy, cz = self.pivot
+        half_width = half_height = 0
+        for x, y, z, *_ in self.highlighted_blocks():
+            x, y, z = x-cx, y-cy, z-cz
+            half_width = max(half_width, abs(x*c - z*s))
+            half_height = max(half_height, abs((x*s + z*c)*sp - y*cp))
+        if half_width or half_height or self.selected:
+            width = abs(c) + abs(s)
+            self.pending_fit = (2*half_width + width, 2*half_height + width*abs(sp) + abs(cp))
+            self.redraw()
 
     def reset(self, *_):
         self.yaw, self.pitch = self.default_angles
         self.zoom = 1
-        self.origin = None
+        self.recenter()
         self.redraw()
 
     def highlight(self, kinds):
-        self.selected = [block for kind in kinds for block in self.groups[kind]]
+        kinds = tuple(kinds)
+        if kinds != self.highlighted:
+            self.highlighted = kinds
+            self.recenter()
+        self.selected = [block for kind in self.highlighted for block in self.groups[kind]]
         self.redraw()
 
     @staticmethod
     def prepare_blocks(blocks, groups=None, *, stage=None):
         """Подготовка модели без обращения к GTK из фонового потока."""
-        def shaded(x, y, z, mask, rgb):
-            light = (0.94 + ((x * 37 ^ y * 17 ^ z * 73) % 13) / 100) / 255
-            return x, y, z, mask, tuple(c * light for c in rgb)
+        def shaded(x, y, z, mask, rgb, texture):
+            if isinstance(mask, list):
+                # Named materials allow separate textures per face on furniture.
+                for dx, dy, dz, faces, tint in mask:
+                    if isinstance(tint, str):
+                        yield x+dx, y+dy, z+dz, faces, tuple(c/255 for c in block_color(tint)), block_texture(tint)
+                        continue
+                    color = rgb if tint is None else tint
+                    yield x+dx, y+dy, z+dz, faces, tuple(c/255 for c in color), texture if tint is None else PLAIN
+                return
+            variation = (x * 37 ^ y * 17 ^ z * 73) % 13 - 6
+            light = (1 + variation / (500 if texture in LOW_VARIATION else 100)) / 255
+            color = tuple(c * light for c in rgb)
+            if mask >> FACE_BITS:
+                for dx, dy, dz, faces in shape_parts(mask >> FACE_BITS):
+                    yield x+dx, y+dy, z+dz, faces, color, texture
+            else:
+                yield x, y, z, mask, color, texture
 
         highlights = defaultdict(list)
         center, diameter = (0, 0, 0), 1
-        model = [shaded(x, y, z, mask, block_color(material))
-                 for x, y, z, mask, material in blocks]
+        plants = {(x, y, z): material for x, y, z, _, material in blocks if material in SPRITE_MATERIALS}
+
+        def plant(x, y, z):
+            material = plants[x, y, z]
+            if material == "tall_grass" and plants.get((x, y-1, z)) == material:
+                material = "tall_grass_top"
+            # Keep both halves aligned and break up the grid of identical tufts.
+            dx = ((x * 37 ^ z * 73) % 7 - 3) / 32
+            dz = ((x * 17 ^ z * 31) % 7 - 3) / 32
+            if material in ("cobweb", "cave_vines") or material.startswith("pointed_dripstone"):
+                dx = dz = 0
+            return x+dx, y, z+dz, 31, (1, 1, 1), PLANT_IDS[material]
+
+        def render(faces):
+            for x, y, z, mask, material in faces:
+                if material in SPRITE_MATERIALS:
+                    yield plant(x, y, z)
+                else:
+                    yield from shaded(x, y, z, mask, block_color(material), block_texture(material))
+
+        model = list(render(blocks))
         if stage:
             stage(98, "Предпросмотр · размеры модели")
         if model:
             # Fit the rotation sphere once, independently of the camera angles.
-            def midpoint(axis):
-                values = [block[axis] for block in model]
-                return (min(values) + max(values)) / 2
-
-            center = tuple(midpoint(axis) for axis in range(3))
+            center = model_center(model)
             radius = max(math.dist(block[:3], center) for block in model)
             diameter = 2 * radius + math.sqrt(3)
         if stage:
-            stage(99, "Предпросмотр · подсветка помещений")
+            stage(99, "Предпросмотр · выделение помещений")
         for kind, faces in (groups or {}).items():
-            color = ROOM_STYLES[kind][1]
-            rgb = tuple(int(color[i:i+2], 16) for i in (1, 3, 5))
-            highlights[kind] = [shaded(*face, rgb) for face in faces]
+            highlights[kind].extend(render(faces))
         return model, highlights, center, diameter
 
     def entrance_angles(self):
@@ -392,9 +1218,46 @@ class MazeView:
                 return yaw + fallback, pitch
         return yaw + min(candidates, key=rank), pitch
 
-    def set_prepared(self, prepared, markers=None):
+    @classmethod
+    def prepare_sections(cls, inside, inventories=None):
+        sections = {}
+        for direction, rooms in inside.items():
+            blocks, levels = [], array("H")
+            ranges = {}
+            targets = []
+            for kind, layer in rooms.items():
+                start = len(levels)
+                for x, y, z, mask, level, material, *extra in layer:
+                    if inventories and material.endswith("chest") and (x, y, z) in inventories:
+                        extra = [inventories[x, y, z]]
+                    if extra:
+                        targets.append((kind, len(levels), len(levels)+len(mask), material, extra[0]))
+                    blocks.append((x, y, z, mask, material))
+                    # All parts of a furnishing share its anchor cell's light.
+                    if isinstance(mask, list):
+                        count = len(mask)
+                    elif mask >> FACE_BITS:
+                        count = len(shape_parts(mask >> FACE_BITS))
+                    else:
+                        count = 1
+                    levels.extend([level] * count)
+                ranges[kind] = (start, len(levels))
+            model, *_ = cls.prepare_blocks(blocks)
+            sections[int(direction)] = Section(model, ranges, levels, tuple(targets))
+        return sections
+
+    def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None):
         self.blocks, self.groups, self.center, self.diameter = prepared
+        self.exterior = self.blocks, self.groups
+        self.floors = floors or ({0: sections} if sections else {})
+        self.floor_y = None
+        self.focus = []
+        self.cut = None
+        self.highlighted = ()
+        self.has_cutouts = any(block[-1] in CUTOUTS for block in self.blocks)
         self.selected = []
+        room_zoom = max(1, self.diameter / room_diameter) if room_diameter else 16
+        self.max_zoom = room_zoom * self.zoom_step**6
         self.markers = markers or {}
         self.default_angles = self.entrance_angles()
         self.reset()
@@ -404,96 +1267,376 @@ class MazeView:
 
     def press(self, area, event):
         if event.button == 1:
-            # Keep the grabbed edge moving with the pointer throughout this drag.
+            if event.type == self.double_click:
+                self.reset()
+            elif self.blocks or self.focus:
+                self.pressed_monster = self.monster_at(event.x, event.y)
+                self.origin = (1, event.x, event.y, *self.pivot)
+        elif event.button == 3:
             direction = 1 if event.y < area.get_allocated_height() / 2 else -1
-            self.origin = event.x, event.y, self.yaw, self.pitch, direction
+            if self.pitch < 0:
+                direction = -direction
+            self.origin = (3, event.x, event.y, self.yaw, self.pitch, direction)
 
     def release(self, area, event):
-        if event.button == 1:
+        if self.origin and event.button == self.origin[0]:
             self.origin = None
+            if event.button == 1 and self.pressed_monster:
+                text, self.pressed_monster = self.pressed_monster, None
+                if text == self.monster_at(event.x, event.y):
+                    self.pin_monster(area, event.x, event.y, text)
+
+    def clear_hover(self):
+        if self.hover_timer:
+            from gi.repository import GLib
+            GLib.source_remove(self.hover_timer)
+            self.hover_timer = None
+        self.hover_text = None
+        if self.monster_popover and not self.monster_popover.get_modal():
+            self.monster_popover.destroy()
+            self.monster_popover = None
+
+    def hover_monster(self, area, x, y):
+        if self.monster_popover and self.monster_popover.get_modal():
+            return
+        text = self.monster_at(x, y)
+        self.hover_point = (x, y)
+        if text == self.hover_text:
+            return
+        self.clear_hover()
+        if text:
+            from gi.repository import GLib
+            self.hover_text = text
+
+            def show():
+                self.hover_timer = None
+                if not self.origin:
+                    self.show_monster(area, *self.hover_point, text, pinned=False)
+                return GLib.SOURCE_REMOVE
+
+            self.hover_timer = GLib.timeout_add(350, show)
+
+    def pin_monster(self, area, x, y, text):
+        if self.monster_popover and self.hover_text == text:
+            self.monster_popover.get_window().set_pass_through(False)
+            self.monster_popover.set_modal(True)
+            self.hover_text = None
+        else:
+            self.clear_hover()
+            self.show_monster(area, x, y, text, pinned=True)
+
+    def show_monster(self, area, x, y, text, *, pinned):
+        from gi.repository import Gdk, Gtk
+
+        popover = Gtk.Popover.new(area)
+        self.monster_popover = popover
+        popover.set_modal(pinned)
+        point = Gdk.Rectangle()
+        point.x, point.y, point.width, point.height = int(x), int(y)-5, 1, 11
+        popover.set_pointing_to(point)
+        popover.add(monster_card(text))
+
+        def closed(widget):
+            if self.monster_popover is widget:
+                self.monster_popover = None
+                self.hover_text = None
+            widget.destroy()
+
+        popover.connect("closed", closed)
+        if pinned:
+            popover.popup()
+        else:
+            # При анимации открытия карточка попадает под указатель и
+            # вызывает leave-notify у превью ещё до окончания анимации.
+            popover.realize()
+            popover.get_window().set_pass_through(True)
+            popover.show()
 
     def drag(self, area, event):
-        if self.origin:
-            x, y, yaw, pitch, direction = self.origin
-            self.yaw = yaw + direction * (event.x - x) * 0.009
-            self.pitch = min(1.54, max(0.04, pitch + (event.y - y) * 0.008))
+        if not self.origin:
+            self.hover_monster(area, event.x, event.y)
+        else:
+            button, x, y, *start = self.origin
+            dx, dy = event.x - x, event.y - y
+            if button == 1:
+                if self.pressed_monster:
+                    if not area.drag_check_threshold(int(x), int(y), int(event.x), int(event.y)):
+                        return
+                    self.pressed_monster = None
+                # Invert the screen displacement in the plane through the pivot.
+                scale = self.scale(area.get_allocated_width(), area.get_allocated_height())
+                if not scale:
+                    return
+                u, v = dx/scale, dy/scale
+                c, s = math.cos(self.yaw), math.sin(self.yaw)
+                cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+                cx, cy, cz = start
+                self.pivot = cx - u*c - v*s*sp, cy + v*cp, cz + u*s - v*c*sp
+            else:
+                yaw, pitch, direction = start
+                self.yaw = yaw + direction * dx * 0.009
+                self.pitch = min(math.pi/2, max(-math.pi/2, pitch + dy * 0.008))
             self.redraw(area)
 
     def scroll(self, area, event):
         from gi.repository import Gdk
         delta = event.delta_y if event.direction == Gdk.ScrollDirection.SMOOTH else (
             -1 if event.direction == Gdk.ScrollDirection.UP else 1)
-        self.zoom = min(6, max(0.25, self.zoom * 1.15 ** -delta))
+        self.zoom = min(self.max_zoom, max(0.25, self.zoom * self.zoom_step ** -delta))
+        if math.isclose(self.zoom, self.max_zoom):
+            self.zoom = self.max_zoom
+        if self.origin and self.origin[0] == 1:
+            self.origin = (1, event.x, event.y, *self.pivot)
         self.redraw(area)
         return True
 
     def draw(self, area, cr):
-        if not self.blocks:
+        if not self.blocks and not self.focus:
             return
         width, height = area.get_allocated_width(), area.get_allocated_height()
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         sx, sz = (1 if s >= 0 else -1), (1 if c >= 0 else -1)
-        # Project unit edges and sort voxel centres from back to front.
+        # Project box edges and sort centres from back to front.
+        scale = self.scale(width, height)
+        detail = round(texture_detail(scale) * 8) / 8
+        use_textures = detail or self.has_cutouts
+        if use_textures:
+            import cairo
+
         dx, dz = (sx*c, sx*s*sp), (-sz*s, sz*c*sp)
         dy = (0, -cp)
-        faces = []
-        for bit, normal, a, b, shade in (
-            (1 if sx > 0 else 2, dx, dy, dz, 0.64),
-            (4 if sz > 0 else 8, dz, dx, dy, 0.81),
-            (16, dy, dx, dz, 1.0),
-        ):
-            left = (normal[0] - a[0] - b[0]) / 2
-            top = (normal[1] - a[1] - b[1]) / 2
-            faces.append((bit, left, top, a, b, shade))
-        def project(blocks):
-            for x, y, z, mask, color in blocks:
-                depth = x*s + z*c
-                yield depth*cp + y*sp, x*c - z*s, depth*sp - y*cp, mask, color
 
-        projected = sorted(project(self.blocks))
-        scale = self.scale(width, height)
-        x, y, z = self.center
+        def make_faces(dx, dy, dz, textured, custom=False, upper=sp >= 0):
+            faces = []
+            for bit, normal, a, b, shade in (
+                (1 if sx > 0 else 2, dx, dz, dy, 0.64),
+                (4 if sz > 0 else 8, dz, dx, dy, 0.81),
+                (16, dy, dx, dz, 1.0) if upper else (32, (-dy[0], -dy[1]), dx, dz, 0.55),
+            ):
+                left = (normal[0] - a[0] - b[0]) / 2
+                top = (normal[1] - a[1] - b[1]) / 2
+                if abs(a[0]*b[1] - a[1]*b[0]) < 1e-8:
+                    continue
+                inverse = None
+                if textured:
+                    # Map projected unit edges back to texels, even on rotated faces.
+                    if not custom and detail and abs(a[0]*b[1] - a[1]*b[0]) * scale < 1:
+                        continue
+                    inverse = cairo.Matrix(a[0]/16, a[1]/16, b[0]/16, b[1]/16)
+                    inverse.invert()
+                    # dx and dz point towards the camera. Keep the texture fixed
+                    # in world coordinates when either projected axis flips.
+                    flip_u = sz if bit in (1, 2) else sx
+                    flip_v = sz if bit in (16, 32) else 1
+                    uv = cairo.Matrix(flip_u, 0, 0, flip_v, 8*(1-flip_u), 8*(1-flip_v))
+                    inverse = inverse.multiply(uv)
+                faces.append((bit, left, top, a, b, shade, inverse))
+            return faces
+
+        faces = make_faces(dx, dy, dz, use_textures)
+
+        @lru_cache(maxsize=256)
+        def box_faces(mask, textured):
+            def scaled(edge, shift):
+                size = (1 + ((mask >> shift) & 31)) / 16
+                return edge[0]*size, edge[1]*size
+            if mask & TILTED:
+                def project_axis(axis, shift):
+                    x, y, z = axis
+                    depth = x*s + z*c
+                    edge = scaled((x*c-z*s, depth*sp-y*cp), shift)
+                    return edge, depth*cp+y*sp >= 0
+
+                right, up, forward = torch_axes(mask & 3)
+                a, right_visible = project_axis(right, 6)
+                b, upper = project_axis(up, 11)
+                d, front_visible = project_axis(forward, 16)
+                if not right_visible:
+                    a = -a[0], -a[1]
+                if not front_visible:
+                    d = -d[0], -d[1]
+                return make_faces(a, b, d, False, upper=upper)
+            return make_faces(scaled(dx, 6), scaled(dy, 11), scaled(dz, 16), textured, custom=True)
+
+        def draw_plant(u, v, texture, tint):
+            if cp < 1e-8:
+                return
+            import cairo
+            for sign in (-1, 1):
+                # Two diagonal planes, with the bottom edge resting on the lawn.
+                du, dv = 0.9*(c-sign*s), 0.9*(s+sign*c)*sp
+                if abs(du) < 1e-6:
+                    continue
+                cr.save()
+                cr.transform(cairo.Matrix(du/16, dv/16, 0, -cp/16,
+                                          u-du/2, v+(cp-dv)/2))
+                cr.set_source(cairo_plant(texture, tint))
+                cr.rectangle(0, 0, 16, 16)
+                cr.fill()
+                cr.restore()
+
+        cx, cy, cz = self.pivot
+        half_width, half_height = width/(2*scale) + 1, height/(2*scale) + 1
+
+        def project(blocks):
+            for x, y, z, mask, color, texture in blocks:
+                # Position each railing part within the original block texture.
+                crop = None
+                if (detail or texture in CUTOUTS) and texture and mask & BOX:
+                    crop = tuple((1 + ((mask >> shift) & 31), 8 + 16*(v-round(v)))
+                                 for v, shift in zip((x, y, z), (6, 11, 16)))
+                x, y, z = x-cx, y-cy, z-cz
+                depth = x*s + z*c
+                u, v = x*c - z*s, depth*sp - y*cp
+                if abs(u) <= half_width and abs(v) <= half_height:
+                    yield depth*cp + y*sp, u, v, mask, color, texture, crop
+
         cr.save()
         cr.translate(width/2, height/2)
         cr.scale(scale, scale)
-        cr.translate(z*s - x*c, y*cp - (x*s + z*c)*sp)
         cr.set_line_width(0.55 / scale)
+
         def paint(layer):
-            for _, u, v, mask, (r, g, b) in layer:
-                for bit, left, top, edge, side, shade in faces:
-                    if mask & bit:
+            for _, u, v, mask, rgb, texture, crop in layer:
+                if texture in SPRITES:
+                    draw_plant(u, v, texture, rgb)
+                    continue
+                r, g, b = rgb
+                custom = mask & BOX
+                part = 0 if custom else mask >> FACE_BITS
+                if part:
+                    ox, oy, oz = OCTANTS[part-1]
+                    cr.save()
+                    cr.translate(u, v)
+                    cr.scale(0.5, 0.5)
+                    cr.set_line_width(1.1 / scale)
+                    u = v = 0
+                geometry = box_faces(mask, crop is not None) if custom else faces
+                for bit, left, top, edge, side, shade, inverse in geometry:
+                    if mask & TILTED or mask & bit:
                         cr.move_to(u + left, v + top)
                         cr.rel_line_to(*edge)
                         cr.rel_line_to(*side)
                         cr.rel_line_to(-edge[0], -edge[1])
                         cr.close_path()
-                        cr.set_source_rgb(r*shade, g*shade, b*shade)
+                        if texture and inverse is not None and (detail or texture in CUTOUTS):
+                            pattern = cairo_tile(texture, rgb, 1.0 if mask & EMISSIVE else shade, detail)
+                            matrix = cairo.Matrix(*inverse)
+                            if part:
+                                # Sample the corresponding quarter of the block texture.
+                                tx = oz if bit in (1, 2) else ox
+                                ty = oz if bit in (16, 32) else oy
+                                matrix = matrix.multiply(cairo.Matrix(0.5, 0, 0, 0.5, tx*8, ty*8))
+                            elif crop:
+                                w, tx = crop[2 if bit in (1, 2) else 0]
+                                h, ty = crop[2 if bit in (16, 32) else 1]
+                                matrix = matrix.multiply(cairo.Matrix(w/16, 0, 0, h/16, tx-w/2, ty-h/2))
+                            matrix.translate(-u-left, -v-top)
+                            pattern.set_matrix(matrix)
+                            cr.set_source(pattern)
+                        else:
+                            if mask & EMISSIVE:
+                                shade = 1.0
+                            cr.set_source_rgb(r*shade, g*shade, b*shade)
                         cr.fill_preserve()
                         cr.stroke()
+                if part:
+                    cr.restore()
 
-        if self.selected:
-            cr.push_group()
-            paint(projected)
-            cr.pop_group_to_source()
-            cr.paint_with_alpha(0.32)
-            paint(sorted(project(self.selected)))
-        else:
-            paint(projected)
+        # Apply opacity once where the dimmed floor overlaps the rest of the maze.
+        for opacity, layers in groupby(self.render_layers(), key=lambda layer: layer[2]):
+            if opacity < 1:
+                cr.push_group()
+            for _, blocks, _ in layers:
+                paint(sorted(project(blocks)))
+            if opacity < 1:
+                cr.pop_group_to_source()
+                cr.paint_with_alpha(opacity)
 
         cr.restore()
         self.draw_labels(area, cr)
 
+    def monster_at(self, x, y):
+        if not self.monster_hits or not self.monster_tooltip:
+            return None
+        import cairo
+        hit = cairo.Context(cairo.RecordingSurface(cairo.CONTENT_ALPHA, None))
+        hit.set_line_width(5)
+        for _, bounds, path, mob, data in self.monster_hits:
+            left, top, right, bottom = bounds
+            if left-3 <= x <= right+3 and top-3 <= y <= bottom+3:
+                hit.new_path()
+                hit.append_path(path)
+                if hit.in_fill(x, y) or hit.in_stroke(x, y):
+                    return self.monster_tooltip(mob, data)
+        return None
+
+    def draw_monsters(self, cr, angles, scale, width, height):
+        hits = []
+        for floor, sections in self.floors.items():
+            if self.floor_y is not None and floor != self.floor_y:
+                continue
+            for mask, section in sections.items():
+                if self.cut is not None and mask and mask & self.cut == mask:
+                    continue
+                for kind, start, end, mob, data in section.targets:
+                    if self.selected and kind not in self.highlighted:
+                        continue
+                    depth = silhouette(cr, section.blocks[start:end], self.pivot, angles, scale, width, height)
+                    if depth != -math.inf:
+                        hits.append((depth, cr.path_extents(), cr.copy_path(), mob, data))
+        self.monster_hits = sorted(hits, key=lambda entry: entry[0], reverse=True)
+        if hits:
+            cr.new_path()
+            for _, _, path, _, _ in hits:
+                cr.append_path(path)
+            outline(cr)
+
     def draw_labels(self, area, cr):
-        if not self.blocks or not self.markers:
+        if not self.blocks and not self.focus:
             return
         width, height = area.get_allocated_width(), area.get_allocated_height()
         scale = self.scale(width, height)
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
-        cx, cy, cz = self.center
+        cx, cy, cz = self.pivot
+        if self.inside and self.monsters and self.floors:
+            self.draw_monsters(cr, (c, s, cp, sp), scale, width, height)
         labels = []
+        if min(width, height) >= 120:
+            cr.save()
+            cr.translate(width/2, height/2)
+            cr.select_font_face("Sans", 0, 1)
+            cr.set_font_size(11)
+            for letter, du, dv, color in (
+                ("X", c, s*sp, (0.90, 0.25, 0.21)),
+                ("Y", 0, -cp, (0.20, 0.70, 0.30)),
+                ("Z", -s, c*sp, (0.23, 0.51, 0.96)),
+            ):
+                cr.move_to(0, 0)
+                cr.line_to(29*du, 29*dv)
+                cr.set_source_rgba(1, 1, 1, 0.24)
+                cr.set_line_width(3)
+                cr.stroke_preserve()
+                cr.set_source_rgba(*color, 0.56)
+                cr.set_line_width(1.5)
+                cr.stroke()
+                length = math.hypot(du, dv)
+                if length > 0.12:
+                    radius = 29 + 9/length
+                    cr.move_to(radius*du-4, radius*dv+4)
+                    cr.text_path(letter)
+                    cr.set_source_rgba(1, 1, 1, 0.40)
+                    cr.set_line_width(2)
+                    cr.stroke_preserve()
+                    cr.set_source_rgba(*color, 0.72)
+                    cr.fill()
+            cr.restore()
+            labels.append((width/2, height/2, 44))
         for role, (x, y, z) in self.markers.items():
+            if self.floor_y is not None and min(self.floors, key=lambda h: abs(h+0.5-y)) != self.floor_y:
+                continue
             x, y, z = x - cx, y - cy, z - cz
             u = width/2 + scale * (x*c - z*s)
             v = height/2 + scale * ((x*s + z*c)*sp - y*cp)

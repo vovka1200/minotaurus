@@ -3,6 +3,8 @@ import ctypes as ct
 from array import array
 import math
 
+from .maze_preview import SPRITES, TEXELS, TEXTURES, texture_detail
+
 gl = ct.CDLL("libGL.so.1")
 gl.glCreateProgram.restype = gl.glCreateShader.restype = ct.c_uint
 gl.glGetString.restype = ct.c_char_p
@@ -11,11 +13,15 @@ gl.glBufferData.argtypes = [ct.c_uint, ct.c_ssize_t, ct.c_void_p, ct.c_uint]
 VERTEX = """#version 330 core
 layout(location=0) in vec4 block;
 layout(location=1) in vec3 color;
+layout(location=2) in float tile;
+uniform int firstPlant;
 uniform vec3 center;
 uniform vec4 camera; // cos yaw, sin yaw, cos pitch, sin pitch
 uniform vec3 scale;
 uniform float opacity;
 out vec4 tint;
+out vec2 texcoord;
+flat out int kind;
 
 const vec2 corners[6] = vec2[6](
     vec2(-1,-1), vec2(1,-1), vec2(1,1),
@@ -25,22 +31,78 @@ void main() {
     float c = camera.x, s = camera.y, cp = camera.z, sp = camera.w;
     // Each instance is one voxel. Only its three camera-facing sides can show.
     int face = gl_VertexID / 6;
-    int bit = face == 0 ? (s >= 0 ? 1 : 2) : face == 1 ? (c >= 0 ? 4 : 8) : 16;
+    int bit = face == 0 ? (s >= 0 ? 1 : 2) : face == 1 ? (c >= 0 ? 4 : 8) : (sp >= 0 ? 16 : 32);
     vec2 uv = corners[gl_VertexID % 6];
     vec3 offset = face == 0 ? vec3(sign(s), uv) :
-                  face == 1 ? vec3(uv, sign(c)) : vec3(uv.x, 1, uv.y);
+                  face == 1 ? vec3(uv, sign(c)) : vec3(uv.x, sp >= 0 ? 1.0 : -1.0, uv.y);
+    kind = int(tile);
+    int part = (int(block.w) >> 6) - 1;
+    vec3 local = offset;
+    float localUp = sp;
+    bool tilted = (int(block.w) & (1 << 23)) != 0;
+    if ((int(block.w) & (1 << 21)) != 0) {
+        // Furniture dimensions in sixteenths, packed by interior.box.
+        ivec3 sizes = (ivec3(int(block.w)) >> ivec3(6,11,16)) & ivec3(31);
+        offset *= (vec3(sizes) + 1.0) / 16.0;
+        if (tilted) {
+            // Same local basis as interior.torch_axes, ordered S, W, N, E.
+            const vec2 dirs[4] = vec2[4](vec2(0,1), vec2(-1,0), vec2(0,-1), vec2(1,0));
+            vec2 d = dirs[int(block.w) & 3];
+            const float a = radians(22.5);
+            mat3 axes = mat3(vec3(d.y, 0, -d.x),
+                             vec3(d.x*sin(a), cos(a), d.y*sin(a)),
+                             vec3(d.x*cos(a), -sin(a), d.y*cos(a)));
+            vec3 eye = transpose(axes) * vec3(s*cp, sp, c*cp);
+            localUp = eye.y;
+            int axis = face == 0 ? 0 : face == 1 ? 2 : 1;
+            offset[axis] = sign(eye[axis]) * (float(sizes[axis])+1.0) / 16.0;
+            offset = axes * offset;
+        }
+        local = offset + 2.0 * (block.xyz - round(block.xyz));
+    } else if (part >= 0) {
+        offset *= 0.5;
+        local = offset + vec3(part & 1, (part >> 1) & 1, (part >> 2) & 1) - 0.5;
+    }
+    texcoord = face == 0 ? local.zy : face == 1 ? local.xy : local.xz;
+    bool plant = kind >= firstPlant;
+    if (plant) {
+        offset = vec3(0.9*uv.x, uv.y, (face == 0 ? 0.9 : -0.9)*uv.x);
+        texcoord = uv;
+        bit = face == 2 ? 0 : 1;
+    }
+    texcoord = 0.5 * (texcoord + 1.0);
     vec3 p = block.xyz - center + 0.5 * offset;
     float depth = p.x*s + p.z*c;
     vec3 projected = vec3(p.x*c - p.z*s, p.y*cp - depth*sp, -depth*cp - p.y*sp);
-    gl_Position = (int(block.w) & bit) == 0 ? vec4(2,2,2,1) : vec4(projected * scale, 1);
-    float shade = face == 0 ? 0.64 : face == 1 ? 0.81 : 1.0;
+    gl_Position = !tilted && (int(block.w) & bit) == 0 ? vec4(2,2,2,1) : vec4(projected * scale, 1);
+    float shade = plant ? 1.0 : face == 0 ? 0.64 : face == 1 ? 0.81 : (localUp >= 0 ? 1.0 : 0.55);
+    if ((int(block.w) & (1 << 22)) != 0) shade = 1.0; // Emissive parts
     tint = vec4(color * shade * opacity, opacity);
 }
 """
 FRAGMENT = """#version 330 core
 in vec4 tint;
+in vec2 texcoord;
+flat in int kind;
+uniform sampler2D tiles;
+uniform float detail;
+uniform int firstPlant;
 out vec4 pixel;
-void main() { pixel = tint; }
+void main() {
+    pixel = tint;
+    if (kind != 0) {
+        ivec2 pos = clamp(ivec2(texcoord * 16.0), 0, 15);
+        pos.y += kind * 16;
+        vec4 sampleColor = texelFetch(tiles, pos, 0);
+        if (sampleColor.a < 0.5) discard;
+        if (kind >= firstPlant) {
+            if (all(equal(tint.rgb, vec3(tint.a)))) pixel.rgb *= sampleColor.rgb;
+            return;
+        }
+        vec3 light = sampleColor.rgb * (255.0 / 128.0);
+        pixel.rgb = min(vec3(tint.a), tint.rgb * mix(vec3(1.0), light, detail));
+    }
+}
 """
 
 ARRAY_BUFFER = 0x8892
@@ -80,15 +142,26 @@ class Renderer:
     def __init__(self):
         self.program = program()
         self.locations = {key: gl.glGetUniformLocation(self.program, key.encode())
-                          for key in ("center", "camera", "scale", "opacity")}
+                          for key in ("center", "camera", "scale", "opacity", "detail", "tiles", "firstPlant")}
+        self.tiles = ct.c_uint()
+        gl.glGenTextures(1, ct.byref(self.tiles))
+        gl.glActiveTexture(0x84C0)
+        gl.glBindTexture(0x0DE1, self.tiles)
+        gl.glTexParameteri(0x0DE1, 0x2801, 0x2600)  # Nearest, no mipmaps
+        atlas = bytes(c for tile in TEXELS for r, g, b in tile for c in (r, g, b, 255 if r else 0))
+        atlas += b"".join(SPRITES.values())
+        gl.glTexImage2D(0x0DE1, 0, 0x8058, 16, 16*(len(TEXTURES)+len(SPRITES)), 0,
+                        0x1908, 0x1401, ct.c_char_p(atlas))
+        gl.glBindTexture(0x0DE1, 0)
         self.vao = ct.c_uint()
-        self.buffers = (ct.c_uint * 2)()
+        self.buffers = (ct.c_uint * 3)()
         gl.glGenVertexArrays(1, ct.byref(self.vao))
-        gl.glGenBuffers(2, self.buffers)
-        self.uploaded = [None, None]
+        gl.glGenBuffers(len(self.buffers), self.buffers)
+        self.uploaded = [None] * len(self.buffers)
 
     def close(self):
-        gl.glDeleteBuffers(2, self.buffers)
+        gl.glDeleteTextures(1, ct.byref(self.tiles))
+        gl.glDeleteBuffers(len(self.buffers), self.buffers)
         gl.glDeleteVertexArrays(1, ct.byref(self.vao))
         gl.glDeleteProgram(self.program)
 
@@ -97,13 +170,13 @@ class Renderer:
         # set_blocks and highlight replace their lists on every change.
         if self.uploaded[index] is not blocks:
             data = array("f")
-            for x, y, z, mask, rgb in blocks:
-                data.extend((x, y, z, mask, *rgb))
+            for x, y, z, mask, rgb, texture in blocks:
+                data.extend((x, y, z, mask, *rgb, texture))
             gl.glBufferData(ARRAY_BUFFER, len(data)*4, data.buffer_info()[0], 0x88E4)
             self.uploaded[index] = blocks
-        for location, size, offset in ((0, 4, 0), (1, 3, 16)):
+        for location, size, offset in ((0, 4, 0), (1, 3, 16), (2, 1, 28)):
             gl.glEnableVertexAttribArray(location)
-            gl.glVertexAttribPointer(location, size, 0x1406, 0, 28, ct.c_void_p(offset))
+            gl.glVertexAttribPointer(location, size, 0x1406, 0, 32, ct.c_void_p(offset))
             gl.glVertexAttribDivisor(location, 1)
         gl.glUniform1f(self.locations["opacity"], ct.c_float(opacity))
         gl.glDrawArraysInstanced(0x0004, 0, 18, len(blocks))
@@ -116,19 +189,27 @@ class Renderer:
         gl.glEnable(0x0B71)  # Depth test
         gl.glClearColor(*([ct.c_float(0)]*4))
         gl.glClear(0x4000 | DEPTH_BUFFER)
-        if view.blocks:
+        if view.blocks or view.focus:
             gl.glUseProgram(self.program)
             gl.glBindVertexArray(self.vao)
             scale = 2 * view.scale(w, h)
-            gl.glUniform3f(self.locations["center"], *map(ct.c_float, view.center))
+            gl.glUniform3f(self.locations["center"], *map(ct.c_float, view.pivot))
             gl.glUniform4f(self.locations["camera"], *map(ct.c_float, (
                 math.cos(view.yaw), math.sin(view.yaw), math.cos(view.pitch), math.sin(view.pitch))))
+            # Keep the entire model inside the depth range when orbiting off-centre.
+            depth_radius = view.diameter/2 + math.dist(view.pivot, view.center)
             gl.glUniform3f(self.locations["scale"], *map(ct.c_float, (
-                scale/w, scale/h, 2/view.diameter)))
-            self.layer(0, view.blocks, 0.32 if view.selected else 1)
-            if view.selected:
-                gl.glClear(DEPTH_BUFFER)
-                self.layer(1, view.selected, 1)
+                scale/w, scale/h, 1/depth_radius)))
+            gl.glActiveTexture(0x84C0)
+            gl.glBindTexture(0x0DE1, self.tiles)
+            gl.glUniform1i(self.locations["tiles"], 0)
+            gl.glUniform1i(self.locations["firstPlant"], len(TEXTURES))
+            gl.glUniform1f(self.locations["detail"], ct.c_float(texture_detail(scale/2)))
+            for index, blocks, opacity in view.render_layers():
+                if index:
+                    gl.glClear(DEPTH_BUFFER)
+                self.layer(index, blocks, opacity)
+            gl.glBindTexture(0x0DE1, 0)
             gl.glBindVertexArray(0)
             gl.glBindBuffer(ARRAY_BUFFER, 0)
             gl.glUseProgram(0)

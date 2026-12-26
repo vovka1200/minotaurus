@@ -31,17 +31,20 @@ class StartChestTests(unittest.TestCase):
             self.assertTrue(chest.startswith(f"setblock {pos} minecraft:chest["))
             self.assertEqual(re.findall(r'id:"minecraft:(\w+)",count:(\d+)', chest), [
                 ("iron_sword", "1"), ("bow", "1"), ("arrow", "10"), ("apple", "1"),
-                ("potion", "1"), ("written_book", "1"),
+                ("potion", "1"), ("redstone_torch", "1"), ("written_book", "1"),
             ])
             self.assertIn('potion:"minecraft:healing"', chest)
             self.assertIn('author:"Минотавр"', chest)
-            self.assertIn("Этажей в моём доме — 2", chest)
+            self.assertIn("Числом их — два", chest)
+            self.assertEqual("ловушек" in chest, any("minecraft:dispenser[" in line for line in lines))
             self.assertIn(poem["rooms"]["warehouse"], chest)
             self.assertIn(poem["rooms"]["library"], chest)
             self.assertNotIn(poem["rooms"]["forge"], chest)
+            pages, _ = json.JSONDecoder().raw_decode(chest.split("pages:", 1)[1])
+            text = "\n".join(pages)
             for mob, verse in poem["monsters"].items():
                 summoned = any(f"summon minecraft:{mob} " in line for line in lines)
-                self.assertEqual(verse in chest, summoned, mob)
+                self.assertEqual(verse in text, summoned, mob)
             self.assertIn(poem["monsters"]["witch"], chest)
             self.assertTrue(any(f"if block {pos} minecraft:chest" in line
                                 and maze.START_CHEST_NAME in line
@@ -51,11 +54,58 @@ class StartChestTests(unittest.TestCase):
     def test_poem_without_monsters(self):
         rooms = [{"type": "treasury", "floor_y": 0}]
         book = maze._labyrinth_book(rooms, set())
-        self.assertIn("Стражей на бой я не звал", book["pages"][-2])
-        self.assertIn("Этажей в моём доме — 1", book["pages"][0])
+        text = "\n".join(book["pages"])
+        self.assertIn("Стражей на бой я не звал", text)
+        self.assertIn("Ярус один", text)
+        self.assertNotIn("Ярус за ярусом", text)
         poem = json.loads((maze.BOOKS_DIR / "labyrinth.json").read_text(encoding="utf-8"))
         self.assertFalse(set(maze.MAZE_ROOM_TYPES) - poem["rooms"].keys())
         self.assertEqual(set(poem["monsters"]), set(maze.MONSTER_LABELS))
+
+    def test_poem_traps(self):
+        for dungeon, mobs in product((False, True), (set(), {"witch"})):
+            rooms = [dict(type="corridor_type1", dungeon=dungeon)]
+            for traps in (False, True):
+                pages = maze._labyrinth_book(rooms, mobs, traps=traps)["pages"]
+                warnings = [page for page in pages if "ловушек" in page]
+                self.assertEqual(len(warnings), int(traps))
+                if traps:
+                    self.assertIn("Дрогнет под пяткою твердь", warnings[0])
+                    self.assertIn("пернатая кара", warnings[0])
+
+    def test_poem_floor_count(self):
+        for count, words in ((12, "двенадцать"), (20, "двадцать"), (35, "тридцать пять")):
+            rooms = [dict(type="library", floor_y=7 * i) for i in range(count)]
+            pages = maze._labyrinth_book(rooms, set())["pages"]
+            self.assertIn(f"Числом их — {words},", "\n".join(pages))
+
+    def test_minotaur_meeting(self):
+        for dungeon in (False, True):
+            room = dict(type=maze.MINOTAUR_YARD, dungeon=dungeon)
+            pages = maze._labyrinth_book([room], {"ravager"})["pages"]
+            self.assertEqual("Гелиос" in pages[-6], not dungeon)
+            self.assertEqual("Слёзы роняет и камень" in pages[-6], dungeon)
+            self.assertIn("В сердце моего дома встречу тебя, о герой!", pages[-3])
+            for mobs in (set(), {"witch"}):
+                self.assertNotIn(pages[-6], maze._labyrinth_book([room], mobs)["pages"])
+
+    def test_poem_challenge_and_prophecy(self):
+        poem = json.loads((maze.BOOKS_DIR / "labyrinth.json").read_text(encoding="utf-8"))
+        rooms = [{"type": "library"}] * 2 + [{"type": "treasury"}]
+        for mobs in (set(), {"witch"}, {"ravager"}, {"witch", "ravager"}):
+            with self.subTest(mobs=mobs):
+                pages = maze._labyrinth_book(rooms, mobs)["pages"]
+                text = "\n".join(pages)
+                self.assertIn("без нити", pages[0])
+                self.assertEqual(text.count(poem["rooms"]["library"]), 1)
+                self.assertEqual(poem["warning"] in pages, bool(mobs))
+                self.assertEqual(poem["quiet"] in pages, not mobs)
+                challenge = poem["monsters"]["ravager"]
+                self.assertEqual(challenge in pages, "ravager" in mobs)
+                if "ravager" in mobs:
+                    self.assertEqual(pages[-3], challenge)
+                self.assertIn("маяк", pages[-2])
+                self.assertIn("нить из огня", pages[-1])
 
 
 class TreasuryTests(unittest.TestCase):
@@ -74,6 +124,13 @@ class TreasuryTests(unittest.TestCase):
                 self.assertIn("minecraft:stone_pressure_plate", text)
                 self.assertEqual(text.count("minecraft:beacon"), 1)
                 toward_door = maze.OPPOSITE_DIRECTIONS[face]
+                for offset, state in (
+                    (-1, f"{maze.RIGHT_DIRECTIONS[face]},shape=outer_right"),
+                    (0, toward_door),
+                    (1, f"{maze.LEFT_DIRECTIONS[face]},shape=outer_left"),
+                ):
+                    pos = maze.rel(face, 3, -1, offset)
+                    self.assertIn(f"setblock {pos} minecraft:waxed_cut_copper_stairs[facing={state}]", lines)
                 self.assertEqual(text.count("minecraft:sticky_piston["), 3)
                 for f, y, state in (
                     (7, 5, "diamond_block"),
@@ -109,9 +166,9 @@ class TreasuryTests(unittest.TestCase):
                 self.assertRegex(guide, r'id:"minecraft:written_book",count:1,Slot:\d+b,components:'
                                         r'\{"minecraft:enchantment_glint_override":false,')
                 self.assertIn('title:"Песнь о маяке"', guide)
-                self.assertIn("В доме Гермеса, на складе, рычаг в сундуке я оставил.", guide)
-                self.assertIn("Блок из алмазов", guide)
-                self.assertIn("Снизу к нему прикрепи свой рычаг, поверни рукоятку.", guide)
+                self.assertIn("В доме Гермеса, на складе, ключ в сундуке я оставил.", guide)
+                self.assertIn("Над головою алмаз отыщи меж огнями Гефеста.", guide)
+                self.assertIn("Снизу к нему прикрепи ключ, пробуждающий жизнь механизмов.", guide)
                 self.assertNotIn("{location}", guide)
                 for chest in chests:
                     slots = [int(slot) for slot in re.findall(r"Slot:(\d+)b", chest)]
@@ -152,7 +209,8 @@ class TreasuryTests(unittest.TestCase):
         for (x, y, z), block in blocks.items():
             if block in ("redstone_block", "sticky_piston", "piston_head"):
                 self.assertIn(y, (6, 7))
-        self.assertEqual(blocks[3, -1, 0], "waxed_cut_copper_stairs")
+        for z in (-1, 0, 1):
+            self.assertEqual(blocks[3, -1, z], "waxed_cut_copper_stairs")
         self.assertEqual(blocks[2, 0, 0], "stone_pressure_plate")
         self.assertEqual(maze._vertical_bounds({"type": "treasury"}), (-3, 8))
         for (x, y, z), block in blocks.items():
@@ -214,7 +272,7 @@ class TreasuryTests(unittest.TestCase):
             self.assertEqual(text.count('id:"minecraft:lever",count:1,'), 1)
             self.assertEqual(text.count('id:"minecraft:nether_star",count:1,'), 1)
             self.assertEqual(text.count('id:"minecraft:written_book",count:1,'), 1)
-            self.assertIn("В зале сокровищ рычаг я сокрыл в сундуке меднобоком.", text)
+            self.assertIn("В зале сокровищ ключ я сокрыл в сундуке меднобоком.", text)
             chest = next(line for line in lines if "minecraft:lever" in line)
             self.assertIn("copper_chest[", chest)
             self.assertIn('"minecraft:can_place_on":{blocks:"minecraft:diamond_block"}', chest)
@@ -228,7 +286,8 @@ class TreasuryTests(unittest.TestCase):
         room["treasury"] = maze.roll_treasury_layout(random.Random(42))
         maze.distribute_door_buttons([room], random.Random(42))
         commands = maze._room_build_commands(room, None)
-        self.assertTrue(any(maze.BUTTON_WALL in line and "chest[" in line for line in commands))
+        self.assertFalse(any(maze.BUTTON_WALL in line for line in commands))
+        self.assertEqual(maze._spare_torches([room], False), 1)
         bare = "\n".join(maze._room_build_commands(room, None, interior=False))
         self.assertNotRegex(bare, "chest|door|pressure_plate|summon|gold_block|beacon|lever|piston")
 
@@ -327,6 +386,8 @@ class WarehouseTests(unittest.TestCase):
             commands = maze.warehouse_structure_commands("east", (0, 0), layout)
             text = "\n".join(commands)
             self.assertEqual(text.count('id:"minecraft:oak_trapdoor"'), 1)
+            lapis, = re.findall(r'id:"minecraft:lapis_lazuli",count:(\d+)', text)
+            self.assertIn(int(lapis), range(3, 16))
             self.assertIn('id:"minecraft:oak_trapdoor",count:1,', text)
             self.assertIn('"minecraft:can_place_on":{blocks:"#minecraft:leaves"}', text)
 
@@ -525,6 +586,25 @@ class PantryTests(unittest.TestCase):
                     self.assertEqual(cmd.split()[2], "~1")
                     self.assertEqual(cmd.count("Slot:"), 3)
         self.assertEqual(counts, {2, 3, 4, 5})
+
+    def test_kitchen_furnace_fronts_and_fuel(self):
+        from preview.maze_preview import block_map
+
+        fueled = set()
+        for side, seed in product((None, "left", "right"), range(32)):
+            layout = maze.roll_kitchen_layout(random.Random(seed), side)
+            commands = maze.kitchen_structure_commands("east", (0, 0), layout)
+            blocks = block_map(commands)
+            self.assertIn("smoker", blocks.values())
+            for line in commands:
+                if "minecraft:smoker[" in line or "minecraft:furnace[" in line:
+                    _, x, _, z, state = line.split()
+                    dx, dz = maze.DIR_VECTORS[state.split("facing=")[1].split(",")[0]]
+                    self.assertNotIn((int(x[1:])+dx, 0, int(z[1:])+dz), blocks)
+                    fueled.add('id:"minecraft:coal"' in state)
+                    if 'id:"minecraft:coal"' in state:
+                        self.assertIn("Slot:1b", state)
+        self.assertEqual(fueled, {False, True})
 
     def test_kitchen_furniture_and_food(self):
         for side in (None, "left", "right"):
@@ -869,6 +949,11 @@ class MaterialTests(unittest.TestCase):
                 self.assertEqual(chest.count(f'id:"minecraft:{block}",count:1,'), 1)
                 self.assertIn('"minecraft:can_place_on":{blocks:"#minecraft:leaves"}', chest)
 
+                dungeon = maze._function_text(warehouse, materials, dungeon=True)
+                self.assertNotIn("#minecraft:leaves", dungeon)
+                for name in ("mushroom_stem", "red_mushroom_block", "brown_mushroom_block"):
+                    self.assertIn(f'"minecraft:{name}"', dungeon)
+
     def test_stair_material(self):
         from preview.maze_preview import surface_blocks
 
@@ -1119,6 +1204,111 @@ class LibraryTests(unittest.TestCase):
 
 
 class CorridorLightTests(unittest.TestCase):
+    def test_dark_corridor_traps(self):
+        for number in range(1, 6):
+            room = dict(type=f"corridor_type{number}", face="east", origin=(0, 0), length=6, width=3, door_side="right")
+            dark = maze._room_build_commands(room, random.Random(42))
+            dispenser, = [c for c in dark if "minecraft:dispenser" in c]
+            self.assertTrue(dispenser.startswith("setblock ~4 ~-1 ~0 minecraft:dispenser[facing=up]"))
+            for slot in range(9):
+                item = "tipped_arrow" if slot % 3 == 1 else "arrow"
+                self.assertIn(f'id:"minecraft:{item}",count:64,Slot:{slot}b', dispenser)
+            self.assertEqual(dispenser.count('"minecraft:potion_contents":{potion:"minecraft:poison"}'), 3)
+            self.assertEqual(dispenser.count("minotaurus_trap:1b,flaming:1b"), 3)
+            self.assertEqual(dispenser.count("minotaurus_trap:1b}}}"), 3)
+            self.assertIn("setblock ~4 ~0 ~0 minecraft:oak_pressure_plate", dark)
+            for rng, interior in ((random.Random(2), True), (random.Random(42), False), (None, False)):
+                commands = maze._room_build_commands(room, rng, interior=interior)
+                self.assertNotRegex("\n".join(commands), "dispenser|pressure_plate|minotaurus_trap_cover")
+
+    def test_trap_counts_and_locks(self):
+        for count in range(1, 6):
+            rng = Mock()
+            rng.randint.side_effect = [100, count]
+            rng.choice.side_effect = lambda cells: cells[0]
+            commands = maze.corridor_structure_commands("east", 3, rng=rng)
+            dispensers = [c for c in commands if "minecraft:dispenser" in c]
+            self.assertEqual(len(dispensers), count)
+            cells = set()
+            for command in dispensers:
+                _, f, y, r, block = command.split()
+                self.assertEqual(y, "~-1")
+                self.assertIn(f, ("~2", "~3", "~4"))
+                self.assertIn(r, ("~-1", "~0", "~1"))
+                cells.add((f, r))
+                self.assertIn(f"setblock {f} ~0 {r} minecraft:oak_pressure_plate", commands)
+                self.assertIn("lock:{count:999}", block)
+                self.assertEqual(block.count("minotaurus_trap:1b"), 9)
+            self.assertEqual(len(cells), count)
+
+    def test_trap_offsets(self):
+        for length, count in product(range(3, 16), range(1, 6)):
+            plates = maze.corridor_trap_positions(length)[:count]
+            used = set()
+            for plate in plates:
+                targets = maze.trap_targets(length, plates, plate)
+                self.assertIn(plate, targets)
+                if count == 1:
+                    self.assertEqual(len(targets), 5)
+                self.assertTrue(used.isdisjoint(targets))
+                used.update(targets)
+                for f, r in targets:
+                    self.assertTrue(2 <= f <= length + 1 and abs(r) <= 1)
+                    self.assertEqual([p for p in plates if abs(f-p[0])+abs(r-p[1]) <= 1], [plate])
+
+    def test_trap_arrow_damage_and_pickup(self):
+        variants = {
+            face: [maze._room_geometry("corridor_type1", face, (0, 0), length=3)]
+            for face in maze.DIR_ORDER
+        }
+        with TemporaryDirectory() as folder, patch.object(
+            maze, "_build_maze_variants", return_value=(0, variants)
+        ):
+            root = Path(folder)
+            maze.write_datapack(root, seed=42)
+            tick = root / "data/minecraft/tags/function/tick.json"
+            self.assertIn("minotaurus:trap_arrows", json.loads(tick.read_text())["values"])
+            function = (root / "data/minotaurus/function/trap_arrows.mcfunction").read_text()
+            self.assertIn('item:{components:{"minecraft:custom_data":{minotaurus_trap:1b}}}', function)
+            self.assertIn("pickup:1b", function)
+            self.assertIn("at @s positioned ~-0.5 ~-0.5 ~-0.5 run function minotaurus:trap_arrow", function)
+            shot = (root / "data/minotaurus/function/trap_arrow.mcfunction").read_text()
+            player = "@p[gamemode=!creative,gamemode=!spectator,dx=0,dy=0,dz=0]"
+            self.assertEqual(shot.splitlines(), [
+                "data merge entity @s {pickup:0b}",
+                'execute if data entity @s item.components."minecraft:custom_data"{flaming:1b} '
+                'run data merge entity @s {Fire:100s}',
+                f"execute unless entity {player} run return 0",
+                f"execute at {player} run tp @s ~ ~2 ~",
+                "data merge entity @s {Motion:[0.0d,-1.1d,0.0d]}",
+            ])
+            self.assertNotIn("minotaurus_trap", maze.chest_item_snbt("arrow", 64, 0))
+
+    def test_trap_material_and_runtime_light(self):
+        commands = maze.corridor_structure_commands("east", 5)
+        self.assertTrue(any("random value 1..5 minotaurus:corridor_traps" in c for c in commands))
+        for count in range(1, 6):
+            active = [c for c in commands if f"unless data storage minotaurus:corridor_traps {{count:{count}}}" not in c]
+            self.assertEqual(sum("minecraft:dispenser" in c and "{target:1}" in c for c in active), count)
+            rolls = [c for c in active if f"if data storage minotaurus:corridor_traps {{count:{count}}}" in c]
+            plates = maze.corridor_trap_positions(5)[:count]
+            self.assertEqual(len(rolls), count)
+            for roll, plate in zip(rolls, plates):
+                size = len(maze.trap_targets(5, plates, plate))
+                self.assertIn("target set value 1" if size == 1 else f"random value 1..{size} ", roll)
+            self.assertNotIn("random value 1..1 minotaurus:corridor_traps", "\n".join(active))
+            self.assertEqual(sum("minecraft:oak_pressure_plate" in c for c in active), count)
+        for floor, plate in (("oak_planks", "oak"), ("dark_oak_planks", "dark_oak"),
+                             ("stone_bricks", "stone")):
+            materials = maze._material_map("stone_bricks", floor, "birch")
+            text = maze._function_text(commands, materials)
+            condition = ("execute if block ~2 ~2 ~0 minecraft:air "
+                         "if block ~6 ~2 ~0 minecraft:air run setblock ")
+            self.assertIn("if data storage minotaurus:corridor_traps {target:1} run setblock "
+                          "~4 ~-1 ~0 minecraft:dispenser[facing=up]", text)
+            self.assertIn(f'block_state:{{id:"minecraft:{floor}"}}', text)
+            self.assertIn(condition + f"~4 ~0 ~0 minecraft:{plate}_pressure_plate", text)
+
     def test_torch_distribution(self):
         rng = Mock()
         rng.randint.side_effect = range(1, 101)
@@ -1193,7 +1383,7 @@ class ForgeTests(unittest.TestCase):
             self.assertIn(f"fill {p(5, 0, -1)} {p(7, 0, 1)} minecraft:smooth_stone", commands)
             self.assertIn(f"setblock {p(10, 0, 3)} minecraft:crafting_table", commands)
             self.assertIn(f"setblock {p(10, 2, 3)} minecraft:wall_torch[facing={maze.OPPOSITE_DIRECTIONS[face]}]", commands)
-            self.assertIn(f"setblock {p(10, 0, 2)} minecraft:spruce_stairs[half=top,facing={face}]", commands)
+            self.assertIn(f"setblock {p(10, 0, 2)} minecraft:smithing_table", commands)
             self.assertIn(f"setblock {p(9, 0, 2)} minecraft:{maze.CHAIR_STAIRS}"
                           f"[half=bottom,facing={maze.OPPOSITE_DIRECTIONS[face]}]", commands)
             cushion, = [cmd for cmd in commands if "summon minecraft:cushion" in cmd]
@@ -1263,6 +1453,7 @@ class LaboratoryTests(unittest.TestCase):
                 self.assertEqual(len(room["doors"]), 1)
                 commands = maze._room_build_commands(room, None)
                 text = "\n".join(commands)
+                self.assertIn("minecraft:water_cauldron[level=3]", text)
                 center = maze.rel(face, 4, 3, 0, origin)
                 self.assertIn(f"setblock {center} minecraft:lantern[hanging=true]", commands)
                 self.assertEqual(text.count("minecraft:lantern"), 1)
@@ -1414,6 +1605,712 @@ class ArmoryTests(unittest.TestCase):
 
 
 class PreviewTests(unittest.TestCase):
+    def test_treasury_chests_leave_wall_and_floor_lit(self):
+        from preview.lighting import room_light
+        from preview.maze_preview import block_map
+
+        room = maze._room_geometry("treasury", "east", (0, 0))
+        commands = maze.treasury_structure_commands("east", (0, 0), maze.roll_treasury_layout(random.Random(42)))
+        sources = {}
+        blocks = block_map(commands, sources=sources)
+        levels = room_light(blocks, set(blocks), sources, room["footprint"], -3, 8)
+        bare = {pos: m for pos, m in blocks.items() if not m.endswith("chest")}
+        expected = room_light(bare, set(bare), sources, room["footprint"], -3, 8)
+        chests = [pos for pos, m in blocks.items() if m.endswith("copper_chest")]
+        self.assertEqual(len(chests), 16)
+        for x, y, z in chests:
+            wall = (x + (1 if x == 15 else -1), y, z) if x in (3, 15) else (x, y, z+z//6)
+            for pos in (wall, (x, y-1, z)):
+                self.assertGreater(levels.get(pos, 0), 0)
+                self.assertEqual(levels[pos], expected[pos])
+
+    def test_double_chest_lid_and_clasp_align_in_each_direction(self):
+        from preview.interior import block_parts
+
+        for face, (dx, dz) in maze.DIR_VECTORS.items():
+            for material in ("chest", "waxed_weathered_copper_chest"):
+                for side, sign in (("left", -1), ("right", 1)):
+                    parts = list(block_parts(material, f"{material}[type={side},facing={face}]"))
+                    # Offsets towards the other half, measured in sixteenths.
+                    def inward(part):
+                        return 16*sign*(part[0]*dz-part[2]*dx)
+
+                    lid, = [p for p in parts if p[1] == 0.25 and p[-1] is None]
+                    width = 1 + ((lid[3] >> (16 if dx else 6)) & 31)
+                    self.assertEqual(inward(lid) + width/2, 8)
+                    clasp, = [p for p in parts if p[1] == 1/16]
+                    self.assertEqual(inward(clasp), 7.5)
+                    self.assertEqual(16*(clasp[0]*dx+clasp[2]*dz), 7.5)
+
+    def test_dungeon_plants_are_cutouts(self):
+        from preview.maze_preview import MazeView, SPRITES, surface_blocks
+
+        plants = [*maze.DUNGEON_PLANTS, "firefly_bush", "cave_vines",
+                  "pointed_dripstone[vertical_direction=up]", "pointed_dripstone[vertical_direction=down]"]
+        commands = [f"setblock ~{x} ~ ~ minecraft:{p}" for x, p in enumerate(plants)]
+        commands.append("fill ~ ~-1 ~ ~9 ~-1 ~ minecraft:stone")
+        blocks = surface_blocks(commands, "")
+        self.assertTrue(all(mask & 16 for x, y, z, mask, _ in blocks if y == -1))
+        model, *_ = MazeView.prepare_blocks(blocks)
+        sprites = [SPRITES[tile] for *_, tile in model if tile in SPRITES]
+        self.assertEqual(len(sprites), len(plants))
+        self.assertTrue(all(set(data[3::4]) == {0, 255} for data in sprites))
+        self.assertNotEqual(sprites[-1], sprites[-2])
+
+    def test_installed_preview_resources(self):
+        from preview import resources
+        from preview.interior import block_parts, frame_parts
+        from preview.maze_preview import block_texture, GAME_TILES, CUTOUTS
+
+        self.assertEqual(resources.VERSION, maze.MC_VERSION)
+        if not GAME_TILES:
+            self.skipTest("Local vanilla resources unavailable")
+        self.assertIn(block_texture("glass"), CUTOUTS)
+        for suffix in ("button", "shelf", "pressure_plate"):
+            for wood in set(maze.WOOD_TYPES) - {"default"}:
+                self.assertEqual(block_texture(wood+"_"+suffix), block_texture(wood+"_planks"))
+        frames = {*maze.TREASURY_GEMS, *maze.LIVING_ROOM_TABLE_FOODS, "clock"}
+        self.assertEqual(len({tuple(frame_parts("south", item)) for item in frames}), len(frames))
+        tools = {*maze.WAREHOUSE_TOOLS, *maze.FORGE_TOOLS, *maze.PANTRY_MEATS,
+                 *maze.ARMORY_SWORDS, *maze.ARMORY_SPEARS, "trident", "bow", "crossbow"}
+        self.assertEqual(len({resources.runs("item/"+t, 5, 10) for t in tools}), len(tools))
+        for name in ("blast_furnace", "furnace", "smoker"):
+            parts = list(block_parts(name, name+"[facing=south]"))
+            self.assertEqual(next(mask for *_, mask, tint in parts if tint == name), 4)
+
+    def test_potted_flowers_have_distinct_models(self):
+        from preview.maze_preview import MazeView, surface_blocks
+
+        names = ["flower_pot"] + ["potted_" + name for name in maze.LIVING_ROOM_FLOWERS]
+        commands = [f"setblock ~{i} ~ ~ minecraft:{name}" for i, name in enumerate(names)]
+        blocks = surface_blocks(commands, "")
+        models = {material: tuple(parts) for *_, parts, material in blocks}
+        self.assertEqual(len(set(models.values())), len(names))
+        for flower in names[1:]:
+            self.assertTrue(any(y > 0 for x, y, z, mask, tint in models[flower]))
+        self.assertTrue(all(y < 0 for x, y, z, mask, tint in models["flower_pot"]))
+        model, *_ = MazeView.prepare_blocks(json.loads(json.dumps(blocks)))
+        self.assertEqual(len(model), sum(map(len, models.values())))
+
+    def test_mineral_textures(self):
+        from preview.maze_preview import TEXELS, block_texture
+
+        tiles = [TEXELS[block_texture(name)] for name in
+                 ("iron_block", "gold_block", "diamond_block", "waxed_copper_block", "redstone_block")]
+        self.assertEqual(len(set(tiles)), len(tiles))
+        for tile in tiles:
+            self.assertGreater(len(set(tile)), 3)
+            self.assertTrue(all(0 < c <= 255 for pixel in tile for c in pixel))
+        self.assertTrue(any(r != b for r, g, b in tiles[1]))
+
+    def test_wall_torches_lean_out_and_floor_torch_is_vertical(self):
+        import math
+        from preview.interior import TILTED, torch_axes
+        from preview.maze_preview import MazeView, surface_blocks
+
+        for face, (dx, dz) in maze.DIR_VECTORS.items():
+            blocks = surface_blocks([f"setblock ~ ~ ~ minecraft:wall_torch[facing={face}]"], "")
+            model, *_ = MazeView.prepare_blocks(json.loads(json.dumps(blocks)))
+            shaft = [b for b in model if b[3] & TILTED]
+            self.assertTrue(shaft)
+            for x, y, z, mask, *_ in shaft:
+                self.assertLess(mask, 1 << 24)
+                _, up, _ = torch_axes(mask & 3)
+                self.assertAlmostEqual(up[1], math.cos(math.pi/8))
+                self.assertAlmostEqual(up[0]*dx+up[2]*dz, math.sin(math.pi/8))
+                self.assertAlmostEqual((x*dx+z*dz)*16 + 8, (y*16+8-3.5)*math.tan(math.pi/8))
+        torch, *_ = MazeView.prepare_blocks(surface_blocks(["setblock ~ ~ ~ minecraft:torch"], ""))
+        self.assertTrue(all(x == z == 0 and not mask & TILTED for x, _, z, mask, *_ in torch))
+
+    def test_lantern_frame_glass_and_suspension(self):
+        from preview.interior import EMISSIVE, lantern_parts
+
+        for soul, hanging in product((False, True), repeat=2):
+            parts = list(lantern_parts(soul, hanging))
+            glass = [p for p in parts if p[3] & EMISSIVE]
+            self.assertGreater(len({p[4] for p in glass}), 1)
+            self.assertTrue(all((p[4][2] > p[4][0]) == soul for p in glass))
+            self.assertTrue(all(not p[3] & EMISSIVE for p in parts if p[1] > 0))
+            bounds = []
+            for _, y, _, mask, _ in parts:
+                half = (1 + ((mask >> 11) & 31)) / 2
+                bounds.extend((y*16 + 8 - half, y*16 + 8 + half))
+            self.assertEqual((min(bounds), max(bounds)), (1, 16) if hanging else (0, 12))
+
+    def test_lighting_stops_at_walls_and_respects_replacements(self):
+        from preview.lighting import emission, room_light
+        from preview.maze_preview import block_map
+
+        sources = {}
+        blocks = block_map([
+            "setblock ~ ~ ~ minecraft:torch",
+            "setblock ~ ~ ~ minecraft:stone keep",
+            "setblock ~3 ~ ~ minecraft:stone",
+            "setblock ~4 ~ ~ minecraft:lantern",
+            "setblock ~4 ~ ~ minecraft:air",
+            "setblock ~5 ~ ~ minecraft:red_candle[lit=false]",
+        ], sources=sources)
+        self.assertEqual(sources, {(0, 0, 0): 14})
+        cells = [(x, 0) for x in range(6)]
+        levels = room_light(blocks, set(blocks), sources, cells, 0, 0)
+        self.assertEqual([levels.get((x, 0, 0), 0) for x in range(6)], [14, 13, 12, 11, 0, 0])
+        self.assertGreater(emission("candle", "candle[candles=4,lit=true]"),
+                           emission("candle", "candle[candles=1,lit=true]"))
+        self.assertEqual(emission("waxed_copper_bulb", "waxed_copper_bulb[lit=false]"), 0)
+
+    def test_lighting_toggle_and_candle_color(self):
+        from preview.interior import EMISSIVE
+        from preview.maze_preview import MazeView, surface_blocks
+
+        groups, inside = {}, {}
+        commands = ["fill ~ ~-1 ~ ~6 ~-1 ~4 minecraft:stone_bricks",
+                    "setblock ~1 ~ ~2 minecraft:black_candle[candles=2,lit=true]",
+                    "setblock ~5 ~ ~2 minecraft:soul_lantern",
+                    "setblock ~3 ~ ~3 minecraft:oak_stairs[facing=north]"]
+        regions = [("bedroom", -2, 4, list(product(range(7), range(5))))]
+        blocks = surface_blocks(commands, "", regions, groups, inside=inside)
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        sections = view.prepare_sections(json.loads(json.dumps(inside)))
+        view.set_prepared(view.prepare_blocks(blocks, groups), sections=sections)
+        view.highlight(["bedroom"])
+        exterior = view.blocks
+        view.set_lighting(True)
+        self.assertIs(view.blocks, exterior)
+        view.set_inside(True)
+        lit = view.blocks
+        colors = {b[:3]: b[4] for b in lit}
+        warm, cool = colors[1, -1, 2], colors[5, -1, 2]
+        self.assertGreater(warm[0], warm[2])
+        self.assertGreater(cool[2], cool[0])
+        self.assertCountEqual(lit, view.selected)
+        view.set_lighting(False)
+        unlit = view.blocks
+        self.assertNotEqual(lit, unlit)
+        wax = [b[4] for b in unlit if round(b[0]) == 1 and round(b[1]) == 0 and not b[3] & EMISSIVE]
+        self.assertEqual(wax, [(254/255, 235/255, 169/255)]*2)
+        self.assertEqual([b for b in lit if b[3] & EMISSIVE], [b for b in unlit if b[3] & EMISSIVE])
+        view.set_lighting(True)
+        self.assertEqual(view.blocks, lit)
+        view.set_inside(False)
+        self.assertIs(view.blocks, exterior)
+        view.set_inside(True)
+        view.set_lighting(False)
+        self.assertEqual(view.blocks, unlit)
+
+    def test_room_selection_centers_rotation_without_changing_view(self):
+        from preview.maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        blocks = [(x, y, z, 63, "stone") for x, y, z in
+                  [(2, 0, 4), (6, 4, 8), (3, 0, 5), (18, 8, 2), (60, 2, 20)]]
+        view.set_blocks(blocks, groups={"library": blocks[:3], "bedroom": blocks[3:4]})
+        view.yaw, view.pitch, view.zoom = 1.2, 0.3, 4
+        view.highlight(["library"])
+        self.assertEqual(view.pivot, (4, 2, 6))
+        view.highlight(["library", "bedroom"])
+        self.assertEqual(view.pivot, (10, 4, 5))
+        self.assertEqual((view.yaw, view.pitch, view.zoom), (1.2, 0.3, 4))
+        view.pivot = (0, 0, 0)
+        view.reset()
+        self.assertEqual(view.pivot, (10, 4, 5))
+        view.highlight([])
+        self.assertEqual(view.pivot, view.center)
+
+    def test_fit_highlight_after_generation(self):
+        from preview.maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        blocks = [(x, y, 0, 63, "stone") for x, y in ((0, 0), (3, 5), (19, 1), (500, 0))]
+        for kinds, span in ((["library"], 4), (["library", "bedroom"], 20)):
+            view.set_blocks(blocks, groups={"library": blocks[:2], "bedroom": blocks[2:3]})
+            view.yaw = view.pitch = 0
+            view.highlight(kinds)
+            view.fit_highlight()
+            scale = view.scale(600, 300)
+            self.assertAlmostEqual(scale, 0.92 * min(600/span, 300/6))
+            view.zoom /= 2
+            self.assertAlmostEqual(view.scale(600, 300), scale/2)
+        view.highlight(["missing"])
+        view.reset()
+        view.fit_highlight()
+        self.assertAlmostEqual(view.scale(600, 300), 0.92 * 300 / view.diameter)
+
+    def test_floor_focus_survives_cut_and_limits_room_highlight(self):
+        from preview.maze_preview import MazeView, surface_blocks
+
+        cells = list(product(range(5), repeat=2))
+        groups, inside = {}, {}
+        blocks = surface_blocks([
+            "fill ~ ~-9 ~ ~4 ~4 ~4 minecraft:stone_bricks",
+            "fill ~1 ~ ~1 ~3 ~3 ~3 minecraft:air",
+            "fill ~1 ~-7 ~1 ~3 ~-4 ~3 minecraft:air",
+        ], "", [("bedroom", -2, 4, cells), ("bedroom", -9, -3, cells)],
+            groups, inside=inside, floor_ys=[0, -7])
+        floors = {int(y): MazeView.prepare_sections(layers)
+                  for y, layers in json.loads(json.dumps(inside)).items()}
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.set_prepared(view.prepare_blocks(blocks, groups), floors=floors)
+        view.set_floor(-7)
+        self.assertEqual([alpha for _, _, alpha in view.render_layers()], [0.06, 1])
+        self.assertTrue(view.focus)
+        self.assertLess(max(b[1] for b in view.focus), -2)
+        view.set_inside(True)
+        view.set_lighting(True)
+        view.highlight(["bedroom"])
+        for yaw in (0, 3):
+            view.yaw = yaw
+            view.redraw()
+            self.assertEqual(view.pivot, (2, -6, 2))
+            self.assertEqual([alpha for _, _, alpha in view.render_layers()], [0.06, 0.06, 1])
+            self.assertLess(max(b[1] for b in view.selected), -2)
+            self.assertGreaterEqual(min(b[1] for b in view.blocks), -2)
+        view.set_floor(0)
+        self.assertEqual(view.pivot, (2, 1, 2))
+        self.assertGreaterEqual(min(b[1] for b in view.selected), -2)
+        view.set_floor(None)
+        self.assertEqual(view.pivot, (2, -2.5, 2))
+        self.assertEqual([alpha for _, _, alpha in view.render_layers()], [0.06, 1])
+        self.assertLess(min(b[1] for b in view.selected), -2)
+        view.set_inside(False)
+        self.assertEqual([alpha for _, _, alpha in view.render_layers()], [0.06, 1])
+        view.highlight([])
+        self.assertEqual([alpha for _, _, alpha in view.render_layers()], [1])
+
+    def test_inside_follows_camera_and_preserves_highlight(self):
+        import json
+        import math
+        from preview.maze_preview import MazeView, surface_blocks
+
+        cells = [(x, z) for x in range(5) for z in range(5)]
+        groups, inside = {}, {}
+        blocks = surface_blocks([
+            "fill ~ ~-2 ~ ~4 ~4 ~4 minecraft:stone_bricks",
+            "fill ~1 ~ ~1 ~3 ~3 ~3 minecraft:air",
+            "setblock ~2 ~ ~3 minecraft:chest",
+            "setblock ~ ~5 ~ minecraft:stone_brick_slab",
+        ], "", [("bedroom", -2, 4, cells)], groups, inside=inside)
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        sections = MazeView.prepare_sections(json.loads(json.dumps(inside)))
+        view.set_prepared(view.prepare_blocks(blocks, groups), sections=sections)
+        view.highlight(["bedroom"])
+        original = view.blocks, view.selected
+        view.set_inside(True)
+
+        def positions(yaw, pitch):
+            view.yaw, view.pitch = yaw, pitch
+            view.redraw()
+            self.assertEqual([b[:4] for b in view.blocks], [b[:4] for b in view.selected])
+            return {b[:3]: b[3] for b in view.blocks}
+
+        above = positions(0, math.pi/4)
+        self.assertNotIn((2, 2, 4), above)
+        self.assertIn((2, 2, 0), above)
+        diagonal = positions(math.pi/4, math.pi/4)
+        self.assertIn((4, 2, 0), diagonal)
+        self.assertIn((0, 2, 4), diagonal)
+        self.assertNotIn((4, 2, 4), diagonal)
+        self.assertTrue(above[2, 0, 3] & 4)
+        self.assertEqual(max(y for x, y, z in above), 3)
+        self.assertIn((2, -1, 2), above)
+        below = positions(math.pi, -math.pi/4)
+        self.assertIn((2, 2, 4), below)
+        self.assertNotIn((2, 2, 0), below)
+        self.assertIn((2, 4, 2), below)
+        self.assertEqual(min(round(y) for x, y, z in below), 0)
+        overhead = positions(math.pi/4, math.pi/2)
+        self.assertIn((4, 2, 2), overhead)
+        self.assertIn((2, 2, 4), overhead)
+        view.set_inside(False)
+        self.assertEqual((view.blocks, view.selected), original)
+
+    def test_interior_entities_and_highlights(self):
+        from preview.interior import BOX, PAINTING_SIZES
+        from preview.maze_preview import MazeView, surface_blocks
+
+        for variant, width, height in maze.BIG_PAINTINGS:
+            self.assertEqual(PAINTING_SIZES[variant], (width, height))
+        commands = maze.chair_commands("east", (-5, -5), 2, 1, "west", "red", None)
+        commands += [
+            'execute align xyz positioned ~-1.5 ~ ~-2.5 run summon minecraft:armor_stand ~ ~ ~ '
+            + maze.armor_stand_nbt(maze.ARMOR_SETS[0], 15),
+            'execute align xyz positioned ~-2.5 ~2.5 ~-4.96875 run summon minecraft:painting '
+            '~ ~ ~ {facing:0b,variant:"minecraft:match"}',
+            'execute align xyz positioned ~-3.5 ~1.03125 ~-3.5 run summon minecraft:item_frame '
+            '~ ~ ~ {Facing:1b,Item:{id:"minecraft:bread",count:1}}',
+            'execute align xyz positioned ~-2 ~ ~-2 run summon minecraft:block_display ~ ~ ~ '
+            '{block_state:{id:"minecraft:waxed_copper_block"}}',
+            'execute align xyz positioned ~-2 ~ ~-2 run summon minecraft:marker ~ ~ ~ {}',
+        ]
+        commands = ["execute positioned ~ ~7 ~ run " + c for c in commands]
+        cells = list(product(range(-6, 0), repeat=2))
+        groups, inside = {}, {}
+        blocks = surface_blocks(commands, "", [("living_room", 5, 12, cells)], groups, inside=inside)
+        positions = {m: (x, y, z) for x, y, z, _, m in blocks}
+        self.assertEqual(positions["cushion"], positions[maze.CHAIR_STAIRS])
+        self.assertEqual(positions["armor_stand"], (-2, 7, -3))
+        self.assertEqual(positions["painting"], (-3, 9, -5))
+        self.assertEqual(positions["item_frame"], (-4, 8, -4))
+        self.assertEqual(positions["block_display"], (-2, 7, -2))
+        self.assertNotIn("marker", positions)
+        model, highlights, *_ = MazeView.prepare_blocks(*json.loads(json.dumps([blocks, groups])))
+        self.assertCountEqual(model, highlights["living_room"])
+        sections = MazeView.prepare_sections(json.loads(json.dumps(inside)))
+        self.assertCountEqual([b for b in model if b[3] & BOX],
+                              [b for section in sections.values() for b in section.blocks if b[3] & BOX])
+        painting = [block for block in blocks if block[-1] == "painting"]
+        self.assertCountEqual(sections[8].blocks, MazeView.prepare_blocks(painting)[0])
+
+    def test_painting_miniatures(self):
+        from preview.interior import entity_parts
+        from preview import resources
+
+        def painting(name):
+            return list(entity_parts("painting", f'variant:"minecraft:{name}"', "south"))
+
+        with patch.object(resources, "runs", return_value=()):
+            fallback = painting("match")
+            self.assertEqual(len(fallback), 4)
+            self.assertTrue(all(p[-1] == (220, 220, 220) for p in fallback))
+        if not resources.pixels("painting/kebab"):
+            return
+        sizes = [*maze.BIG_PAINTINGS, ("match", 2, 2)]
+        sizes.extend((name, 1, h) for h, names in maze.PAINTING_VARIANTS_BY_HEIGHT.items() for name in names)
+        for name, w, h in sizes:
+            with self.subTest(name=name):
+                parts = painting(name)
+                self.assertGreater(len({p[-1] for p in parts}), 1)
+                self.assertEqual(len({p[1] for p in parts}), 4*h)
+                self.assertEqual(sum(1+((p[3] >> 6) & 31) for p in parts), 16*w*4*h)
+
+    def test_wall_decor_follows_support_and_table_frame_stays(self):
+        from preview.maze_preview import surface_blocks
+
+        commands = [
+            'execute align xyz positioned ~1.03125 ~2.5 ~2.5 run summon minecraft:item_frame '
+            '~ ~ ~ {Facing:5b,Item:{id:"minecraft:clock",count:1}}',
+            'execute align xyz positioned ~2.5 ~1.03125 ~2.5 run summon minecraft:item_frame '
+            '~ ~ ~ {Facing:1b,Item:{id:"minecraft:bread",count:1}}',
+            'setblock ~1 ~ ~1 minecraft:oak_shelf[facing=east]',
+            'setblock ~1 ~1 ~1 minecraft:red_wall_banner[facing=east]',
+            'setblock ~3 ~1 ~2 minecraft:wall_torch[facing=west]',
+            'setblock ~3 ~2 ~2 minecraft:wall_torch[facing=west]',
+            'setblock ~3 ~2 ~2 minecraft:stone',
+        ]
+        inside = {}
+        region = ("bedroom", -2, 4, list(product(range(5), repeat=2)))
+        surface_blocks(commands, "", [region], inside=inside)
+        names = {mask: sorted(b[-1] for b in layer["bedroom"]) for mask, layer in inside.items()}
+        self.assertEqual(names, {0: ["item_frame", "stone"], 1: ["wall_torch"],
+                                 2: ["item_frame", "oak_shelf", "red_wall_banner"]})
+        frame = next(b[3] for b in inside[2]["bedroom"] if b[-1] == "item_frame")
+        self.assertGreater(len({p[-1] for p in frame}), 5)
+
+    def test_inside_barracks_hides_ceiling_stairs(self):
+        from preview.maze_preview import surface_blocks
+
+        inside = {}
+        room = maze._room_geometry("barracks", "east", (0, 0), 13, 8)
+        layout = maze.roll_barracks_layout(random.Random(3), 13)
+        commands = maze.barracks_structure_commands("east", (0, 0), layout)
+        surface_blocks(commands, "", [("barracks", -2, 5, room["footprint"])], inside=inside)
+        self.assertEqual(sum(b[-1] == "stone_brick_stairs" for b in inside[16]["barracks"]),
+                         2 * 13 + 2 * 6)
+        self.assertIn("iron_chain", {b[-1] for b in inside[0]["barracks"]})
+
+    def test_inside_pantry_hides_ice_and_snow_ceiling(self):
+        from preview.maze_preview import surface_blocks
+
+        inside = {}
+        pantry = maze._room_geometry("pantry", "east", (0, 0))
+        commands = maze.pantry_structure_commands("east", (0, 0), maze.roll_pantry_layout(random.Random(3)))
+        surface_blocks(commands, "", [("pantry", -2, 4, pantry["footprint"])], inside=inside)
+        def materials(mask):
+            return {b[-1] for b in inside[mask]["pantry"]}
+
+        self.assertTrue({"stone_bricks", "snow_block"} <= materials(16))
+        self.assertIn("snow_block", materials(32))
+        self.assertTrue({"barrel", "chest", "soul_lantern"} <= materials(0))
+        for mask in (1, 2, 4, 8):
+            self.assertTrue({"stone_bricks", "packed_ice"} <= materials(mask))
+
+    def test_fence_connections_and_highlight(self):
+        from preview.maze_preview import BOX, MazeView, block_texture, block_color, surface_blocks
+
+        commands = [
+            "setblock ~-1 ~ ~ minecraft:stone_bricks",
+            "setblock ~ ~ ~ minecraft:spruce_fence",
+            "setblock ~1 ~ ~ minecraft:oak_fence",
+            "setblock ~ ~ ~1 minecraft:short_grass",
+            "setblock ~ ~ ~-1 minecraft:stone",
+            "setblock ~ ~ ~-1 minecraft:air",
+            "setblock ~3 ~ ~ minecraft:oak_fence",
+            "setblock ~3 ~1 ~ minecraft:oak_leaves",
+        ]
+        groups, inside = {}, {}
+        cells = list(product(range(-1, 5), range(-1, 2)))
+        blocks = surface_blocks(commands, "", [("bridge_type1", -2, 4, cells)], groups, inside=inside)
+        fences = {x: parts for x, _, _, parts, m in blocks if m.endswith("_fence")}
+        self.assertEqual({x: len(parts) for x, parts in fences.items()}, {0: 5, 1: 3, 3: 1})
+        self.assertEqual({p[0] for p in fences[0]}, {-5/16, 0, 5/16})
+        self.assertEqual(block_color("spruce_fence"), block_color("spruce_planks"))
+        model, highlights, *_ = MazeView.prepare_blocks(*json.loads(json.dumps([blocks, groups])))
+        fence_tiles = [block_texture("spruce_planks")]*5 + [block_texture("oak_planks")]*4
+        self.assertCountEqual([b[-1] for b in model if b[3] & BOX], fence_tiles)
+        self.assertCountEqual([b[:4] for b in model], [b[:4] for b in highlights["bridge_type1"]])
+        sections = MazeView.prepare_sections(json.loads(json.dumps(inside)))
+        self.assertCountEqual([b[-1] for section in sections.values() for b in section.blocks
+                               if b[3] & BOX], fence_tiles)
+
+    def test_stone_railing_posts_at_ends_and_turns(self):
+        from preview.maze_preview import surface_blocks
+
+        blocks = surface_blocks([
+            "fill ~ ~ ~ ~2 ~ ~ minecraft:stone_brick_wall",
+            "fill ~2 ~ ~1 ~2 ~ ~2 minecraft:cobblestone_wall",
+        ], "")
+        parts = {(x, z): model for x, _, z, model, _ in blocks}
+        self.assertEqual([len(parts[p]) for p in ((0, 0), (1, 0), (2, 0), (2, 1), (2, 2))],
+                         [2, 1, 3, 1, 2])
+        self.assertEqual({(p[0], p[2]) for p in parts[2, 0]}, {(0, 0), (-6/16, 0), (0, 6/16)})
+        self.assertEqual(parts[1, 0][0][1], -1/16)
+        self.assertNotEqual(parts[1, 0][0][3], parts[2, 1][0][3])
+
+    def test_bars_doors_and_beacon_have_open_geometry(self):
+        from preview.maze_preview import surface_blocks, MazeView
+        from preview.interior import BOX
+
+        for face in maze.DIR_ORDER:
+            blocks = surface_blocks(maze.bedroom_structure_commands(face), "")
+            bars = [b for b in blocks if b[-1] == "iron_bars"]
+            self.assertEqual(len(bars), 2)
+            model, *_ = MazeView.prepare_blocks(bars)
+            axis = 0 if face in ("east", "west") else 2
+            self.assertEqual(len({b[axis] for b in model}), 1)
+            self.assertGreater(len({b[2-axis] for b in model}), 2)
+        for material in ("iron_door", "oak_door", "beacon"):
+            blocks = surface_blocks([f"setblock ~ ~ ~ minecraft:{material}[half=upper,facing=south]"
+                                     if material != "beacon" else "setblock ~ ~ ~ minecraft:beacon"], "")
+            model, *_ = MazeView.prepare_blocks(blocks)
+            self.assertTrue(all(b[3] & BOX for b in model))
+            self.assertGreater(len({b[4] for b in model}), 1)
+            self.assertGreater(len(model), 5)
+
+    def test_interior_models_respect_replacement_and_keep(self):
+        from preview.maze_preview import MazeView, surface_blocks
+        from preview.interior import BOX
+
+        blocks = surface_blocks([
+            "setblock ~ ~ ~ minecraft:flower_pot",
+            "setblock ~ ~ ~ minecraft:stone",
+            "setblock ~1 ~ ~ minecraft:red_candle[candles=3,lit=true]",
+            "setblock ~1 ~ ~ minecraft:stone keep",
+        ], "")
+        model, *_ = MazeView.prepare_blocks(blocks)
+        self.assertEqual(sum(bool(b[3] & BOX) for b in model), 6)
+        self.assertEqual(len(model), 7)
+        self.assertTrue(next(b[3] for b in model if b[0] == 0) & 1)
+
+    def test_preview_lawn_and_plants(self):
+        from preview.maze_preview import FLOWERS, MazeView, SPRITES, surface_blocks
+
+        commands = ["fill ~ ~-1 ~ ~5 ~-1 ~ minecraft:grass_block",
+                    "setblock ~ ~ ~ minecraft:short_grass",
+                    "setblock ~1 ~ ~ minecraft:tall_grass[half=lower]",
+                    "setblock ~1 ~1 ~ minecraft:tall_grass[half=upper]"]
+        for x, flower in enumerate(("poppy", "dandelion", "cornflower", "oxeye_daisy"), 2):
+            commands.append(f"setblock ~{x} ~ ~ minecraft:{flower}")
+        groups = {}
+        regions = [("courtyard_type1", -1, 1, [(x, 0) for x in range(6)])]
+        blocks = surface_blocks(commands, "", regions, groups)
+        self.assertEqual(sum(y == -1 and bool(mask & 16) for _, y, _, mask, _ in blocks), 6)
+        model, highlights, _, _ = MazeView.prepare_blocks(blocks, groups)
+        self.assertCountEqual(model, highlights["courtyard_type1"])
+        plants = [block for block in model if block[-1] in SPRITES]
+        self.assertEqual(len({block[-1] for block in plants}), 7)
+        for _, _, _, _, _, tile in plants:
+            self.assertEqual(set(SPRITES[tile][3::4]), {0, 255})
+        for column, color in enumerate(FLOWERS.values(), 2):
+            tile, = [tile for x, _, _, _, _, tile in plants if round(x) == column]
+            self.assertIn(bytes((*color, 255)), SPRITES[tile])
+        lower, upper = sorted((y, x, z) for x, y, z, *_ in plants if round(x) == 1)
+        self.assertEqual(lower[1:], upper[1:])
+
+    def test_room_zoom_and_pan_reset(self):
+        from preview.maze_preview import MazeView, largest_room_diameter
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.double_click = "double"
+        regions = [("library", 0, 3, [(0, 0), (2, 11)]), ("bedroom", 1, 3, [(20, 20)])]
+        diameter = largest_room_diameter(regions)
+        self.assertEqual(diameter, 13)
+        model = view.prepare_blocks([(0, 0, 0, 31, "stone"), (500, 0, 0, 31, "stone")])
+        view.set_prepared(model, room_diameter=diameter)
+        view.area.get_allocated_width.return_value = 500
+        view.area.get_allocated_height.return_value = 300
+        view.zoom = view.max_zoom / 1.15**6
+        self.assertAlmostEqual(view.scale(500, 300) * diameter, 300 * 0.92)
+        view.markers = {"exit": view.center}
+        view.draw_marker = Mock()
+        view.press(view.area, Mock(button=1, x=25, y=50))
+        view.drag(view.area, Mock(x=10, y=80))
+        view.draw_labels(view.area, Mock())
+        u, v = view.draw_marker.call_args.args[2:4]
+        self.assertAlmostEqual(u, 235)
+        self.assertAlmostEqual(v, 180)
+        self.assertEqual((view.yaw, view.pitch), view.default_angles)
+        view.release(view.area, Mock(button=1))
+        view.press(view.area, Mock(button=1, type="double"))
+        self.assertEqual(view.pivot, view.center)
+        self.assertEqual(view.zoom, 1)
+
+    def test_axes_follow_rotation_center(self):
+        from preview.maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = 800
+        view.area.get_allocated_height.return_value = 600
+        view.set_blocks([(0, 0, 0, 31, "stone")])
+        view.double_click = "double"
+        view.yaw, view.pitch = 0.5, 0.7
+        view.press(view.area, Mock(button=1, x=400, y=300))
+        view.drag(view.area, Mock(x=424, y=288))
+        view.release(view.area, Mock(button=1))
+        self.assertNotEqual(view.pivot, view.center)
+        view.markers = {"exit": view.pivot}
+        view.draw_marker = Mock()
+        view.press(view.area, Mock(button=3, x=400, y=250))
+        view.drag(view.area, Mock(x=510, y=290))
+        view.zoom = 2
+        cr = Mock()
+        view.draw_labels(view.area, cr)
+        cr.translate.assert_called_once_with(400, 300)
+        self.assertEqual(view.draw_marker.call_args.args[2:4], (400, 300))
+        self.assertEqual(cr.line_to.call_count, 3)
+
+    def test_building_palette_at_both_zoom_levels(self):
+        from preview.maze_preview import PLANK_COLORS, TEXTURES, block_color, block_texture
+
+        self.assertTrue(set(maze.WOOD_TYPES) - {"default"} <= PLANK_COLORS.keys())
+        for material, expected in (("stone_bricks", (122, 122, 122)),
+                                   ("oak_planks", (162, 131, 79)),
+                                   ("birch_planks", (192, 175, 121)),
+                                   ("dark_oak_stairs", (67, 43, 20))):
+            self.assertEqual(block_color(material), expected)
+            tile = TEXTURES[block_texture(material)]
+            self.assertAlmostEqual(sum(tile) / len(tile), 128, delta=0.5)
+
+    def test_leaf_cutouts_and_hidden_faces(self):
+        from preview.maze_preview import MazeView, TEXTURES, block_texture, surface_blocks
+
+        gaps = {"oak": 84, "birch": 112, "spruce": 96, "jungle": 78, "acacia": 108, "dark_oak": 77}
+        for wood in maze.LEAF_TYPES:
+            self.assertEqual(TEXTURES[block_texture(wood + "_leaves")].count(0), gaps[wood])
+        self.assertNotIn(0, TEXTURES[block_texture("moss_block")])
+
+        groups = {}
+        blocks = surface_blocks(["fill ~-1 ~-1 ~-1 ~1 ~1 ~1 minecraft:stone",
+                                 "fill ~ ~1 ~ ~ ~2 ~ minecraft:oak_leaves[persistent=true]"],
+                                "", [("courtyard_type1", 0, 2, [(0, 0)])], groups)
+        self.assertIn((0, 0, 0, 16, "stone"), blocks)
+        model, highlights, *_ = MazeView.prepare_blocks(blocks, groups)
+        for layer in (model, highlights["courtyard_type1"]):
+            self.assertEqual(sum(block[-1] == block_texture("oak_leaves") for block in layer), 2)
+
+    def test_lichen_uses_game_texture_on_wall(self):
+        from preview import resources
+        from preview.interior import EMISSIVE
+        from preview.maze_preview import CUTOUTS, MazeView, TEXELS, block_texture, surface_blocks
+
+        pixels = resources.pixels("block/glow_lichen")
+        if not pixels:
+            self.skipTest("Нет текстуры лишайника в локальной игре")
+        tile = block_texture("glow_lichen")
+        self.assertIn(tile, CUTOUTS)
+        self.assertEqual(TEXELS[tile], resources.normalized(pixels)[1])
+        for side, front in (("north", 4), ("south", 8), ("east", 2), ("west", 1)):
+            groups = {}
+            blocks = surface_blocks([f"setblock ~ ~ ~ minecraft:glow_lichen[{side}=true]"],
+                                    "", [(maze.MINOTAUR_YARD, 0, 0, [(0, 0)])], groups)
+            model, selected, *_ = MazeView.prepare_blocks(blocks, groups)
+            self.assertEqual(selected[maze.MINOTAUR_YARD], model)
+            part, = model
+            self.assertEqual(part[-1], tile)
+            self.assertEqual(part[3] & 63, front)
+            self.assertTrue(part[3] & EMISSIVE)
+
+    def test_cairo_leaf_transparency(self):
+        try:
+            import cairo
+        except ImportError:
+            self.skipTest("Cairo unavailable")
+        from preview.maze_preview import block_texture, cairo_tile
+
+        for detail in (0, 1):
+            tile = cairo_tile(block_texture("oak_leaves"), (0.3, 0.4, 0.2), 1, detail)
+            surface = tile.get_surface()
+            pixels = surface.get_data().cast("I")
+            self.assertEqual(sum(pixel == 0 for pixel in pixels), 84)
+
+    def test_turf_has_low_contrast(self):
+        from preview.maze_preview import MazeView, TEXTURES, block_texture
+
+        turf = TEXTURES[block_texture("grass_block")]
+        self.assertNotEqual(turf, TEXTURES[block_texture("oak_leaves")])
+        self.assertLessEqual(max(turf) - min(turf), 8)
+        model, *_ = MazeView.prepare_blocks([(x, 0, 0, 16, "grass_block") for x in range(13)])
+        greens = [block[4][1] for block in model]
+        self.assertLess(max(greens) / min(greens), 1.03)
+
+    def test_preview_textures_follow_material_and_screen_scale(self):
+        from preview.maze_preview import MazeView, TEXTURES, texture_detail
+
+        materials = ["stone_bricks", "oak_planks", "stone", "oak_log", "oak_leaves"]
+        blocks = [(x, 0, 0, 31, name) for x, name in enumerate(materials)]
+        model, highlights, _, _ = MazeView.prepare_blocks(blocks, {"library": blocks[:1]})
+        tiles = {TEXTURES[block[-1]] for block in model}
+        self.assertEqual(len(tiles), len(materials))
+        for tile in tiles:
+            self.assertEqual(len(tile), 16 * 16)
+            self.assertLess(min(tile), max(tile))
+        self.assertEqual(highlights["library"], model[:1])
+        self.assertEqual(texture_detail(5), 0)
+        self.assertTrue(0 < texture_detail(16) < 1)
+        self.assertEqual(texture_detail(32), 1)
+
+    def test_cairo_zoom_reveals_brick_pattern(self):
+        try:
+            import cairo
+        except ImportError:
+            self.skipTest("Cairo unavailable")
+        from preview.maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = 128
+        view.area.get_allocated_height.return_value = 128
+        view.set_blocks([(0, 0, 0, 31, "stone_bricks")])
+        view.draw_labels = Mock()  # Measure the block underneath the axes.
+        view.diameter = 15
+        view.yaw, view.pitch = 0, 0.04
+
+        def center_colors(zoom):
+            view.zoom = zoom
+            surface = cairo.ImageSurface(cairo.FORMAT_RGB24, 128, 128)
+            view.draw(view.area, cairo.Context(surface))
+            surface.flush()
+            pixels = surface.get_data().cast("I")
+            return {pixels[y*128+x] for y in range(62, 66) for x in range(62, 66)}
+
+        self.assertEqual(len(center_colors(1)), 1)
+        self.assertGreater(len(center_colors(5)), 1)
+
     def test_roof_exit_marker_at_lower_door(self):
         stairs = maze._room_geometry("staircase_type3", "east", (0, 0))
         stairs.update(y=7, rise=-2)
@@ -1452,10 +2349,69 @@ class PreviewTests(unittest.TestCase):
 
         view = MazeView.__new__(MazeView)
         view.gl_area, view.labels = Mock(), Mock()
-        view.origin = (10, 10, 0, 0.6, 1)
+        view.origin = (3, 10, 10, 0, 0.6, 1)
         view.drag(view.gl_area, Mock(x=20, y=15))
         view.gl_area.queue_render.assert_called_once_with()
         view.labels.queue_draw.assert_called_once_with()
+
+    def test_slab_layers_and_replacement(self):
+        from preview.maze_preview import MazeView, surface_blocks
+
+        blocks = surface_blocks([
+            "fill ~ ~ ~ ~4 ~ ~ minecraft:stone_brick_slab[type=top]",
+            "setblock ~1 ~ ~ minecraft:oak_slab",
+            "setblock ~2 ~ ~ minecraft:oak_slab[type=double]",
+            "setblock ~3 ~ ~ minecraft:stone",
+            "setblock ~4 ~ ~ minecraft:air",
+            "setblock ~ ~ ~ minecraft:stone keep",
+        ], "")
+        model, *_ = MazeView.prepare_blocks(blocks)
+        self.assertCountEqual([(round(x), y) for x, y, *_ in model],
+                              [(0, 0.25)]*4 + [(1, -0.25)]*4 + [(2, 0), (3, 0)])
+        self.assertTrue(next(mask for x, _, _, mask, _ in blocks if x == 2) & 2)
+
+    def test_stair_orientation_and_highlight(self):
+        import json
+        from preview.maze_preview import MazeView, surface_blocks
+
+        for facing, fx, fz in (("north", 0, -1), ("south", 0, 1),
+                               ("east", 1, 0), ("west", -1, 0)):
+            for half in ("bottom", "top"):
+                for shape, count in (("straight", 2), ("inner_right", 3), ("outer_left", 1)):
+                    state = f"half={half},shape={shape},facing={facing}"
+                    groups = {}
+                    blocks = surface_blocks([f"setblock ~ ~ ~ minecraft:oak_stairs[{state}]"],
+                                            "", [("library", 0, 0, [(0, 0)])], groups)
+                    model, highlights, *_ = MazeView.prepare_blocks(*json.loads(json.dumps([blocks, groups])))
+                    self.assertEqual([p[:4] for p in model], [p[:4] for p in highlights["library"]])
+                    layer = 0.25 if half == "bottom" else -0.25
+                    raised = [(x, z) for x, y, z, *_ in model if y == layer]
+                    self.assertEqual(len(model), 4 + count)
+                    self.assertEqual(len(raised), count)
+                    self.assertEqual(sum(x*fx + z*fz > 0 for x, z in raised), min(2, count))
+                    if shape == "outer_left":
+                        self.assertEqual(raised, [((fx+fz)/4, (fz-fx)/4)])
+
+    def test_vertical_rotation_and_underside(self):
+        import math
+        from preview.maze_preview import MazeView, surface_blocks
+
+        blocks = surface_blocks(["fill ~ ~ ~ ~2 ~1 ~2 minecraft:stone_bricks"], "")
+        masks = {(x, y, z): mask for x, y, z, mask, _ in blocks}
+        self.assertEqual(masks[1, 0, 1], 32)
+        self.assertEqual(masks[1, 1, 1], 16)
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = 500
+        view.area.get_allocated_height.return_value = 500
+        view.set_blocks(blocks)
+        view.press(view.area, Mock(button=3, x=250, y=250))
+        for y, pitch in ((-100, -math.pi/2), (600, math.pi/2)):
+            view.drag(view.area, Mock(x=250, y=y))
+            self.assertAlmostEqual(view.pitch, pitch)
+            cr = Mock()
+            view.draw(view.area, cr)
+            self.assertEqual(cr.fill_preserve.call_count, 9)
 
     def test_drag_moves_grabbed_edge_with_pointer(self):
         import math
@@ -1466,14 +2422,14 @@ class PreviewTests(unittest.TestCase):
         area.get_allocated_height.return_value = 600
         for start_y, z in [(250, -10), (350, 10)]:
             view.yaw, view.pitch, view.zoom = 0, 0.6, 1.5
-            view.press(area, Mock(button=1, x=400, y=start_y))
+            view.press(area, Mock(button=3, x=400, y=start_y))
             view.drag(area, Mock(x=420, y=start_y))
             first_x = -z * math.sin(view.yaw)
             self.assertGreater(first_x, 0)
             view.drag(area, Mock(x=440, y=600 - start_y))
             self.assertGreater(-z * math.sin(view.yaw), first_x)
             self.assertEqual(view.zoom, 1.5)
-            view.release(area, Mock(button=1))
+            view.release(area, Mock(button=3))
             self.assertIsNone(view.origin)
 
     def test_progress_through_commands_and_preview(self):
@@ -1501,7 +2457,9 @@ class PreviewTests(unittest.TestCase):
         blocks = surface_blocks(commands, "", regions, groups, stage=report)
         model, highlights, _, _ = MazeView.prepare_blocks(blocks, groups, stage=report)
         self.assertEqual(stages[-4:], [94, 95, 98, 99])
-        self.assertEqual(len(model), len(blocks))
+        # Slabs and stairs generate multiple pieces in the same block.
+        self.assertEqual({tuple(round(v) for v in part[:3]) for part in model},
+                         {block[:3] for block in blocks})
         self.assertTrue(highlights[room["type"]])
 
     def test_initial_view_and_reset_face_entrance(self):
@@ -1573,8 +2531,8 @@ class PreviewTests(unittest.TestCase):
         groups = {}
         regions = [("library", 0, 0, [(0, 0)]), ("bedroom", 1, 1, [(0, 0)])]
         surface_blocks(["fill ~ ~ ~ ~1 ~1 ~ minecraft:stone_bricks"], "", regions, groups)
-        self.assertEqual(groups["library"], [(0, 0, 0, 31)])
-        self.assertEqual(groups["bedroom"], [(0, 1, 0, 31)])
+        self.assertEqual(groups["library"], [(0, 0, 0, 63, "stone_bricks")])
+        self.assertEqual(groups["bedroom"], [(0, 1, 0, 63, "stone_bricks")])
 
     def test_floor_offsets_air_and_hidden_faces(self):
         from preview.maze_preview import surface_blocks
@@ -1586,8 +2544,8 @@ class PreviewTests(unittest.TestCase):
             "west setblock ~ ~ ~ minecraft:stone_bricks",
         ], "east ")
         self.assertCountEqual(blocks, [
-            (-1, 7, 0, 31, "stone_bricks"),
-            (1, 7, 0, 15, "stone_bricks"),
+            (-1, 7, 0, 63, "stone_bricks"),
+            (1, 7, 0, 47, "stone_bricks"),
             (1, 8, 0, 31, "oak_planks"),
         ])
 
@@ -1712,6 +2670,11 @@ class VaseTests(unittest.TestCase):
             "gunpowder", "slime_ball", "sherd",
         ])
         self.assertEqual(sum(maze.VASE_LOOT.values()), 100)
+
+    def test_no_traps_below_vases(self):
+        for width, length, side in product(maze.CORRIDOR5_WIDTHS, maze.CORRIDOR5_LENGTHS, ("left", "right")):
+            cells = maze.corridor5_vase_candidates(width, length, side)
+            self.assertTrue(set(cells).isdisjoint(maze.corridor_trap_positions(length)))
 
     def test_vase_contents(self):
         rng = random.Random(42)
@@ -2353,12 +3316,17 @@ class FloorTests(unittest.TestCase):
             for seed in range(10):
                 commands = maze.generate_courtyard_commands(seed, "east", kind)
                 materials = {cmd.split()[-1] for cmd in commands if cmd.endswith(PATH_BLOCKS)}
-                self.assertEqual(len(materials), 0 if kind in (maze.MAZE_YARD3_FUNCTION_NAME, maze.MAZE_YARD5_FUNCTION_NAME) else 1)
+                if kind == maze.MINOTAUR_YARD:
+                    self.assertEqual(materials, set(PATH_BLOCKS))
+                else:
+                    self.assertEqual(len(materials), 0 if kind in (maze.MAZE_YARD3_FUNCTION_NAME, maze.MAZE_YARD5_FUNCTION_NAME) else 1)
                 seen.update(materials)
             expected = {
                 maze.MAZE_YARD3_FUNCTION_NAME: set(),
                 maze.MAZE_YARD5_FUNCTION_NAME: set(),
                 maze.MAZE_YARD4_FUNCTION_NAME: {"minecraft:dirt_path"},
+                maze.TRAINING_HALL: {"minecraft:dirt_path"},
+                maze.SHOOTING_RANGE: {"minecraft:dirt_path"},
             }.get(kind, set(PATH_BLOCKS))
             self.assertEqual(seen, expected)
 
@@ -2871,6 +3839,52 @@ class FloorTests(unittest.TestCase):
             varieties.update(leaves)
         self.assertGreater(len(varieties), 1)
 
+    def test_shooting_range_lanterns(self):
+        from preview.maze_preview import block_map
+
+        for width, length in maze.ROOM_SIZES[maze.SHOOTING_RANGE]:
+            for dungeon in (False, True):
+                blocks = block_map(maze.courtyard_ground_commands(
+                    "east", (0, 0), length, width, 1, random.Random(42),
+                    maze.SHOOTING_RANGE, dungeon=dungeon))
+                expected = {(length+1, 1, z) for z in range(0, width-2, 4)} if dungeon else set()
+                self.assertEqual({pos for pos, block in blocks.items() if block == "lantern"}, expected)
+                for x, y, z in expected:
+                    self.assertEqual(blocks[x, y-1, z], "oak_fence")
+
+    def test_shooting_range(self):
+        from preview.maze_preview import block_map
+
+        kind = maze.SHOOTING_RANGE
+        self.assertEqual(maze.ROOM_SIZES[kind], [(11, 17), (15, 21), (19, 25), (23, 29)])
+        for length, width, offset in maze.courtyard_options(kind):
+            room = maze._room_geometry(kind, "east", (0, 0), length, width, offset)
+            door, = room["doors"]
+            door["used"] = True
+            self.assertTrue(0 < offset < width - 1)
+            lines = maze._maze_room_commands([room], random.Random(42))
+            blocks = block_map(lines)
+            self.assertEqual(blocks[1, 0, 0], "oak_door")
+            self.assertEqual(blocks[2, 1, -1], "oak_shelf")
+            self.assertEqual(blocks[2, 0, 1], "chest")
+            self.assertEqual("\n".join(lines).count('"minecraft:bow"'), 3)
+            self.assertIn('"minecraft:arrow"', "\n".join(lines))
+            lanes = (width - 3) // 4
+            self.assertEqual(list(blocks.values()).count("target"), lanes)
+            for lane in range(lanes):
+                center = 3 - offset + 4 * lane
+                for x in range(3, length+1):
+                    self.assertEqual(blocks[x, -1, center], "dirt_path")
+                for z in range(center-1, center+2):
+                    for y in range(3):
+                        expected = "target" if y == 1 and z == center else "hay_block"
+                        self.assertEqual(blocks[length+1, y, z], expected)
+                for x in range(5, length+1):
+                    for z in (center-2, center+2):
+                        self.assertEqual(blocks[x, 0, z], "oak_fence")
+                    for z in range(center-1, center+2):
+                        self.assertNotIn((x, 0, z), blocks)
+
     def test_courtyard_type5(self):
         from preview.maze_preview import surface_blocks
 
@@ -3003,6 +4017,7 @@ class FloorTests(unittest.TestCase):
         ]
         lines = maze._maze_room_commands(rooms, random.Random(1))
         self.assertEqual(sum("minecraft:jukebox" in line for line in lines), 1)
+        self.assertFalse(any("minecraft:lever[" in line for line in lines))
         self.assertEqual(sum("minecraft:music_disc_" in line for line in lines), 1)
         self.assertFalse(any("minecraft:hopper" in line for line in lines))
         self.assertIn("setblock ~2 ~0 ~-5 minecraft:jukebox", lines)
@@ -3429,11 +4444,11 @@ class FloorTests(unittest.TestCase):
 
     def test_rooms_scale_courtyards_and_bridges(self):
         for rooms, yards, bridges in (
-            (9, 10, [0, 1, 1, 1, 1]),
-            (12, 10, [0, 1, 1]),
-            (13, 11, [0, 2, 1]),
-            (17, 12, [0, 2, 2]),
-            (17, 12, [0]),
+            (9, 13, [0, 1, 1, 1, 1]),
+            (12, 13, [0, 1, 1]),
+            (13, 14, [0, 2, 1]),
+            (17, 15, [0, 2, 2]),
+            (17, 15, [0]),
         ):
             rng = random.Random(42)
             specs = maze._floor_rooms(rooms, len(bridges), rng)
@@ -3525,7 +4540,7 @@ class FloorTests(unittest.TestCase):
                 for cmd in maze._room_build_commands(room, random.Random(42)):
                     for count in re.findall(r'minecraft:arrow",count:(\d+)', cmd):
                         arrows[room["floor_y"]] += int(count)
-                    doors += "minecraft:iron_door[half=lower" in cmd
+                    doors += room["type"] == "armory" and "minecraft:iron_door[half=lower" in cmd
                     if 'id:"minecraft:oak_button"' in cmd:
                         self.assertIn("minecraft:chest[", cmd)
                         self.assertEqual(cmd.count('id:"minecraft:oak_button"'), 1)

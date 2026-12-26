@@ -102,11 +102,11 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field, replace
-from itertools import combinations
+from itertools import combinations, cycle
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.10.1"               # версия генератора (выводится в чат Minecraft)
+VERSION = "0.11"                 # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -129,6 +129,13 @@ MAZE_YARD2_FUNCTION_NAME = "courtyard_maze_type2"
 MAZE_YARD3_FUNCTION_NAME = "courtyard_maze_type3"
 MAZE_YARD4_FUNCTION_NAME = "courtyard_maze_type4"
 MAZE_YARD5_FUNCTION_NAME = "courtyard_maze_type5"
+SHOOTING_RANGE = "courtyard_shooting_range"
+TRAINING_HALL = "courtyard_training_hall"
+MINOTAUR_YARD = "courtyard_minotaur"
+MINOTAUR_SIZE = 40  # Семь площадок 4×4 и шесть перегородок толщиной два блока.
+LOCK_TAG = "minotaurus_copper_lock"
+TREASURY_LOCK = "minecraft:waxed_exposed_copper"
+
 # Ширина прохода, толщина и высота изгороди.
 HEDGE_MAZES = {
     MAZE_YARD_FUNCTION_NAME: (1, 1, 1),
@@ -137,6 +144,8 @@ HEDGE_MAZES = {
     MAZE_YARD4_FUNCTION_NAME: (3, 2, 4),
     MAZE_YARD5_FUNCTION_NAME: (3, 2, 4),
 }
+DUNGEON_MAZE_CEILING = 4
+ROUTE_MAZES = (*HEDGE_MAZES, MINOTAUR_YARD)
 LEAF_TYPES = ("oak", "birch", "spruce", "jungle", "acacia", "dark_oak")
 DUNGEON_MUSHROOMS = ("red_mushroom", "brown_mushroom", "crimson_fungus", "warped_fungus")
 DUNGEON_ROOTS = ("crimson_roots", "warped_roots")
@@ -314,24 +323,25 @@ LIVING_ROOM_MUSIC_DISCS = (
 LIVING_ROOM_TABLE_LENGTH = 5
 LIVING_ROOM_TABLE_WIDTH = 3
 # Цвета флагов, подушек и кроватей; один цвет на весь лабиринт.
-BANNER_COLORS = (
-    "white",
-    "orange",
-    "magenta",
-    "light_blue",
-    "yellow",
-    "lime",
-    "pink",
-    "gray",
-    "light_gray",
-    "cyan",
-    "purple",
-    "blue",
-    "brown",
-    "green",
-    "red",
-    "black",
-)
+BANNER_COLOR_NAMES = {
+    "white": "Белый",
+    "orange": "Оранжевый",
+    "magenta": "Пурпурный",
+    "light_blue": "Голубой",
+    "yellow": "Жёлтый",
+    "lime": "Лаймовый",
+    "pink": "Розовый",
+    "gray": "Серый",
+    "light_gray": "Светло-серый",
+    "cyan": "Бирюзовый",
+    "purple": "Фиолетовый",
+    "blue": "Синий",
+    "brown": "Коричневый",
+    "green": "Зелёный",
+    "red": "Красный",
+    "black": "Чёрный",
+}
+BANNER_COLORS = tuple(BANNER_COLOR_NAMES)
 LIVING_ROOM_BANNER_Y = 3
 LIVING_ROOM_BANNER_WINDOW_GAP = 1
 # Большие картины для гостиной (вариант, ширина, высота в блоках):
@@ -471,6 +481,7 @@ MAZE_ROOM_TYPES = (
 )
 MAZE_ROOM_TYPES_TEXT = "спальня, библиотека, склад, кухня, гостиная, оружейная, лаборатория, кузница, казарма"
 MAZE_DEAD_END_TYPES = (
+    SHOOTING_RANGE,
     "bedroom",
     "library",
     "warehouse",
@@ -482,11 +493,14 @@ MAZE_DEAD_END_TYPES = (
 )
 MAZE_DOUBLE_DOOR_ROOM_TYPES = ("living_room", STAIRCASE_FUNCTION_NAME)
 MAZE_COURTYARD_TYPES = {
+    MINOTAUR_YARD: "Лабиринт Минотавра",
     COURTYARD_FUNCTION_NAME: "Двор тип 1",
     COURTYARD2_FUNCTION_NAME: "Двор тип 2",
     COURTYARD3_FUNCTION_NAME: "Двор тип 3",
     COURTYARD4_FUNCTION_NAME: "Двор тип 4",
     COURTYARD5_FUNCTION_NAME: "Двор тип 5",
+    SHOOTING_RANGE: "Стрельбище",
+    TRAINING_HALL: "Тренировочный зал",
     MAZE_YARD_FUNCTION_NAME: "Лабиринт 1",
     MAZE_YARD2_FUNCTION_NAME: "Лабиринт 2",
     MAZE_YARD3_FUNCTION_NAME: "Лабиринт 3",
@@ -667,7 +681,6 @@ WAREHOUSE_CHEST_ITEMS = (
     ("iron_nugget", 32),
     ("gold_nugget", 16),
     ("redstone", 16),
-    ("lapis_lazuli", 12),
     ("emerald", 6),
     ("diamond", 3),
     ("wheat", 24),
@@ -735,6 +748,8 @@ def chest_item_snbt(item: str, count: int, slot: int) -> str:
         components = f",components:{{{LIGHT_PLACEMENT}}}"
     if item in VASE_BREAKERS:
         components = f",components:{{{BREAK_VASE}}}"
+    if item == "redstone_torch":
+        components = f',components:{{"minecraft:can_place_on":{{blocks:"{TREASURY_LOCK}"}}}}'
     if item == "lever":
         components = ',components:{"minecraft:can_place_on":{blocks:"minecraft:diamond_block"}}'
     if item == "oak_trapdoor":
@@ -826,8 +841,8 @@ def distribute_floor_supplies(rooms: list[dict]) -> None:
 
 
 def distribute_door_buttons(rooms: list[dict], rng: random.Random) -> None:
-    """Все запертые залы можно открыть в любом порядке, без доступа к их добыче."""
-    locked = [room[room["type"]] for room in rooms if room["type"] in ("armory", "treasury")]
+    """Кнопки нужны только оружейным, медные замки открывают красные факелы."""
+    locked = [room["armory"] for room in rooms if room["type"] == "armory"]
     if not locked:
         return
     chests = []
@@ -943,9 +958,10 @@ def _record_chest_stats(
         entry["chest_items"][item] = entry["chest_items"].get(item, 0) + count
 
 
-def roll_armor_loot(rng: random.Random) -> tuple[tuple[str, ...], int]:
+def roll_armor_loot(rng: random.Random, *, barracks=False) -> tuple[tuple[str, ...], int]:
     """Материал и набор слотов выбираются независимо для каждой стойки или сундука."""
-    armor = roll_armor_set(rng)
+    armor = (rng.choices((MONSTER_ARMOR["leather"], MONSTER_ARMOR["chainmail"]), k=1)[0]
+             if barracks else roll_armor_set(rng))
     bits = rng.choices(ARMOR_MASKS, weights=ARMOR_MASK_WEIGHTS, k=1)[0]
     return armor, bits
 
@@ -1219,9 +1235,10 @@ def bedroom_bed_commands(
     ]
 
 
-def _potion_entry(slot: int, effect: str) -> str:
+def _potion_entry(slot: int, effect: str, *, splash=False) -> str:
+    item = "splash_potion" if splash else "potion"
     return (
-        f'{{id:"minecraft:potion",count:1,Slot:{slot}b,'
+        f'{{id:"minecraft:{item}",count:1,Slot:{slot}b,'
         f'components:{{"minecraft:potion_contents":{{potion:"minecraft:{effect}"}}}}}}'
     )
 
@@ -1646,8 +1663,7 @@ def corridor_shell_commands(
 ) -> list[str]:
     """Строит оболочку коридора: подпол, пол, стены, потолок, проёмы и факелы.
 
-    Внутренняя ширина — 2*half_width + 1 (3 блока при half_width=1,
-    5 блоков при half_width=2), длина внутри length блоков, высота 4.
+    Внутренняя ширина — 2*half_width + 1 (1, 3 или 5 блоков), длина внутри length блоков, высота 4.
     Внутри коридора forward=2..length+1, right=-half_width..half_width,
     высота y=0..3. Вход и выход — проёмы по центру узких стен (1 блок
     шириной, 2 высотой).
@@ -1668,14 +1684,111 @@ def corridor_shell_commands(
         f"setblock {p(1, 1, 0)} minecraft:air",
         f"setblock {p(outer_far, 0, 0)} minecraft:air",
         f"setblock {p(outer_far, 1, 0)} minecraft:air",
-    ] + straight_corridor_torches(rng, face, origin, end)
+    ] + (straight_corridor_lighting_and_trap(rng, face, origin, end) if half_width else [])
 
 
-def straight_corridor_torches(rng, face, origin, end):
-    return corridor_torch_commands(
+def corridor_trap_positions(length):
+    mid = corridor_door_forward(length)
+    # Центр и четыре боковые клетки помещаются даже на перекрёстке 3×3.
+    near, far = 2 + length // 4, length + 1 - length // 4
+    if length == 4:
+        near, far = 2, 5  # Оставляем промежуток между соседними плитами.
+    return [(mid, 0), (near, -1), (far, 1), (near, 1), (far, -1)]
+
+
+TRAP_COVER = "minotaurus_trap_cover"
+
+
+def trap_targets(length, plates, plate):
+    """Сигнал от блока под плитой не должен запускать соседнюю ловушку."""
+    f, r = plate
+    targets = [plate]
+    for df, dr in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        x, z = f + df, r + dr
+        if 2 <= x <= length + 1 and -1 <= z <= 1 and all(
+            abs(x - a) + abs(z - b) > 1 for a, b in plates if (a, b) != plate
+        ):
+            targets.append((x, z))
+    return targets
+
+
+def trap_cover(position):
+    return (
+        f"execute align xyz positioned {position} run summon minecraft:block_display ~ ~ ~ "
+        f'{{Tags:["{MAZE_ENTITY_TAG}","{TRAP_COVER}"],block_state:{{id:"minecraft:oak_planks"}},'
+        'transformation:{translation:[0f,0f,0f],scale:[1f,0.002f,1f],'
+        'left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f]}}'
+    )
+
+
+def corridor_lighting_and_trap(rng, face, origin, length, exit_pos, exit_facing):
+    entrance = rel(face, 2, 2, 0, origin)
+    commands = corridor_torch_commands(
         rng,
-        f"setblock {rel(face, 2, 2, 0, origin)} minecraft:wall_torch[facing={face}]",
-        f"setblock {rel(face, end, 2, 0, origin)} minecraft:wall_torch[facing={OPPOSITE_DIRECTIONS[face]}]",
+        f"setblock {entrance} minecraft:wall_torch[facing={face}]",
+        f"setblock {exit_pos} minecraft:wall_torch[facing={exit_facing}]",
+    )
+    if rng is not None and commands:
+        return commands
+
+    positions = corridor_trap_positions(length)
+    condition = ""
+    if rng is not None:
+        positions = positions[:rng.randint(1, len(positions))]
+    else:
+        storage = f"{NAMESPACE}:corridor_traps"
+        condition = f"execute if block {entrance} minecraft:air if block {exit_pos} minecraft:air"
+        commands.append(
+            f"{condition} run execute store result storage {storage} count int 1 "
+            f"run random value 1..{len(positions)} {storage}"
+        )
+
+    # Раздатчик равновероятно выбирает один из непустых слотов.
+    trap_items = (
+        ('arrow', '"minecraft:custom_data":{minotaurus_trap:1b}'),
+        ('tipped_arrow', '"minecraft:custom_data":{minotaurus_trap:1b},'
+                         '"minecraft:potion_contents":{potion:"minecraft:poison"}'),
+        ('arrow', '"minecraft:custom_data":{minotaurus_trap:1b,flaming:1b}'),
+    )
+    arrows = ",".join(
+        f'{{id:"minecraft:{item}",count:64,Slot:{slot}b,components:{{{components}}}}}'
+        for slot, (item, components) in enumerate(trap_items * 3)
+    )
+    # Условие замка не выполняется ни для одного допустимого размера стека.
+    dispenser = f"minecraft:dispenser[facing=up]{{lock:{{count:999}},Items:[{arrows}]}}"
+    for index, (f, r) in enumerate(positions):
+        if rng is None and index:
+            condition += f" unless data storage {storage} {{count:{index}}}"
+        prefix = f"{condition} run " if condition else ""
+        plate = f, r
+        if rng is not None:
+            choices = [("", rng.choice(trap_targets(length, positions, plate)))]
+        else:
+            # При добавлении плит список только сокращается. Нумеруем сначала
+            # места, доступные даже при максимальном числе ловушек.
+            targets = []
+            for count in range(len(positions), index, -1):
+                available = trap_targets(length, positions[:count], plate)
+                targets.extend(cell for cell in available if cell not in targets)
+                select = (f"run data modify storage {storage} target set value 1"
+                          if len(targets) == 1 else
+                          f"store result storage {storage} target int 1 "
+                          f"run random value 1..{len(targets)} {storage}")
+                commands.append(f"{condition} if data storage {storage} {{count:{count}}} {select}")
+            choices = [
+                (f"{condition} if data storage {storage} {{target:{n}}} run ", cell)
+                for n, cell in enumerate(targets, 1)
+            ]
+        for guard, (x, z) in choices:
+            commands.append(f"{guard}setblock {rel(face, x, -1, z, origin)} {dispenser}")
+            commands.append(guard + trap_cover(rel(face, x, 0, z, origin)))
+        commands.append(f"{prefix}setblock {rel(face, f, 0, r, origin)} minecraft:oak_pressure_plate")
+    return commands
+
+
+def straight_corridor_lighting_and_trap(rng, face, origin, end):
+    return corridor_lighting_and_trap(
+        rng, face, origin, end - 1, rel(face, end, 2, 0, origin), OPPOSITE_DIRECTIONS[face],
     )
 
 
@@ -1924,6 +2037,10 @@ def corridor5_vase_candidates(
         (exit_f, g["b_far_r"]),
         g["long_walls_corner"],
     }
+    # Резервируем все пять возможных ловушек, в том числе при выборе в игре.
+    plates = corridor_trap_positions(length)
+    for i, plate in enumerate(plates, 1):
+        excluded.update(trap_targets(length, plates[:i], plate))
     candidates = []
     for f, r in interior:
         if (f, r) in excluded:
@@ -2000,7 +2117,7 @@ def corridor_type2_structure_commands(
     for f, r in ((1, 0), (far, 0), (mid, lo-1), (mid, hi+1)):
         for y in (0, 1):
             commands.append(f"setblock {p(f, y, r)} minecraft:air")
-    return commands + straight_corridor_torches(rng, face, origin, far - 1)
+    return commands + straight_corridor_lighting_and_trap(rng, face, origin, far - 1)
 
 
 def corridor_type2_cobweb_commands(
@@ -2293,7 +2410,6 @@ def corridor5_structure_commands(
         else LEFT_DIRECTIONS[face]
     )
     exit_torch_facing = OPPOSITE_DIRECTIONS[exit_dir]
-    enter_torch_facing = rotate_facing(face, "east")
     commands = [
         f"# Коридор типа 5 в направлении {face}: Г-образный, "
         f"ширина {width}, длина до угла {length}, поворот: {turn_side}",
@@ -2328,11 +2444,8 @@ def corridor5_structure_commands(
         face, origin, g["f_corner"] - 1, inner_r + 1 if turn_side == "right" else g["b_far_r"],
         inner_length - 1, across=True,
     )
-    return commands + corridor_torch_commands(
-        rng,
-        f"setblock {p(2, 2, 0)} minecraft:wall_torch[facing={enter_torch_facing}]",
-        f"setblock {p(exit_f, 2, g['b_far_r'])} "
-        f"minecraft:wall_torch[facing={exit_torch_facing}]",
+    return commands + corridor_lighting_and_trap(
+        rng, face, origin, length, p(exit_f, 2, g["b_far_r"]), exit_torch_facing,
     )
 
 
@@ -2981,6 +3094,7 @@ def roll_warehouse_layout(
         for f, r in sorted(chest_cells)
     ]
     rng.choice(chests)["items"].append(("oak_trapdoor", 1))
+    rng.choice(chests)["items"].append(("lapis_lazuli", rng.randint(3, 15)))
     crates = [roll_lit_crate(rng, f, r) for f, r in sorted(crate_cells)]
     # На высоте 2 полки не мешают открывать сундуки и не задевают свечи.
     # Вне углов перед каждой полкой есть свободный блок.
@@ -3184,6 +3298,16 @@ def _kitchen_wall_facing(
     return LEFT_DIRECTIONS[face]
 
 
+def _furnace_fuel(rng, furnaces):
+    # Отдельный поток сохраняет расстановку остальных комнат при том же сиде.
+    fuel = copy.copy(rng)
+    return [fuel.randint(1, 8) if fuel.random() < 0.5 else 0 for _ in furnaces]
+
+
+def _fuel_nbt(coal):
+    return f'{{Items:[{chest_item_snbt("coal", coal, 1)}]}}' if coal else ""
+
+
 def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None) -> dict:
     """Планирует окна, печи, сундуки, верстаки, бочки и плиту на кухне."""
     length, width = KITCHEN_LENGTH, KITCHEN_WIDTH
@@ -3238,21 +3362,27 @@ def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None) -> d
 
     # У бокового окна ближний угол свободен от печи и сундука.
     f, r = crafting_tables[0]
-    cauldron = (f, 1) if r == 0 else (f - 1, r)
+    cauldron = (f - 1, r)
 
     if pantry_side:
         # Сначала заполняем стену напротив кладовой, затем дальнюю и входную.
         opposite = rmax if pantry_side == "left" else rmin
         occupied = {*furnaces, *wall_floor_spots.values(), cauldron}
         candidates = [(f, opposite) for f in (3, outer_far - 2, 2, outer_far - 1)]
-        candidates.extend((f, r) for f in (outer_far - 1, 2) for r in (-1, 1))
+        # Оставляем открытыми печи, вдоль которых уже стоят сундуки.
+        side = -1 if pantry_side == "left" else 1
+        candidates.extend((f, side) for f in (outer_far - 1, 2))
         free = iter(cell for cell in candidates if cell not in occupied)
         for chest in chests:
             chest["f"], chest["r"] = next(free)
 
     # По середине — 2 блока гладкого камня: на одном нажимная плита,
     # на другом с вероятностью рамка с едой.
-    counter_cells = [(center_f, center_r), (center_f + 1, center_r)]
+    end = (center_f + 1, center_r)
+    if cauldron == end:
+        # При сундуке сбоку от входа оставляем проход к двери кладовой.
+        end = (center_f, -side) if pantry_side else (center_f - 1, center_r)
+    counter_cells = [(center_f, center_r), end]
     plate_index = rng.randint(0, len(counter_cells) - 1)
     pressure_plate = counter_cells[plate_index]
     frame_cell = counter_cells[1 - plate_index]
@@ -3309,6 +3439,7 @@ def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None) -> d
         "length": length,
         "windows": windows,
         "furnaces": furnaces,
+        "fuel": _furnace_fuel(rng, furnaces),
         "chests": chests,
         "crafting_tables": crafting_tables,
         "cauldron": cauldron,
@@ -3392,11 +3523,16 @@ def kitchen_structure_commands(
         f"{KITCHEN_FURNACE_MIN}–{KITCHEN_FURNACE_MAX}) "
         "и каменный забор от печи до потолка"
     )
-    for f, r in layout["furnaces"]:
+    occupied = {(c["f"], c["r"]) for c in layout["chests"]}
+    occupied.add(layout["cauldron"])
+    for index, ((f, r), coal) in enumerate(zip(layout["furnaces"], layout["fuel"])):
+        block = "smoker" if index == 0 else "furnace"
         facing = _kitchen_direction_to_center(face, f, r, length, width)
+        if (f, r + (1 if r < 0 else -1)) in occupied:
+            facing = face if f == 2 else OPPOSITE_DIRECTIONS[face]
         commands.append(
             f"setblock {p(f, 0, r)} "
-            f"minecraft:furnace[facing={facing},lit=false]"
+            f"minecraft:{block}[facing={facing},lit=false]{_fuel_nbt(coal)}"
         )
         for y in range(1, KITCHEN_HEIGHT):
             commands.append(
@@ -3589,7 +3725,7 @@ def roll_barracks_layout(
             weapon, food, count = roll_chest_loot(rng)
             items = [
                 (weapon, 1),
-                *armor_loot_items(roll_armor_loot(rng)),
+                *armor_loot_items(roll_armor_loot(rng, barracks=True)),
                 (food, count),
                 ("stone", rng.randint(1, 16)),
                 ("paper", rng.randint(1, 8)),
@@ -3760,10 +3896,12 @@ def roll_forge_layout(rng: random.Random, flag_color: str | None = None) -> dict
         shelves.append(dict(f=f, r=r, items=items))
     corners = [(f, r) for f in (2, 10) for r in (-4, 4)]
     free = [cell for cell in singles if cell not in metal_cells]
-    return dict(stations=stations, chests=chests, shelves=shelves,
+    layout = dict(stations=stations, chests=chests, shelves=shelves,
                 crates=[roll_lit_crate(rng, *cell) for cell in rng.sample(free, rng.randint(1, 2))],
                 flag_color=flag_color or rng.choice(BANNER_COLORS),
                 furnaces=rng.sample(corners, rng.randint(1, 4)))
+    layout["fuel"] = _furnace_fuel(rng, layout["furnaces"])
+    return layout
 
 
 def forge_structure_commands(
@@ -3786,7 +3924,7 @@ def forge_structure_commands(
     commands += [
         f"setblock {p(10, 0, 3)} minecraft:crafting_table",
         f"setblock {p(10, 2, 3)} minecraft:wall_torch[facing={OPPOSITE_DIRECTIONS[face]}]",
-        f"setblock {p(10, 0, 2)} minecraft:spruce_stairs[half=top,facing={face}]",
+        f"setblock {p(10, 0, 2)} minecraft:smithing_table",
         "# Горн и вытяжка",
         f"fill {p(5, 0, -1)} {p(7, 0, 1)} minecraft:smooth_stone",
         f"setblock {p(6, 0, 0)} minecraft:lava[level=0]",
@@ -3814,9 +3952,9 @@ def forge_structure_commands(
         commands.append(f"setblock {p(f, 0, r)} minecraft:anvil[facing={facing}]")
         state = "level=3" if block == "water_cauldron" else f"face=floor,facing={facing}"
         commands.append(f"setblock {p(af, 0, ar)} minecraft:{block}[{state}]")
-    for f, r in layout["furnaces"]:
-        facing = _kitchen_direction_to_center(face, f, r, 9, 9)
-        commands.append(f"setblock {p(f, 0, r)} minecraft:blast_furnace[facing={facing}]")
+    for (f, r), coal in zip(layout["furnaces"], layout["fuel"]):
+        facing = face if f == 2 else OPPOSITE_DIRECTIONS[face]
+        commands.append(f"setblock {p(f, 0, r)} minecraft:blast_furnace[facing={facing}]{_fuel_nbt(coal)}")
         commands.append(f"fill {p(f, 1, r)} {p(f, 4, r)} minecraft:cobblestone_wall")
     for container in (*layout["chests"], *layout["shelves"]):
         f, r = container["f"], container["r"]
@@ -3879,6 +4017,7 @@ def laboratory_structure_commands(
         f"setblock {p(4, 3, 0)} minecraft:lantern[hanging=true]",
         f"fill {p(6, 0, -1)} {p(6, 0, 1)} minecraft:dark_oak_planks",
         f"setblock {p(6, 1, 0)} minecraft:brewing_stand",
+        f"setblock {p(6, 0, -2)} minecraft:water_cauldron[level=3]",
     ]
     for r in (-2, 2):
         if crates and r in crates:
@@ -3997,6 +4136,94 @@ def _shutter_tick_commands():
     ]
 
 
+def _lock_marker(pos, face):
+    # Центр блока задаёт точку отсчёта для локальных координат контроллера.
+    at = f"execute positioned {pos} align xyz positioned ~0.5 ~0.5 ~0.5 run"
+    return [
+        f"{at} kill @e[type=minecraft:marker,tag={LOCK_TAG},distance=..0.1]",
+        f"{at} summon minecraft:marker ~ ~ ~ "
+        f'{{Tags:["{MAZE_ENTITY_TAG}","{LOCK_TAG}"],Rotation:[{ARMOR_STAND_YAWS[face]}f,0f]}}',
+    ]
+
+
+# Кнопка может питать дверь через косяк или непосредственно из клетки
+# перед дверью. Во втором случае её опора бывает в двух блоках от двери.
+DOOR_FRAME = "minecraft:iron_block replace minecraft:stone_bricks"
+YARD_APPROACH = "minecraft:smooth_stone replace minecraft:stone_bricks"
+DEEPSLATE_FRAME = "minecraft:iron_block replace minecraft:deepslate_bricks"
+
+
+def _iron_door(p, f, r, face, step, *, yard=False):
+    df, dr = step
+    return [
+        f"setblock {p(f, 0, r)} minecraft:iron_door[half=lower,facing={face}]",
+        f"setblock {p(f, 1, r)} minecraft:iron_door[half=upper,facing={face}]",
+        f"fill {p(f-1, 0 if yard else -1, r-1)} {p(f+1, 2, r+1)} {DOOR_FRAME}",
+        f"fill {p(f-2*df, 0, r-2*dr)} {p(f+2*df, 1, r+2*dr)} {DOOR_FRAME}",
+    ]
+
+
+def _copper_door(p, cell, facing, step, *, yard=False):
+    f, r = cell
+    df, dr = step
+    return [
+        # Освобождаем место под факел со стороны подхода.
+        f"setblock {p(f-df, 2, r-dr)} minecraft:air",
+        f"setblock {p(f, 2, r)} {TREASURY_LOCK}",
+        *_iron_door(p, f, r, facing, step, yard=yard),
+        *_lock_marker(p(f, 0, r), facing),
+    ]
+
+
+def _yard_door_frame(p, cell, step, facing, brick):
+    """Фигурная кладка без полных стеновых блоков вплотную к двери."""
+    f, r = cell
+    df, dr = step
+    commands = [
+        f"fill {p(f-dr, -1, r-df)} {p(f+dr, -1, r+df)} minecraft:stone",
+        # На полу перед дверью нельзя оставлять опору для кнопки из оружейной.
+        *(f"fill {pos} {pos} {YARD_APPROACH}"
+          for pos in (p(f-df, -1, r-dr), p(f+df, -1, r+dr))),
+        f"setblock {p(f, 3, r)} minecraft:{brick}s",
+    ]
+    for sign, inward in ((-1, RIGHT_DIRECTIONS[facing]), (1, LEFT_DIRECTIONS[facing])):
+        x, z = f-sign*dr, r+sign*df
+        for y, half in enumerate(("top", "top", "bottom", "top")):
+            direction = OPPOSITE_DIRECTIONS[inward] if y == 2 else inward
+            commands.append(f"setblock {p(x, y, z)} minecraft:{brick}_stairs[facing={direction},half={half}]")
+    return commands
+
+
+def _yard_doors(p, face, exit_cell, brick):
+    f, r = exit_cell
+    if r == 0:
+        facing, step = face, (1, 0)
+    elif r < 0:
+        facing, step = LEFT_DIRECTIONS[face], (0, -1)
+    else:
+        facing, step = RIGHT_DIRECTIONS[face], (0, 1)
+    return [
+        *_yard_door_frame(p, (1, 0), (1, 0), face, brick),
+        *_yard_door_frame(p, exit_cell, step, facing, brick),
+        f"setblock {p(1, 2, 0)} minecraft:iron_block",
+        *_iron_door(p, 1, 0, face, (1, 0), yard=True),
+        f"setblock {p(0, 2, 0)} minecraft:stone_button[face=wall,facing={OPPOSITE_DIRECTIONS[face]}]",
+        *_copper_door(p, exit_cell, facing, step, yard=True),
+    ]
+
+
+def _copper_lock_tick_commands():
+    # Меняем обе половины без обновлений соседей, чтобы они не копировали старое состояние.
+    lock = f"execute as @e[type=minecraft:marker,tag={LOCK_TAG}] at @s"
+    return [
+        f"{lock} if block ~ ~{y} ~ minecraft:iron_door[half={half},facing={face},open=false] "
+        f"if block ~ ~2 ~ {TREASURY_LOCK} if block ^ ^2 ^1 minecraft:redstone_wall_torch[lit=true] "
+        f"run setblock ~ ~{y} ~ minecraft:iron_door[half={half},facing={face},open=true] strict"
+        for face in DIR_ORDER
+        for y, half in enumerate(("lower", "upper"))
+    ]
+
+
 def treasury_structure_commands(face, origin, layout, *, interior=True):
     """Зал 13×13×6 с железной облицовкой внутри обычной оболочки."""
     p = lambda f, y, r: rel(face, f, y, r, origin)
@@ -4007,29 +4234,23 @@ def treasury_structure_commands(face, origin, layout, *, interior=True):
         f"fill {p(1, 0, 0)} {p(2, 1, 0)} minecraft:air",
         # Дверь и плита остаются на уровне коридора.
         f"setblock {p(3, -1, 0)} minecraft:waxed_cut_copper_stairs[facing={OPPOSITE_DIRECTIONS[face]}]",
+        f"setblock {p(3, -1, -1)} minecraft:waxed_cut_copper_stairs[facing={RIGHT_DIRECTIONS[face]},shape=outer_right]",
+        f"setblock {p(3, -1, 1)} minecraft:waxed_cut_copper_stairs[facing={LEFT_DIRECTIONS[face]},shape=outer_left]",
     ]
     if not interior:
         return commands
+    commands += _copper_door(p, (1, 0), face, (1, 0))
     commands += [
         f"setblock {p(2, -1, 0)} minecraft:waxed_copper_block",
         f"fill {p(3, -2, 0)} {p(15, -2, 0)} minecraft:waxed_copper_block",
         f"fill {p(9, -2, -6)} {p(9, -2, 6)} minecraft:waxed_copper_block",
-        f"setblock {p(1, 0, 0)} minecraft:iron_door[half=lower,facing={face}]",
-        f"setblock {p(1, 1, 0)} minecraft:iron_door[half=upper,facing={face}]",
         f"setblock {p(2, 0, 0)} minecraft:stone_pressure_plate[powered=false]",
         # В Java 26.4.1 нет медной плиты. Накладка повторяет размеры каменной.
         f"execute align xyz positioned {p(2, 0, 0)} run summon minecraft:block_display ~ ~ ~ "
-        f'{{Tags:["{MAZE_ENTITY_TAG}"],block_state:{{Name:"minecraft:waxed_copper_block"}},'
+        f'{{Tags:["{MAZE_ENTITY_TAG}"],block_state:{{id:"minecraft:waxed_copper_block"}},'
         'transformation:{translation:[0.062f,0f,0.062f],scale:[0.876f,0.064f,0.876f],'
         'left_rotation:[0f,0f,0f,1f],right_rotation:[0f,0f,0f,1f]}}',
     ]
-    if "entrance_chest" in layout:
-        # В коридоре сундук утоплен в пол и не перекрывает проход.
-        commands.append(
-            f"setblock {p(0, -1, 0)} minecraft:chest[facing={OPPOSITE_DIRECTIONS[face]},type=single]"
-            f"{warehouse_chest_items_snbt(layout['entrance_chest'])}"
-        )
-
     for radius in range(3, 0, -1):
         y = 1 - radius
         commands.append(
@@ -4897,14 +5118,25 @@ def generate_living_room_commands(
     return commands
 
 
-CourtyardSides = str | tuple[str, ...]
+# Для стрельбища целое число задаёт расстояние от левого края газона до входа.
+CourtyardSides = str | tuple[str, ...] | int
 
 
 def courtyard_sides(side: CourtyardSides) -> tuple[str, ...]:
+    if isinstance(side, int):
+        return ()
     return (side,) if isinstance(side, str) else side
 
 
 def courtyard_options(kind=COURTYARD_FUNCTION_NAME):
+    if kind == TRAINING_HALL:
+        return [(15, 9, side) for side in COURTYARD_EXITS]
+    if kind == SHOOTING_RANGE:
+        # Три блока на дорожку, общие ограды и по полосе травы вдоль стен.
+        return [(width + 6, width, offset) for width in range(11, 24, 4)
+                for offset in range(1, width - 1)]
+    if kind == MINOTAUR_YARD:
+        return [(MINOTAUR_SIZE, MINOTAUR_SIZE, side) for side in COURTYARD_EXITS]
     if kind in HEDGE_MAZES:
         passage, hedge, _ = HEDGE_MAZES[kind]
         sizes = [passage + gaps * (passage + hedge) for gaps in range(2, 6)]
@@ -4949,12 +5181,19 @@ def courtyard_layout(length: int, width: int, side: CourtyardSides, kind: str):
     if kind == COURTYARD4_FUNCTION_NAME:
         g = corridor5_geometry(width, length, side)
         return [g["a_outer"], g["b_outer"]], [g["a_interior"], g["b_interior"]], [g["exit_door"]]
-    rmin, rmax = library_r_extents(width)
+    if kind == SHOOTING_RANGE:
+        rmin, rmax = -side, width - 1 - side
+    else:
+        rmin, rmax = library_r_extents(width)
     return (
         [(1, length + 2, rmin - 1, rmax + 1)],
         [(2, length + 1, rmin, rmax)],
         [courtyard_exit(length, width, wall) for wall in courtyard_sides(side)],
     )
+
+
+YARD_MASONRY_START = "# Кладка лабиринта Минотавра"
+YARD_MASONRY_END = "# Конец кладки лабиринта Минотавра"
 
 
 def courtyard_structure_commands(
@@ -4966,21 +5205,24 @@ def courtyard_structure_commands(
 
     mid = corridor_door_forward(length)
     outer, inner, exits = courtyard_layout(length, width, side, kind)
+    masonry = "deepslate_bricks" if dungeon and kind == MINOTAUR_YARD else "stone_bricks"
     commands = [
-        f"fill {p(f0, -2, r0)} {p(f1, 4, r1)} minecraft:stone_bricks"
+        f"fill {p(f0, -2, r0)} {p(f1, 4, r1)} minecraft:{masonry}"
         for f0, f1, r0, r1 in outer
     ]
     for f0, f1, r0, r1 in inner:
         if dungeon:
-            # Потолок совпадает с нижним слоем подпола следующего этажа.
-            ceiling = "dripstone_block" if kind in HEDGE_MAZES else "stone_bricks"
-            commands.append(f"fill {p(f0, 5, r0)} {p(f1, 5, r1)} minecraft:{ceiling}")
-            commands.append(f"fill {p(f0, 0, r0)} {p(f1, 4, r1)} minecraft:air")
+            ceiling_y = DUNGEON_MAZE_CEILING if kind in HEDGE_MAZES else 5
+            ceiling = "dripstone_block" if kind in HEDGE_MAZES else masonry
+            commands.append(f"fill {p(f0, ceiling_y, r0)} {p(f1, ceiling_y, r1)} minecraft:{ceiling}")
+            commands.append(f"fill {p(f0, 0, r0)} {p(f1, ceiling_y-1, r1)} minecraft:air")
         else:
             commands.append(f"fill {p(f0, 0, r0)} {p(f1, COURTYARD_CLEAR_TOP, r1)} minecraft:air")
     for f, r in [(1, 0), *exits]:
         commands.append(f"fill {p(f, 0, r)} {p(f, 1, r)} minecraft:air")
-    if kind in (*FOUR_WAY_COURTYARDS, COURTYARD4_FUNCTION_NAME, *HEDGE_MAZES):
+    if kind == MINOTAUR_YARD and not dungeon:
+        return [YARD_MASONRY_START, *commands, YARD_MASONRY_END]
+    if kind in (SHOOTING_RANGE, TRAINING_HALL, *FOUR_WAY_COURTYARDS, COURTYARD4_FUNCTION_NAME, *ROUTE_MAZES):
         return commands
     # Поперечные арки с вершиной на y=5. Под краями остаётся 3 блока.
     rmin, _ = library_r_extents(width)
@@ -5197,6 +5439,26 @@ def _overgrown_bushes(route, branches, corner, width, height, rng, interior):
     return bushes, hatch, direction
 
 
+def _yard_lichen(p, face, lawn, free, rng):
+    """Небольшие пятна на наружных стенах над растениями и проёмами."""
+    edges = [(f, r, direction) for f, r in sorted(free)
+             for direction, (df, dr) in DIR_VECTORS.items() if (f+df, r+dr) not in lawn]
+    rng.shuffle(edges)
+    commands = []
+    covered = set()
+    for f, r, direction in edges:
+        if any(abs(f-x) + abs(r-z) < 6 for x, z in covered):
+            continue
+        df, dr = DIR_VECTORS[direction]
+        side = rotate_facing(face, direction)
+        for offset in range(-1, 2):
+            x, z = f + offset*dr, r - offset*df
+            if (x, z) in free and (x+df, z+dr) not in lawn:
+                commands.append(f"setblock {p(x, 2, z)} minecraft:glow_lichen[{side}=true]")
+                covered.add((x, z))
+    return commands
+
+
 def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True, dungeon=False):
     f0, f1, r0, r1 = bounds
     width, thickness, height = HEDGE_MAZES[kind]
@@ -5279,8 +5541,18 @@ def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True,
 
     # Декор проходов не должен менять маршрут в следующем дворе.
     plant_rng = copy.copy(rng) if dungeon and interior else None
+    first_bush = None
+    if plant_rng and width == 3:
+        available = passages - paving
+        if overgrown:
+            available.difference_update(bushes)
+            available.discard(hatch)
+        if available:
+            first_bush = plant_rng.choice(sorted(available))
     caps = []
     ceiling_cells = []
+    hanging_y = DUNGEON_MAZE_CEILING - 1
+    tip_y = min(height, hanging_y)
     wall_cells = 0
     for f in range(f0, f1 + 1):
         for r in range(r0, r1 + 1):
@@ -5288,8 +5560,8 @@ def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True,
                 wall_cells += 1
                 if dungeon and wall_cells % 4 == 2:
                     # Сплошное основание сохраняет высоту препятствия.
-                    commands.append(f"fill {p(f, 0, r)} {p(f, height-1, r)} minecraft:dripstone_block")
-                    commands.append(f"setblock {p(f, height, r)} minecraft:pointed_dripstone[vertical_direction=up]")
+                    commands.append(f"fill {p(f, 0, r)} {p(f, tip_y-1, r)} minecraft:dripstone_block")
+                    commands.append(f"setblock {p(f, tip_y, r)} minecraft:pointed_dripstone[vertical_direction=up]")
                 else:
                     barrier(f, r, range(height))
                     if dungeon:
@@ -5298,12 +5570,12 @@ def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True,
                 if overgrown and (f, r) in bushes:
                     continue
                 if (f + 3*r) % 5 == 0:
-                    commands.append(f"setblock {p(f, 4, r)} minecraft:pointed_dripstone[vertical_direction=down]")
+                    commands.append(f"setblock {p(f, hanging_y, r)} minecraft:pointed_dripstone[vertical_direction=down]")
                 elif interior:
                     ceiling_cells.append((f, r))
                 if plant_rng and (f, r) not in paving and not (overgrown and (f, r) == hatch):
                     roll = plant_rng.random()
-                    if roll < 0.04:
+                    if (f, r) == first_bush or roll < 0.04:
                         commands.append(f"setblock {p(f, 0, r)} minecraft:firefly_bush")
                     elif roll < 0.19:
                         plant = plant_rng.choice(DUNGEON_MUSHROOMS) if roll < 0.09 else "nether_sprouts"
@@ -5321,25 +5593,26 @@ def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True,
                     plant = rng.choice(("poppy", "dandelion", "cornflower", "oxeye_daisy")) if roll < 0.03 else "short_grass"
                     if interior:
                         commands.append(f"setblock {p(f, 0, r)} minecraft:{plant}")
-    if dungeon:
-        # Оба источника яркие. Чередуем их и оставляем между ними полумрак.
-        light_rng = copy.copy(rng)
-        light_rng.shuffle(caps)
-        light_rng.shuffle(ceiling_cells)
-        lights = []
+    if plant_rng:
         area = (f1 - f0 + 1) * (r1 - r0 + 1)
-        for i in range(max(1, round(area / 144))):
-            candidates = ceiling_cells if i % 2 and ceiling_cells else caps
-            while candidates:
-                f, r = candidates.pop()
-                if any(abs(f - x) + abs(r - z) < 9 for x, z in lights):
-                    continue
-                lights.append((f, r))
-                if candidates is caps:
-                    commands.append(f"setblock {p(f, height-1, r)} minecraft:shroomlight")
-                else:
-                    commands.append(f"setblock {p(f, 4, r)} minecraft:cave_vines[age=25,berries=true]")
+        # Ягоды светят ярко, поэтому оставляем редкие одиночные лозы.
+        plant_rng.shuffle(ceiling_cells)
+        vines = []
+        for f, r in ceiling_cells:
+            if len(vines) >= round(area / 512):
                 break
+            if all(abs(f - x) + abs(r - z) >= 14 for x, z in vines):
+                commands.append(f"setblock {p(f, hanging_y, r)} minecraft:cave_vines[age=25,berries=true]")
+                vines.append((f, r))
+        # В узких проходах гравий занимает всю ширину дорожки.
+        if width < 3:
+            plant_rng.shuffle(caps)
+            for f, r in caps[:max(1, area // 72)]:
+                commands.append(f"setblock {p(f, height-1, r)} minecraft:mycelium")
+                commands.append(f"setblock {p(f, height, r)} minecraft:firefly_bush")
+        lawn = {(f, r) for f in range(f0, f1+1) for r in range(r0, r1+1)}
+        free = passages - bushes.keys() if overgrown else passages
+        commands.extend(_yard_lichen(p, face, lawn, free, plant_rng))
     if not overgrown:
         return commands
     for (f, r), levels in bushes.items():
@@ -5347,6 +5620,622 @@ def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True,
     f, r = hatch
     commands.append(f"setblock {p(f, 1, r)} minecraft:oak_trapdoor"
                     f"[facing={rotate_facing(face, direction)},half=bottom,open=false]")
+    return commands
+
+
+def _minotaur_walls(rng):
+    """Соединяем все площадки 4×4, затем открываем второй выход из каждого тупика."""
+    axis = range(0, MINOTAUR_SIZE, 6)
+    nodes = [(f, r) for f in axis for r in axis]
+    # С каждой стороны перекрываем путь между серединой стены и обоими
+    # углами. Два соседних перекрытия оставили бы площадку с одним выходом.
+    barriers = set()
+    cuts = ((1, 3), (1, 4), (2, 4))
+    for side in (axis[0], axis[-1]):
+        for i in rng.choice(cuts):
+            barriers.add(((side, axis[i]), (side, axis[i+1])))
+        for i in rng.choice(cuts):
+            barriers.add(((axis[i], side), (axis[i+1], side)))
+    neighbors = {a: [] for a in nodes}
+    for f, r in nodes:
+        a = (f, r)
+        for b in ((f+6, r), (f, r+6)):
+            if b in neighbors and (a, b) not in barriers:
+                neighbors[a].append(b)
+                neighbors[b].append(a)
+    paths = {a: set() for a in nodes}
+
+    def connect(a, b):
+        paths[a].add(b)
+        paths[b].add(a)
+
+    stack = [rng.choice(nodes)]
+    while stack:
+        a = stack[-1]
+        free = [b for b in neighbors[a] if not paths[b]]
+        if free:
+            b = rng.choice(free)
+            connect(a, b)
+            stack.append(b)
+        else:
+            stack.pop()
+    for a in nodes:
+        if len(paths[a]) == 1:
+            connect(a, rng.choice([b for b in neighbors[a] if b not in paths[a]]))
+
+    # Не меньше 12 независимых петель на 49 площадках.
+    closed = [(a, b) for a in nodes for b in neighbors[a] if a < b and b not in paths[a]]
+    for a, b in rng.sample(closed, max(0, len(closed) + len(barriers) - 24)):
+        connect(a, b)
+
+    for f, r in nodes:
+        if f < axis[-1] and r < axis[-1]:
+            yield f+4, f+5, r+4, r+5
+        if f < axis[-1] and (f+6, r) not in paths[f, r]:
+            yield f+4, f+5, r, r+3
+        if r < axis[-1] and (f, r+6) not in paths[f, r]:
+            yield f, f+3, r+4, r+5
+
+
+def _minotaur_candle_sites(damage_sites, breaches):
+    """Каждую следующую группу ставим как можно дальше от ближайшей уже выбранной."""
+    candidates = damage_sites.copy()
+    chosen = set()
+
+    def spread(count, position):
+        def distance(site):
+            f, r = position(site)
+            return min(((f-x)**2 + (r-z)**2 for x, z in chosen), default=0)
+
+        sites = set()
+        for _ in range(count):
+            site = max(candidates, key=distance)
+            candidates.remove(site)
+            pos = position(site)
+            sites.add(pos)
+            chosen.add(pos)
+        return sites
+
+    # Одна выбоина и её обломок не должны давать две близкие группы.
+    debris = spread(4, lambda site: site[2])
+    candidates = [site for site in candidates if site[:2] not in breaches]
+    holes = spread(16, lambda site: site[:2])
+    return debris, holes
+
+
+def _minotaur_breaches(bounds, walls, sites, rng, approaches):
+    """Расширяем часть выбоин вверх и вдоль стены, оставляя второй слой целым."""
+    f0, f1, r0, r1 = bounds
+    taken = {(f, r) for f, r, _ in sites}
+    occupied = approaches | {pos for _, _, pos in sites}
+    breaches = {}
+    for f, r, _ in sites:
+        if len(breaches) == 8:
+            break
+        if any((f+i, r+j) in taken for i, j in DIR_VECTORS.values()):
+            continue
+        # Занимаем только средние клетки вдоль глухой стороны площадки 4×4.
+        # Углы отведены под одиночные обломки, проходы между площадками свободны.
+        options = []
+        for df, dr in DIR_VECTORS.values():
+            x, z = f+df, r+dr
+            if not (f0 <= x <= f1 and r0 <= z <= r1) or (x, z) in walls:
+                continue
+            i, j = (x-f0) % 6, (z-r0) % 6
+            if i >= 4 or j >= 4:
+                continue
+            edge = ((x, z-j+1), (x, z-j+2)) if df else ((x-i+1, z), (x-i+2, z))
+            if occupied.intersection(edge):
+                continue
+            near, far = edge if (j if df else i) < 2 else edge[::-1]
+            extra = [(f, r, near)]
+            if len(breaches) < 3:
+                # Верхний ряд расширяем в сторону середины площадки.
+                u, v = f+far[0]-near[0], r+far[1]-near[1]
+                if (u, v) not in walls or any((u+a, v+b) in taken and (u+a, v+b) != (f, r)
+                                             for a, b in DIR_VECTORS.values()):
+                    continue
+                extra.append((u, v, far))
+            options.append((edge, extra))
+        if options:
+            edge, extra = rng.choice(options)
+            occupied.update(edge)
+            breaches[f, r] = extra
+            taken.update((u, v) for u, v, _ in extra)
+    return breaches
+
+
+def _minotaur_patches(bounds, masonry, broken, rng, *, count_per_side, heights, surface=None):
+    """Пятно растёт по одной открытой стороне кладки."""
+    f0, f1, r0, r1 = bounds
+    patches = set()
+    if surface is None:
+        surface = masonry
+    for df, dr in DIR_VECTORS.values():
+        exposed = {(f, r) for f, r in surface
+                   if f0 <= f+df <= f1 and r0 <= r+dr <= r1 and (f+df, r+dr) not in masonry}
+        seeds = sorted(exposed)
+        rng.shuffle(seeds)
+        count = 0
+        for f, r in seeds:
+            if count == count_per_side:
+                break
+            first = (f, rng.choice(heights), r)
+            if first in broken or first in patches:
+                continue
+            patch = set()
+            front = [first]
+            for _ in range(rng.randint(4, 9)):
+                if not front:
+                    break
+                x, y, z = front.pop(rng.randrange(len(front)))
+                patch.add((x, y, z))
+                for pos in ((x, y-1, z), (x, y+1, z), (x-dr, y, z+df), (x+dr, y, z-df)):
+                    u, h, v = pos
+                    if (0 <= h <= 3 and (u, v) in exposed and pos not in broken
+                            and pos not in patches and pos not in patch and pos not in front):
+                        front.append(pos)
+            if len(patch) >= 4:
+                patches.update(patch)
+                count += 1
+    return patches
+
+
+def _minotaur_worn_grass(bounds, masonry, gravel, rng):
+    """Небольшие пятна тропинки посередине проходов, вдали от стен."""
+    f0, f1, r0, r1 = bounds
+    clear = {(f, r) for f in range(f0+1, f1) for r in range(r0+1, r1)
+             if (f, r) not in masonry and (f, r) not in gravel
+             and all((f+i, r+j) not in masonry for i, j in DIR_VECTORS.values())}
+    worn = set()
+    remaining = rng.randint(4, 7)
+    while remaining and clear:
+        patch = set()
+        front = {rng.choice(sorted(clear))}
+        for _ in range(rng.randint(3, 7)):
+            if not front:
+                break
+            f, r = rng.choice(sorted(front))
+            front.remove((f, r))
+            clear.remove((f, r))
+            patch.add((f, r))
+            front.update((f+i, r+j) for i, j in DIR_VECTORS.values() if (f+i, r+j) in clear)
+        if len(patch) >= 3:
+            worn.update(patch)
+            clear.difference_update(front)
+            remaining -= 1
+    return worn
+
+
+def _minotaur_damage(p, bounds, walls, rng, face, *, dungeon, interior, exit_cell):
+    f0, f1, r0, r1 = bounds
+    brick = "deepslate_brick" if dungeon else "stone_brick"
+    commands = []
+    # Обломки лежат по краям площадок 4×4. Непрерывная полоса шириной
+    # два блока остаётся свободной в обоих направлениях для разорителя.
+    available = {(f, r) for f in range(f0, f1+1) for r in range(r0, r1+1)
+                 if (f-f0) % 6 in (0, 3) and (r-r0) % 6 in (0, 3)}
+    available.difference_update((f, r) for f in (f0, f1) for r in (r0, r1))
+    approaches = {(f+df, r+dr) for f, r in ((1, 0), exit_cell) for df, dr in DIR_VECTORS.values()}
+    available.difference_update(approaches)
+    corners, edges = [], []
+    for f, r in sorted(walls):
+        exposed = sum((f+df, r+dr) not in walls for df, dr in DIR_VECTORS.values())
+        if exposed:
+            (corners if exposed >= 2 else edges).append((f, r))
+    rng.shuffle(corners)
+    rng.shuffle(edges)
+    # Сначала резервируем места через блок. Подходят края площадок,
+    # но не их середина и не проходы между площадками.
+    damage_sites = []
+    gravel = set()
+    distant = set()
+    for f, r in corners + edges:
+        if len(damage_sites) == 29:  # 48 выбоин и до 11 дополнительных обломков
+            break
+        options = []
+        for df, dr in DIR_VECTORS.values():
+            x, z = f+2*df, r+2*dr
+            i, j = (x-f0) % 6, (z-r0) % 6
+            if (f0 <= x <= f1 and r0 <= z <= r1 and i < 4 and j < 4
+                    and (i in (0, 3) or j in (0, 3)) and (x, z) not in gravel
+                    and (x, z) not in approaches and (f+df, r+dr) not in approaches
+                    and (f+df, r+dr) not in walls and (f+df, r+dr) not in gravel):
+                options.append((x, z))
+        if options:
+            x, z = rng.choice(options)
+            distant.add((f, r))
+            damage_sites.append((f, r, (x, z)))
+            gravel.update(((x, z), ((f+x)//2, (r+z)//2)))
+
+    # У примыкания к наружной стене вторая грань перегородки не открыта.
+    outer_corners = {(f, r) for f, r in corners if f0 < f < f1 and r0 < r < r1}
+    for f, r in [pos for pos in corners if pos in outer_corners] + edges:
+        if len(damage_sites) == 48:
+            break
+        if (f, r) in distant:
+            continue
+        adjacent = {(f+df, r+dr) for df, dr in DIR_VECTORS.values()
+                    if f0 <= f+df <= f1 and r0 <= r+dr <= r1 and (f+df, r+dr) not in walls}
+        nearby = [(x, z) for x in range(f-1, f+2) for z in range(r-1, r+2)
+                  if (x, z) in available and (x, z) not in gravel
+                  and ((x, r) in adjacent or (f, z) in adjacent)]
+        if nearby:
+            debris = rng.choice(nearby)
+            damage_sites.append((f, r, debris))
+            gravel.update(adjacent)
+            gravel.add(debris)
+
+    rng.shuffle(damage_sites)
+    orientations = [(rotate_facing(face, d), half) for d in DIR_ORDER for half in ("bottom", "top")]
+    rng.shuffle(orientations)
+    stairs = cycle(orientations)
+    candles = []
+    breaches = _minotaur_breaches(bounds, walls, damage_sites, rng, approaches)
+    for extra in breaches.values():
+        for _, _, pos in extra:
+            gravel.add(pos)
+    # Дополнительные обломки лежат рядом. Уточняем пропорцию по фактическому
+    # числу вынутых блоков, пока ещё не расставлены свечи.
+    total = len(damage_sites) + sum(map(len, breaches.values()))
+    for index, (f, r, (x, z)) in enumerate(damage_sites):
+        if len(distant) <= total // 2:
+            break
+        if (f, r) in distant:
+            damage_sites[index] = (f, r, ((f+x)//2, (r+z)//2))
+            distant.remove((f, r))
+            gravel.remove((x, z))
+    occupied = {(x, 0, z) for _, _, (x, z) in damage_sites}
+    debris_lights, hole_lights = _minotaur_candle_sites(damage_sites, breaches) if interior else (set(), set())
+    for x, z in sorted(gravel):
+        commands.append(f"setblock {p(x, -1, z)} minecraft:gravel")
+
+    def stair():
+        facing, half = next(stairs)
+        return f"{brick}_stairs[facing={facing},half={half}]"
+
+    damaged = set()
+    candidates = [(f, r) for f, r, pos in damage_sites
+                  if (f, r) in outer_corners and (f, r) not in breaches
+                  and (f, r) not in hole_lights and pos not in debris_lights]
+    whole = set(rng.sample(candidates, min(len(candidates), rng.randint(1, 3))))
+    open_sites = hole_lights | breaches.keys() | whole
+    fillers = ["oak_fence", "iron_bars"] * 9
+    fillers += ["air"] * max(0, 20 - len(open_sites))
+    fillers += [f"{brick}_slab[type=top]"] * (len(damage_sites) - len(open_sites) - len(fillers))
+    rng.shuffle(fillers)
+    for f, r, (x, z) in damage_sites:
+        extra = breaches.get((f, r), ())
+        y = 1 if extra else rng.randint(1, 2)
+        damaged.add((f, y, r))
+        block = "air" if (f, r) in open_sites else fillers.pop()
+        if extra:
+            block = rng.choice(("oak_fence", "iron_bars"))
+        if (f, r) in hole_lights:
+            candles.append((f, y, r))
+        commands.append(f"setblock {p(f, y, r)} minecraft:{block}")
+        if (f, r) in whole:
+            rubble = f"cracked_{brick}s"
+        elif (x, z) in debris_lights:
+            candles.append((x, 1, z))
+            rubble = f"{brick}_stairs[facing={rotate_facing(face, rng.choice(DIR_ORDER))},half=top]"
+        elif ((f, r) not in outer_corners or extra or block == "air"
+              or (block in ("oak_fence", "iron_bars") and rng.choice((True, False)))):
+            rubble = stair()
+        else:
+            rubble = f"{brick}_slab[type=bottom]"
+        commands.append(f"setblock {p(x, 0, z)} minecraft:{rubble}")
+        for i, (u, v, (a, b)) in enumerate(extra):
+            damaged.add((u, 2, v))
+            occupied.add((a, 0, b))
+            piece = stair() if i or (u, v) not in outer_corners else f"{brick}_slab[type=bottom]"
+            commands.append(f"setblock {p(u, 2, v)} minecraft:{block}")
+            commands.append(f"setblock {p(a, 0, b)} minecraft:{piece}")
+
+    # Трещины идут по открытым граням кладки и не меняют раскладку декора.
+    crack_rng = copy.copy(rng)
+    cracked = set()
+    for f, y, r in sorted(damaged):
+        rim = [(f, y-1, r), (f, y+1, r)]
+        for df, dr in DIR_VECTORS.values():
+            x, z = f+df, r+dr
+            if (x, z) in walls and any((x+i, z+j) not in walls for i, j in DIR_VECTORS.values()):
+                rim.append((x, y, z))
+        intact = [pos for pos in rim if pos not in damaged]
+        cracked.update(crack_rng.sample(intact, min(len(intact), crack_rng.randint(1, 2))))
+    # Мох и лишайник растут и на внутренней стороне стен двора, кроме дверных проёмов.
+    perimeter = {(f, r) for f in (f0-1, f1+1) for r in range(r0, r1+1)}
+    perimeter.update((f, r) for r in (r0-1, r1+1) for f in range(f0, f1+1))
+    # Лишайник не крепится к узорным косякам из ступеней.
+    for f, r in ((1, 0), exit_cell):
+        perimeter.discard((f, r))
+        perimeter.difference_update((f+df, r+dr) for df, dr in DIR_VECTORS.values())
+    perimeter.discard((1, 2))  # Бочка с запасным факелом в отдельном дворе.
+    masonry = walls | perimeter
+    # Следы ударов на целых участках стен не образуют новых выбоин.
+    excluded = damaged | cracked
+    for f, y, r in damaged:
+        excluded.update(((f, y-1, r), (f, y+1, r)))
+        excluded.update((f+df, y, r+dr) for df, dr in DIR_VECTORS.values())
+    for surface, count in ((perimeter, 2), (walls, 4)):
+        cracked.update(_minotaur_patches(bounds, masonry, excluded, crack_rng, surface=surface,
+                                         count_per_side=count, heights=(1, 2, 2, 3)))
+    for f, y, r in sorted(cracked):
+        commands.append(f"setblock {p(f, y, r)} minecraft:cracked_{brick}s")
+    worn = set()
+    if not dungeon:
+        moss = _minotaur_patches(bounds, masonry, damaged | cracked, copy.copy(rng),
+                                 count_per_side=8, heights=(0, 0, 1, 2))
+        commands.extend(f"setblock {p(f, y, r)} minecraft:mossy_stone_bricks" for f, y, r in sorted(moss))
+        worn = _minotaur_worn_grass(bounds, masonry, gravel, crack_rng)
+        commands.extend(f"setblock {p(f, -1, r)} minecraft:dirt_path" for f, r in sorted(worn))
+
+    if not interior:
+        return commands
+    lit = "true" if dungeon else "false"
+    for f, y, r in candles:
+        commands.append(f"setblock {p(f, y, r)} minecraft:candle[candles={rng.randint(1, 4)},lit={lit}]")
+
+    # Внутренний угол образуют две перпендикулярные стены на уровне земли.
+    occupied.update((f, 0, r) for f in (f0, f1) for r in (r0, r1))
+    occupied.update(candles)
+    for f, r in sorted(available - gravel):
+        along = (f-1, r) in masonry or (f+1, r) in masonry
+        across = (f, r-1) in masonry or (f, r+1) in masonry
+        if along and across:
+            occupied.add((f, 0, r))
+            commands.append(f"setblock {p(f, 0, r)} minecraft:firefly_bush")
+
+    commands += _minotaur_lichen(p, bounds, masonry, damaged, occupied, candles, rng, face, dungeon)
+    stalagmites = set()
+    if dungeon:
+        spikes, stalagmites = _minotaur_dripstone(p, bounds, walls, available, occupied, copy.copy(rng))
+        commands += spikes
+    commands += _minotaur_plants(p, bounds, masonry, occupied, gravel | worn, exit_cell, rng,
+                                 dungeon, stalagmites)
+    return commands
+
+
+def _minotaur_dripstone(p, bounds, walls, corners, occupied, rng):
+    """Только в углах площадок пары могут заходить ниже трёх блоков над полом."""
+    f0, f1, r0, r1 = bounds
+    commands = []
+
+    def spike(f, r, direction, levels):
+        for y, thickness in zip(levels, ("base", "frustum", "tip")[-len(levels):]):
+            occupied.add((f, y, r))
+            commands.append(f"setblock {p(f, y, r)} minecraft:pointed_dripstone"
+                            f"[vertical_direction={direction},thickness={thickness}]")
+
+    sites = sorted((f, r) for f, r in corners
+                   if all((f, y, r) not in occupied for y in range(5)))
+    rng.shuffle(sites)
+    sites = sites[:18]
+    for index, (f, r) in enumerate(sites):
+        large = index < 3
+        spike(f, r, "down", (4, 3, 2) if large else (4, 3))
+        spike(f, r, "up", (0, 1) if large else (0,))
+
+    ceiling = [(f, r) for f in range(f0, f1+1) for r in range(r0, r1+1)
+               if (f, r) not in walls and (f, 4, r) not in occupied]
+    for f, r in rng.sample(ceiling, min(50, len(ceiling))):
+        spike(f, r, "down", (4,))
+    return commands, set(sites)
+
+
+def _minotaur_plants(p, bounds, walls, occupied, bare_ground, exit_cell, rng, dungeon, stalagmites):
+    """Засаживаем края площадок, оставляя проходы и место боя свободными."""
+    f0, f1, r0, r1 = bounds
+    accents = DUNGEON_MUSHROOMS if dungeon else ("poppy", "dandelion", "cornflower", "oxeye_daisy")
+    mushrooms = set()
+    commands = []
+    for f in range(f0, f1+1):
+        for r in range(r0, r1+1):
+            i, j = (f-f0) % 6, (r-r0) % 6
+            if i >= 4 or j >= 4 or (i in (1, 2) and j in (1, 2)):
+                continue
+            if (f, r) in bare_ground or (f, 0, r) in occupied:
+                continue
+            neighbours = {(f+df, r+dr) for df, dr in DIR_VECTORS.values()}
+            if (1, 0) in neighbours or exit_cell in neighbours:
+                continue
+            roll = rng.random()
+            chance = 0.08
+            if dungeon:
+                # У сталагмита могут вырасти два гриба по диагонали друг от друга.
+                chance = 0.45 if neighbours & stalagmites else 0.04
+            if roll < chance and not neighbours & mushrooms:
+                plant = rng.choice(accents)
+                if dungeon:
+                    mushrooms.add((f, r))
+            elif roll < 0.35 and neighbours & walls and (f, 1, r) not in occupied:
+                if dungeon:
+                    plant = rng.choice(DUNGEON_ROOTS)
+                else:
+                    commands.append(f"setblock {p(f, 0, r)} minecraft:tall_grass[half=lower]")
+                    commands.append(f"setblock {p(f, 1, r)} minecraft:tall_grass[half=upper]")
+                    continue
+            elif roll < 0.55:
+                plant = "nether_sprouts" if dungeon else "short_grass"
+            else:
+                continue
+            commands.append(f"setblock {p(f, 0, r)} minecraft:{plant}")
+    return commands
+
+
+def _minotaur_lichen(p, bounds, walls, damaged, occupied, candles, rng, face, dungeon):
+    """Распределяем свет вдоль обеих сторон перегородок с учётом поворотов."""
+    f0, f1, r0, r1 = bounds
+    faces = defaultdict(list)
+    for f, r in sorted(walls):
+        for direction, (df, dr) in DIR_VECTORS.items():
+            x, z = f-df, r-dr
+            if (x, z) in walls or not (f0 <= x <= f1 and r0 <= z <= r1):
+                continue
+            # Основные пятна стелются по двум нижним рядам кладки.
+            for y in (0, 1):
+                if (f, y, r) not in damaged and (x, y, z) not in occupied:
+                    faces[x, z].append((y, direction))
+
+    # Ближайшие три шага уже освещены. Свет не проходит сквозь перегородки.
+    open_cells = {(f, r) for f in range(f0, f1+1) for r in range(r0, r1+1)} - walls
+    lit = set()
+
+    def nearby(x, z):
+        reached = front = {(x, z)}
+        for _ in range(3):
+            neighbours = {(f+df, r+dr) for f, r in front for df, dr in DIR_VECTORS.values()}
+            front = (neighbours & open_cells) - reached
+            reached.update(front)
+        return reached
+
+    if dungeon:
+        for x, _, z in candles:
+            lit.update(nearby(x, z))
+    # Сначала распределяем центры, чтобы размер пятна не менял охват проходов.
+    lichen = {}
+    for x, z in rng.sample(list(faces), len(faces)):
+        if (x, z) in lit:
+            continue
+        y, direction = rng.choice(faces[x, z])
+        lichen[x, y, z] = direction
+        lit.update(nearby(x, z))
+
+    # У выбоины оба нижних ряда могут быть заняты. Подсветим её с соседней грани.
+    for x, z in sorted(open_cells - lit - faces.keys()):
+        if (x, z) in lit or not any((x+dx, z+dz) in walls for dx, dz in DIR_VECTORS.values()):
+            continue
+        options = nearby(x, z) & faces.keys()
+        if options:
+            u, v = min(options, key=lambda pos: (abs(pos[0]-x) + abs(pos[1]-z), pos))
+            y, direction = rng.choice(faces[u, v])
+            lichen[u, y, v] = direction
+            lit.update(nearby(u, v))
+
+    # От каждого центра растём вверх, вниз и вдоль той же грани стены.
+    for center, direction in list(lichen.items()):
+        dx, dz = DIR_VECTORS[direction]
+        front = [center]
+        for _ in range(rng.randint(3, 6)):
+            if not front:
+                break
+            x, y, z = front.pop(rng.randrange(len(front)))
+            lichen[x, y, z] = direction
+            for u, h, v in ((x, y-1, z), (x, y+1, z), (x-dz, y, z+dx), (x+dz, y, z-dx)):
+                pos = (u, h, v)
+                if (pos not in lichen and pos not in front
+                        and (h, direction) in faces.get((u, v), ())):
+                    front.append(pos)
+
+    # Отдельные узкие отростки тянутся вверх, не ветвясь над основанием.
+    shoots = [(x, z) for x, y, z in lichen if y == 1]
+    rng.shuffle(shoots)
+    for x, z in shoots:
+        if rng.randrange(12) or any((x+dx, 2, z+dz) in lichen for dx, dz in DIR_VECTORS.values()):
+            continue
+        direction = lichen[x, 1, z]
+        dx, dz = DIR_VECTORS[direction]
+        for y in range(2, rng.randint(2, 4 if dungeon else 3) + 1):
+            if (x+dx, y, z+dz) in damaged:
+                break
+            lichen[x, y, z] = direction
+
+    commands = []
+    occupied.update(lichen)
+    for (x, y, z), direction in lichen.items():
+        side = rotate_facing(face, direction)
+        commands.append(f"setblock {p(x, y, z)} minecraft:glow_lichen[{side}=true]")
+    return commands
+
+
+def minotaur_yard_commands(p, bounds, exit_cell, rng, face, interior, dungeon):
+    f0, f1, r0, r1 = bounds
+    ground = "mycelium" if dungeon else "grass_block"
+    commands = [f"fill {p(f0, -1, r0)} {p(f1, -1, r1)} minecraft:{ground}"]
+    for f, r in [(1, 0), exit_cell]:
+        commands.append(f"setblock {p(f, -1, r)} minecraft:{ground}")
+
+    walls = set()
+    top = 4 if dungeon else 3
+    masonry = "deepslate_bricks" if dungeon else "stone_bricks"
+    for a, b, c, d in _minotaur_walls(rng):
+        commands.append(f"fill {p(f0+a, 0, r0+c)} {p(f0+b, top, r0+d)} minecraft:{masonry}")
+        walls.update((f0+i, r0+j) for i in range(a, b+1) for j in range(c, d+1))
+
+    commands += _minotaur_damage(p, bounds, walls, rng, face, dungeon=dungeon, interior=interior,
+                                 exit_cell=exit_cell)
+    if interior:
+        doors = _yard_doors(p, face, exit_cell, masonry.removesuffix("s"))
+        commands += doors
+        if dungeon:
+            # Общий проём может содержать и сланец двора, и материал коридора.
+            commands.extend(line.replace(DOOR_FRAME, DEEPSLATE_FRAME)
+                            for line in doors if line.endswith(DOOR_FRAME))
+        for f, facing in ((f0, face), (f1, OPPOSITE_DIRECTIONS[face])):
+            for r in (r0, r1):
+                effect = rng.choice(("healing", "regeneration", "slowness"))
+                item = _potion_entry(13, effect, splash=effect == "slowness")
+                commands.append(f"setblock {p(f, 0, r)} minecraft:chest[facing={facing},type=single]"
+                                f"{{Items:[{item}]}}")
+    if not dungeon:
+        return [YARD_MASONRY_START, *commands, YARD_MASONRY_END]
+    return commands
+
+
+def shooting_range_commands(p, face, bounds, path, interior, *, dungeon):
+    _, end, left, right = bounds
+    # Поперечный проход соединяет вход со всеми стрелковыми позициями.
+    commands = [
+        f"fill {p(1, -1, 0)} {p(3, -1, 0)} {path}",
+        f"fill {p(3, -1, left+1)} {p(3, -1, right-1)} {path}",
+    ]
+    for r in range(left + 1, right, 4):
+        commands.append(f"fill {p(5, 0, r)} {p(end, 0, r)} minecraft:oak_fence")
+        if dungeon:
+            commands.append(f"setblock {p(end, 1, r)} minecraft:lantern")
+    for r in range(left + 3, right, 4):
+        commands.extend([
+            f"fill {p(4, -1, r)} {p(end-1, -1, r)} {path}",
+            f"fill {p(end, 0, r-1)} {p(end, 2, r+1)} minecraft:hay_block",
+            f"setblock {p(end, 1, r)} minecraft:target",
+        ])
+    if interior:
+        bows = warehouse_chest_items_snbt([("bow", 1)] * 3)
+        arrows = warehouse_chest_items_snbt([("arrow", 64)])
+        commands.extend([
+            f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={face}]",
+            f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={face}]",
+            f"setblock {p(2, 1, -1)} {SHELF_BLOCK}[facing={face}]{bows}",
+            f"setblock {p(2, 0, 1)} minecraft:chest[facing={face}]{arrows}",
+        ])
+    return commands
+
+
+def training_hall_commands(p, face, mid, rng, occupied, path, *, dungeon):
+    commands = []
+    # Два ряда смотрят друг на друга. Поперечный проход остаётся свободным.
+    spots = [(mid + offset, r) for offset in (-6, -2, 2, 6) for r in (-3, 3)]
+    commands.append(f"fill {p(mid, -1, 0)} {p(mid+7, -1, 0)} {path}")
+    occupied.update((x, 0) for x in range(mid+1, mid+8))
+    for f, r in rng.sample(spots, rng.randint(3, 5)):
+        inward = RIGHT_DIRECTIONS[face] if r < 0 else LEFT_DIRECTIONS[face]
+        front = r + (1 if r < 0 else -1)
+        commands.extend([
+            f"setblock {p(f, 0, r)} minecraft:oak_fence",
+            f"setblock {p(f, 1, r)} minecraft:hay_block",
+            f"setblock {p(f, 2, r)} minecraft:carved_pumpkin[facing={inward}]",
+            f"fill {p(f-1, -1, front)} {p(f+1, -1, front)} {path}",
+            f"setblock {p(f, -1, front//2)} {path}",
+        ])
+        occupied.add((f, front//2))
+        for arm in (f-1, f+1):
+            commands.append(f"setblock {p(arm, 1, r)} minecraft:oak_fence")
+        occupied.update((x, z) for x in range(f-1, f+2) for z in (r, front))
+    if dungeon:
+        walls = [(2, -2, face), (mid+7, 2, OPPOSITE_DIRECTIONS[face])]
+        for f, r, facing in rng.sample(walls, rng.randint(1, 2)):
+            commands.append(f"setblock {p(f, 2, r)} minecraft:wall_torch[facing={facing}]")
+            occupied.add((f, r))
     return commands
 
 
@@ -5361,6 +6250,8 @@ def courtyard_ground_commands(
     end = length + 2
     rmin, rmax = library_r_extents(width)
     _, inner, exits = courtyard_layout(length, width, side, kind)
+    if kind == MINOTAUR_YARD:
+        return minotaur_yard_commands(p, inner[0], exits[0], rng, face, interior, dungeon)
     mid = exits[0][0] if kind == COURTYARD4_FUNCTION_NAME else corridor_door_forward(length)
     ground = "mycelium" if dungeon else "grass_block"
     commands = [
@@ -5373,24 +6264,45 @@ def courtyard_ground_commands(
     path = rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
     if dungeon:
         path = "minecraft:gravel"
-    commands.append(f"fill {p(1, -1, 0)} {p(mid, -1, 0)} {path}")
+    elif kind in (TRAINING_HALL, SHOOTING_RANGE):
+        path = "minecraft:dirt_path"
+    if kind == SHOOTING_RANGE:
+        commands.extend(shooting_range_commands(p, face, inner[0], path, interior, dungeon=dungeon))
+    else:
+        commands.append(f"fill {p(1, -1, 0)} {p(mid, -1, 0)} {path}")
     sides = courtyard_sides(side)
     for exit_f, exit_r in exits:
         commands.append(f"fill {p(mid, -1, 0)} {p(exit_f, -1, exit_r)} {path}")
-    trees = set()
+    occupied = set()
+    if kind == TRAINING_HALL and interior:
+        commands.extend(training_hall_commands(p, face, mid, rng, occupied, path, dungeon=dungeon))
     if kind == COURTYARD5_FUNCTION_NAME:
         commands.extend(fountain_commands(p, length, path, dungeon=dungeon))
     if kind == COURTYARD3_FUNCTION_NAME:
         for f in ((mid + 1) // 2, (mid + end) // 2):
             for r in ((rmin - 1) // 2, (rmax + 1) // 2):
                 if rng.random() < 0.5:
-                    trees.add((f, r))
+                    occupied.add((f, r))
                     leaves = rng.choice(LEAF_TYPES)
                     commands.append(f"setblock {p(f, 0, r)} minecraft:oak_fence")
                     commands.append(f"setblock {p(f, 1, r)} minecraft:{leaves}_leaves[persistent=true]")
     lawn = {(f, r) for f0, f1, r0, r1 in inner
             for f in range(f0, f1 + 1) for r in range(r0, r1 + 1)}
-    for f, r in sorted(lawn - trees):
+    lichen_cells = lawn - occupied if kind == TRAINING_HALL else lawn
+    if kind == SHOOTING_RANGE:
+        _, _, left, right = inner[0]
+        # Оставляем линии огня и подходы к дорожкам свободными.
+        occupied.update((f, r) for f, r in lawn
+                     if (f == 2 and abs(r) <= 1) or (f >= 3 and left < r < right))
+        lichen_cells = lawn - occupied
+    fireflies = set()
+    if dungeon and interior:
+        decor = copy.copy(rng)
+        commands.extend(_yard_lichen(p, face, lawn, lichen_cells, decor))
+        corners = [(f, r) for f, r in sorted(lawn - occupied)
+                   if sum((f+df, r+dr) not in lawn for df, dr in DIR_VECTORS.values()) == 2]
+        fireflies.update(decor.sample(corners, min(len(corners), 2)))
+    for f, r in sorted(lawn - occupied):
         if kind == COURTYARD5_FUNCTION_NAME and 2 < f < end - 1 and rmin < r < rmax:
             continue
         if r == 0 and (f <= mid or "far" in sides):
@@ -5408,6 +6320,10 @@ def courtyard_ground_commands(
             elif roll < 0.65:
                 plant = "nether_sprouts"
             else:
+                plant = None
+            if (f, r) in fireflies:
+                plant = "firefly_bush"
+            if not plant:
                 continue
         elif roll < 0.03:
             plant = rng.choice(("poppy", "dandelion", "cornflower", "oxeye_daisy"))
@@ -5426,11 +6342,18 @@ def courtyard_ground_commands(
     return commands
 
 
-def generate_courtyard_commands(seed: int | None, face: str, kind: str, *, dungeon=False) -> list[str]:
+def generate_courtyard_commands(seed: int | None, face: str, kind: str, *, dungeon=False, monsters=False) -> list[str]:
     rng = random.Random(seed)
     options = rng.choice(courtyard_options(kind))
-    return (courtyard_structure_commands(face, (0, 0), *options, kind, dungeon=dungeon)
-            + courtyard_ground_commands(face, (0, 0), *options, rng, kind, dungeon=dungeon))
+    commands = courtyard_structure_commands(face, (0, 0), *options, kind, dungeon=dungeon)
+    commands += courtyard_ground_commands(face, (0, 0), *options, rng, kind, dungeon=dungeon)
+    if kind == MINOTAUR_YARD and not monsters:
+        torch = chest_item_snbt("redstone_torch", 1, 0)
+        commands.append(f"setblock {rel(face, 1, 1, 2)} minecraft:barrel[facing={face}]{{Items:[{torch}]}}")
+    if monsters and kind in (MINOTAUR_YARD, SHOOTING_RANGE, TRAINING_HALL):
+        room = _room_geometry(kind, face, (0, 0), *options)
+        commands += _monster_commands([room], commands, seed, face, interior=True)
+    return commands
 
 
 def generate_courtyard_type1_commands(seed: int | None, face: str) -> list[str]:
@@ -5494,8 +6417,9 @@ def _room_geometry(
         rw_min, rw_max = -1, 1
     elif room_type in ("corridor_type1", "corridor_type3"):
         outer_far = length + 2
-        rmin, rmax = -1, 1
-        rw_min, rw_max = -2, 2
+        half_width = 0 if room_type == "corridor_type1" and width == 1 else 1
+        rmin, rmax = -half_width, half_width
+        rw_min, rw_max = rmin - 1, rmax + 1
     elif room_type == "corridor_type4":
         outer_far = length + 2
         rmin, rmax = -2, 2
@@ -5510,6 +6434,13 @@ def _room_geometry(
             length = width = length or 3
         outer_far = length + 2
         rmin, rmax = library_r_extents(width)
+        rw_min, rw_max = rmin - 1, rmax + 1
+    elif room_type == SHOOTING_RANGE:
+        outer_far = length + 2
+        if door_side is None:
+            door_side = width // 2
+        _, inner, _ = courtyard_layout(length, width, door_side, room_type)
+        _, _, rmin, rmax = inner[0]
         rw_min, rw_max = rmin - 1, rmax + 1
     elif room_type in MAZE_COURTYARD_TYPES:
         if room_type in FOUR_WAY_COURTYARDS:
@@ -5821,6 +6752,14 @@ def _can_place_room(
     shared_door: dict,
 ) -> bool:
     """Проверяет, что комната не конфликтует с уже поставленными."""
+    for room in placements:
+        if not new_room["interior"].isdisjoint(room["footprint"]):
+            return False
+        if not new_room["footprint"].isdisjoint(room["interior"]):
+            return False
+        # Защищённые клетки могут лежать и за пределами стен комнаты.
+        if room["protected"] & new_room["footprint"]:
+            return False
     shared_cells = set(_door_cells(shared_door))
     existing_door_cells: set[tuple[int, int]] = set()
     existing_footprint: set[tuple[int, int]] = set()
@@ -5828,14 +6767,6 @@ def _can_place_room(
         existing_footprint |= room["footprint"]
         for door in room["doors"]:
             existing_door_cells.update(_door_cells(door))
-    for room in placements:
-        if new_room["interior"] & room["footprint"]:
-            return False
-        if new_room["footprint"] & room["interior"]:
-            return False
-        # Защищённые клетки могут лежать и за пределами стен комнаты.
-        if room["protected"] & new_room["footprint"]:
-            return False
     # Новые стены не должны закрывать чужие дверные проёмы (кроме общего).
     for door_cell in existing_door_cells:
         if door_cell not in shared_cells and door_cell in new_room["footprint"]:
@@ -5971,7 +6902,7 @@ def _commit_room(
 
 
 def _arrange_corridor_chain(
-    corridors: list[str], rng: random.Random, *, stairs_before=False, stairs_after=False
+    corridors: list[str], rng: random.Random, *, stairs_before=False, stairs_after=False, final_yards=False
 ) -> list[str] | None:
     """Порядок коридоров цепочки без соседей одного типа.
 
@@ -5985,7 +6916,9 @@ def _arrange_corridor_chain(
     counts = [corridors.count(t) for t in types]
     wide = types.index(CORRIDOR4_FUNCTION_NAME)
     wide_total = counts[wide]
-    hedges = [types.index(kind) for kind in HEDGE_MAZES]
+    hedges = [types.index(kind) for kind in ROUTE_MAZES]
+    narrow = types.index("corridor_type2")
+    separators = [types.index(kind) for kind in ("corridor_type1", "corridor_type3", BRIDGE_FUNCTION_NAME)]
     total = len(corridors)
     result: list[str] = []
     failed: set[tuple[tuple[int, ...], int]] = set()
@@ -5993,6 +6926,12 @@ def _arrange_corridor_chain(
     def solve(pos: int, prev: int) -> bool:
         if pos == total:
             return True
+        # Между двумя перекрёстками типа 2 нужен разделитель. После
+        # широкого участка он нужен и перед первым оставшимся перекрёстком.
+        if final_yards and counts[narrow]:
+            needed = counts[narrow] - int(prev == -1 or prev in separators)
+            if sum(counts[i] for i in separators) < needed:
+                return False
         key = (tuple(counts), prev)
         if key in failed:
             return False
@@ -6107,6 +7046,8 @@ def _try_plan_maze(
             room_types.append(rng.choice(MAZE_ROOM_TYPES))
     else:
         room_types = list(floor_types.branches)
+    yards = MAZE_COURTYARD_TYPES if floor_types is None else floor_types.courtyards
+    room_types.extend(kind for kind in yards if kind == SHOOTING_RANGE)
     # По одному коридору типа 4 на каждую гостиную и лестницу,
     # боковые двери типов 2 и 3 — на каждую комнату-тупик с запасом одна
     # дверь. Тип 3 длиннее и уже, поэтому дополнительными разделителями
@@ -6150,7 +7091,11 @@ def _try_plan_maze(
 
     if floor_types:
         corridors.extend([BRIDGE_FUNCTION_NAME] * floor_types.bridges)
-    corridors.extend(MAZE_COURTYARD_TYPES if floor_types is None else floor_types.courtyards)
+    corridors.extend(kind for kind in yards if kind != SHOOTING_RANGE)
+
+    final_yards = corridors.count(MINOTAUR_YARD) if floor_types and floor_types.treasury else 0
+    if final_yards:
+        corridors = [kind for kind in corridors if kind != MINOTAUR_YARD]
 
     # Коридоры одного типа не соединяются друг с другом: в цепочке
     # [входной коридор типа 1, ...средние коридоры..., выходной коридор
@@ -6162,17 +7107,27 @@ def _try_plan_maze(
     stairs_after = stair_count > int(stairs_before)
     # Между одинаковыми дворами нужен коридор-разделитель.
     if floor_types and floor_types.courtyards:
-        repeats = max(floor_types.courtyards.count(k) for k in MAZE_COURTYARD_TYPES)
+        repeats = max(corridors.count(k) for k in MAZE_COURTYARD_TYPES)
         corridors.extend(["corridor_type3"] * max(0, 2 * repeats - len(corridors) + 1))
         # Лестничные коридоры по краям и перекрёстки не разделяют изгороди.
-        repeated_hedges = max(floor_types.courtyards.count(k) for k in HEDGE_MAZES)
+        repeated_hedges = max(corridors.count(k) for k in ROUTE_MAZES)
         separators = len(corridors) - 2 * type2_count - stair_count - repeated_hedges
         corridors.extend(["corridor_type3"] * max(0, repeated_hedges - 1 - separators))
     corridor_order = _arrange_corridor_chain(
-        corridors, rng, stairs_before=stairs_before, stairs_after=stairs_after
+        corridors, rng, stairs_before=stairs_before, stairs_after=stairs_after, final_yards=bool(final_yards)
     )
     if corridor_order is None:
         return None
+
+    # В подземелье отделяем сланцевый двор от предыдущей комнаты узким проходом.
+    narrow_entries = set()
+    for _ in range(final_yards):
+        if floor_types.dungeon:
+            narrow_entries.add(len(corridor_order))
+            corridor_order.append("corridor_type1")
+        elif corridor_order[-1] in ("corridor_type2", *MAZE_COURTYARD_TYPES):
+            corridor_order.append("corridor_type1")
+        corridor_order.append(MINOTAUR_YARD)
 
     # Сначала разделяем мосты другими секциями, затем выбираем их тип.
     corridor_order = [rng.choice(MAZE_BRIDGE_TYPES) if kind == BRIDGE_FUNCTION_NAME else kind
@@ -6222,7 +7177,7 @@ def _try_plan_maze(
             yard_sizes.update(zip(positions, floor_types.sizes.get(kind, ())))
 
     def corridor_variants(
-        room_type: str, parent_index: int, door_index: int, fixed_size=None
+        room_type: str, parent_index: int, door_index: int, fixed_size=None, *, narrow=False
     ):
         parent = placements[parent_index]
         door = parent["doors"][door_index]
@@ -6234,7 +7189,9 @@ def _try_plan_maze(
             else:
                 wall = "right" if preferred == RIGHT_DIRECTIONS[door["dir"]] else "left"
         if room_type in ("corridor_type1", *MAZE_BRIDGE_TYPES):
-            if room_type in MAZE_BRIDGE_TYPES:
+            if narrow or (parent["type"] == MINOTAUR_YARD and final_yards):
+                lengths = [CORRIDOR_MIN_LENGTH]
+            elif room_type in MAZE_BRIDGE_TYPES:
                 lengths = list(range(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH + 1))
             else:
                 lengths = list(range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1))
@@ -6244,7 +7201,7 @@ def _try_plan_maze(
                 lengths.sort(reverse=True)
             for length in lengths:
                 cand = _attach_candidate(
-                    parent, door_index, room_type, length, placements
+                    parent, door_index, room_type, length, placements, width=1 if narrow else None
                 )
                 if cand is not None:
                     yield cand, 1
@@ -6310,6 +7267,12 @@ def _try_plan_maze(
             if snake:
                 options.sort(key=lambda option: wall not in courtyard_sides(option[2]))
             for length, width, side in options:
+                # На пути к большому двору учитываем и неудачные проверки
+                # прямоугольников, иначе перебор размеров может занять минуты.
+                if final_yards or stair_count:
+                    chain_budget[0] -= 1
+                    if chain_budget[0] <= 0:
+                        return
                 cand = _attach_candidate(
                     parent, door_index, room_type, length, placements,
                     width=width, door_side=side,
@@ -6362,7 +7325,7 @@ def _try_plan_maze(
             return False
         room_type = corridor_order[pos]
         for cand, next_door in corridor_variants(
-            room_type, parent_index, door_index, yard_sizes.get(pos)
+            room_type, parent_index, door_index, yard_sizes.get(pos), narrow=pos in narrow_entries
         ):
             if chain_budget[0] <= 0:
                 return False
@@ -6376,6 +7339,8 @@ def _try_plan_maze(
                 return True
             placements.pop()
             placements[parent_index]["doors"][door_index]["used"] = False
+            if chain_budget[0] <= 0:
+                return False
         return False
 
     if not build_chain(0, *main_door):
@@ -6411,10 +7376,11 @@ def _try_plan_maze(
     # Сначала ставим самые стеснённые комнаты: гостиные (только за
     # двойными дверями, размер 10–12), затем казармы (8×9–21), склады (7–10), затем
     # библиотеки (5, 7, 9, 11), затем спальни (3x3) и кухни (5x5).
-    hedge_indices = [i for i, room in enumerate(placements) if room["type"] in HEDGE_MAZES]
+    hedge_indices = [i for i, room in enumerate(placements) if room["type"] in ROUTE_MAZES]
     rng.shuffle(room_types)
     room_priority = {
         STAIRCASE_FUNCTION_NAME: -2 if hedge_indices else -1,
+        SHOOTING_RANGE: -1,
         "living_room": -1,
         "barracks": 0,
         "forge": 0,
@@ -6439,7 +7405,17 @@ def _try_plan_maze(
     ):
         parent = placements[parent_index]
         fixed = requested[room_type][0] if room_type in requested else None
-        if room_type == STAIRCASE_FUNCTION_NAME:
+        if room_type == SHOOTING_RANGE:
+            options = courtyard_options(room_type)
+            rng.shuffle(options)
+            for length, width, offset in options:
+                if fixed and fixed != (width, length):
+                    continue
+                cand = _attach_candidate(parent, door_index, room_type, length, placements,
+                                         width, door_side=offset)
+                if cand is not None:
+                    yield cand, None
+        elif room_type == STAIRCASE_FUNCTION_NAME:
             cand = _attach_candidate(parent, door_index, room_type, None, placements)
             if cand is not None:
                 yield cand, None
@@ -6866,6 +7842,9 @@ def _floor_candidates(
 
 
 def _without_windows(commands, kind):
+    if kind == MINOTAUR_YARD:
+        # Решётки в перегородках двора не выходят за пределы подземелья.
+        return commands
     # Решётки комнат и перевёрнутые ступени бойниц ставятся поверх сплошных стен.
     openings = kind == "forge" or kind.startswith("corridor")
     return [line for line in commands if " minecraft:iron_bars" not in line
@@ -6881,6 +7860,9 @@ def _room_build_commands(placement, rng, *, interior=True) -> list[str]:
         return commands
     result = []
     for command in commands:
+        if (" minecraft:dispenser[" in command or command.endswith(" minecraft:oak_pressure_plate")
+                or TRAP_COVER in command or f"{NAMESPACE}:corridor_traps" in command):
+            continue
         if command.startswith("setblock "):
             position, _, block = command.partition(" minecraft:")
             if block.startswith(("oak_button[", "oak_pressure_plate[")):
@@ -6979,6 +7961,15 @@ def _room_structure_commands(
         return balcony_structure_commands(face, origin)
     if room_type == "corridor_type1":
         length = placement["length"]
+        if placement.get("width") == 1:
+            commands = corridor_shell_commands(face, length, origin, half_width=0)
+            if interior:
+                # Обрамление у кнопки продолжается вверх по обеим стенам и потолку.
+                end = length + 1
+                for side in (-1, 1):
+                    commands.append(f"setblock {rel(face, end, 3, side, origin)} minecraft:iron_block")
+                commands.append(f"fill {rel(face, end, 4, -1, origin)} {rel(face, end, 4, 1, origin)} minecraft:iron_block")
+            return commands
         return corridor_structure_commands(
             face, length, origin, rng=rng
         ) + decor(corridor_cobweb_commands(face, length, rng, origin))
@@ -7053,12 +8044,15 @@ def _total_rooms(rooms_count: int, floors: int) -> int:
 
 ROOM_LABELS = dict(zip(MAZE_ROOM_TYPES, MAZE_ROOM_TYPES_TEXT.split(", ")))
 ROOM_LABELS.update({
+    MINOTAUR_YARD: "Лабиринт Минотавра",
     "pantry": "кладовая",
     COURTYARD_FUNCTION_NAME: "Двор с арками",
     COURTYARD2_FUNCTION_NAME: "Двор с проходами",
     COURTYARD3_FUNCTION_NAME: "Двор с садом",
     COURTYARD4_FUNCTION_NAME: "Г-образный двор",
     COURTYARD5_FUNCTION_NAME: "Фонтан",
+    SHOOTING_RANGE: "Стрельбище",
+    TRAINING_HALL: "Тренировочный зал",
     MAZE_YARD_FUNCTION_NAME: "Двор-лабиринт тип 1",
     MAZE_YARD2_FUNCTION_NAME: "Двор-лабиринт тип 2",
     MAZE_YARD3_FUNCTION_NAME: "Двор-лабиринт тип 3",
@@ -7176,6 +8170,8 @@ def _plan_row(row):
                     raise ValueError(f"Недопустимое оружие или броня для монстра «{MONSTER_LABELS[mob]}»")
             monsters.append((mob, amount, *gear))
         extra = [monsters]
+    if kind == MINOTAUR_YARD and size and tuple(size) == (33, 33):
+        size = (MINOTAUR_SIZE, MINOTAUR_SIZE)
     return (kind, tuple(size) if size is not None else None, count, *extra)
 
 
@@ -7219,8 +8215,17 @@ def plan_count(plan: RoomPlan) -> int:
     return total
 
 
+def _final_yards(plan):
+    # Сохраняем состав стражи при переносе двора из старого ручного плана.
+    rows = [[_plan_row(row) for row in floor] for floor in plan]
+    result = [[row for row in floor if row[0] != MINOTAUR_YARD] for floor in rows]
+    result[-1].extend(row for floor in rows for row in floor if row[0] == MINOTAUR_YARD)
+    return result
+
+
 def planned_floors(plan: RoomPlan, rng: random.Random) -> list[FloorRooms]:
     total = plan_count(plan)
+    plan = _final_yards(plan)
     yards, bridges = _floor_connections(total, len(plan), rng)
     if any(kind in MAZE_COURTYARD_TYPES for rows in plan for kind, *_ in rows):
         yards = [[] for _ in plan]
@@ -7255,11 +8260,13 @@ def planned_floors(plan: RoomPlan, rng: random.Random) -> list[FloorRooms]:
 def _floor_connections(rooms_count, floors, rng):
     yards = [[] for _ in range(floors)]
     for kind in MAZE_COURTYARD_TYPES:
-        yards[rng.randrange(floors) if floors > 1 else 0].append(kind)
+        level = floors - 1 if kind == MINOTAUR_YARD or floors == 1 else rng.randrange(floors)
+        yards[level].append(kind)
     # Учитываем только запрошенные комнаты, без обязательных торцов сверх --rooms.
     extra = max(0, rooms_count - MAZE_MIN_ROOMS) // 4
+    repeatable = tuple(k for k in MAZE_COURTYARD_TYPES if k != MINOTAUR_YARD)
     for _ in range(extra):
-        yards[rng.randrange(floors)].append(rng.choice(tuple(MAZE_COURTYARD_TYPES)))
+        yards[rng.randrange(floors)].append(rng.choice(repeatable))
     bridges = [0] + [1] * (floors - 1)
     if floors > 1:
         for i in range(extra):
@@ -7359,6 +8366,8 @@ def _add_short_stairs(placements: list[dict], rng: random.Random, *, dungeon=Fal
             continue
         # Ветка и её единственная комната фиксируются подряд.
         room = placements[i + 1]
+        if room["type"] == SHOOTING_RANGE:
+            continue  # Двор остаётся на уровне этажа.
         if room["type"] == "kitchen" and len(room["doors"]) > 1:
             continue  # Кухня и кладовая должны оставаться на одном уровне.
         assert room["doors"][0]["cell"] == branch["doors"][1]["cell"]
@@ -7526,6 +8535,7 @@ def _plan_maze_for_build(
     room_plan: RoomPlan | None = None,
     roof_exit: bool = False,
     interior: bool = True,
+    monsters: bool = False,
     dungeon: bool = False,
 ) -> tuple[list[dict], int]:
     """Планирует канонический лабиринт и возвращает (комнаты, число комнат).
@@ -7573,7 +8583,7 @@ def _plan_maze_for_build(
                 raise
         else:
             result = _finish_maze_plan(
-                plans, transitions, layout_rng, resolved_flag_color, seed, room_plan, stage, dungeon=dungeon
+                plans, transitions, layout_rng, resolved_flag_color, seed, room_plan, stage, dungeon=dungeon, monsters=monsters
             )
             missing = distribute_trapdoors(result[0]) if interior else []
             if missing:
@@ -7597,9 +8607,11 @@ def _plan_maze_for_build(
             return fallback
 
 
-def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed, room_plan, stage, *, dungeon=False):
+def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed, room_plan, stage, *, dungeon=False, monsters=False):
     floors = len(plans)
     stage(71, "Размещение предметов и лестниц")
+    if room_plan is not None:
+        room_plan = _final_yards(room_plan)
     for level, plan in enumerate(plans):
         if room_plan is not None:
             _assign_monsters(plan, room_plan[level])
@@ -7888,7 +8900,12 @@ def _maze_room_commands(
 ) -> list[str]:
     commands: list[str] = []
     has_jukebox = False
-    for index, placement in enumerate(placements, start=1):
+    # Общие стены коридоров должны сохранить кладку двора Минотавра.
+    def build_last(entry):
+        _, room = entry
+        return room["type"] == MINOTAUR_YARD
+
+    for index, placement in sorted(enumerate(placements, start=1), key=build_last):
         if placement["type"] == "living_room":
             if has_jukebox:
                 layout = {**placement["living_room"], "music_disc": None}
@@ -7914,7 +8931,7 @@ def _maze_room_commands(
             room["door_side"], decor_rng or random.Random(), room["type"], interior=interior,
             dungeon=room.get("dungeon", False),
         ):
-            commands.append(f"execute positioned ~ ~{y} ~ run {command}" if y else command)
+            commands.append(f"execute positioned ~ ~{y} ~ run {command}" if y and not command.startswith("#") else command)
     # Закладываем неиспользованные проёмы, кроме входа и выхода.
     for placement in placements:
         for door in placement["doors"]:
@@ -7926,6 +8943,8 @@ def _maze_room_commands(
                         f"setblock ~{cell[0]} ~{placement.get('y', 0) + y} ~{cell[1]} "
                         "minecraft:stone_bricks"
                     )
+    # Отделка общих проёмов выполняется после стен и полов соседних помещений.
+    commands.sort(key=lambda line: line.endswith((DOOR_FRAME, DEEPSLATE_FRAME, YARD_APPROACH)))
     return commands
 
 
@@ -8433,7 +9452,23 @@ def _monster_loot_tables():
             ],
         }]},
     ]}
-    return {"monster": common, "skeleton": skeleton, "empty": {"type": "minecraft:entity", "pools": []}}
+    minotaur = {"type": "minecraft:entity", "pools": [
+        {"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:stone_button",
+            "modifier": {"type": "minecraft:set_components",
+                         "components": {"minecraft:can_place_on": {"blocks": "minecraft:iron_block"}}},
+        }]},
+        {"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": f"{NAMESPACE}:monster"}]},
+        {"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:redstone_torch",
+            "modifier": [
+                {"type": "minecraft:set_count", "count": 2},
+                {"type": "minecraft:set_components",
+                 "components": {"minecraft:can_place_on": {"blocks": TREASURY_LOCK}}},
+            ],
+        }]},
+    ]}
+    return {"monster": common, "skeleton": skeleton, "minotaur": minotaur, "empty": {"type": "minecraft:entity", "pools": []}}
 
 
 def _monster_item(slot, item, rng, protect):
@@ -8451,14 +9486,114 @@ def _monster_item(slot, item, rng, protect):
     return f'{slot}:{{id:"minecraft:{item}",count:1{extra}}}'
 
 
-def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=False):
+BOSS_TAG = "minotaurus_boss"
+ARENA_TAG = "minotaurus_arena"
+BOSS_HEALTH = 200
+
+
+def _arena_center(room):
+    xs, zs = zip(*room["interior"])
+    return (min(xs)+max(xs)+1)//2, (min(zs)+max(zs)+1)//2
+
+
+def _remove_arena(room):
+    x, z = _arena_center(room)
+    return (f"execute positioned ~{x} ~{room.get('y', 0)} ~{z} as "
+            f"@e[type=minecraft:marker,tag={ARENA_TAG},distance=..0.1] "
+            f"run function {NAMESPACE}:boss_remove with entity @s data")
+
+
+def _boss_functions(dungeon):
+    """ID хранится в счёте разорителя и в данных неподвижного маркера в центре."""
+    ns = NAMESPACE
+    bar = f"{ns}:minotaur_$(id)"
+    marker = f"@e[type=minecraft:marker,tag={ARENA_TAG}]"
+    boss = f"@e[type=minecraft:ravager,tag={BOSS_TAG},scores={{mino_id=$(id)}},limit=1]"
+    half = MINOTAUR_SIZE // 2
+    edge = MINOTAUR_SIZE - 1
+    top = 4 if dungeon else COURTYARD_CLEAR_TOP
+    players = f"@a[dx={edge},dy=$(top),dz={edge},nbt=!{{Health:0.0f}}]"
+    # Шаг не больше чанка, включая обе крайние колонки даже при смещении двора.
+    samples = [*range(0, edge, 16), edge]
+    loaded = " ".join(f"if loaded ~{x} ~ ~{z}" for x in samples for z in samples)
+    store = f"{ns}:boss"
+    functions = {
+        "boss_load": ["scoreboard objectives add mino_id dummy"],
+        "boss_init": [
+            f"tag @s add {ARENA_TAG}",
+            f"data modify entity @s data.top set value {top}",
+            "scoreboard players add #next mino_id 1",
+            "execute store result entity @s data.id int 1 run scoreboard players get #next mino_id",
+            f"scoreboard players operation @e[type=minecraft:ravager,tag={BOSS_TAG},"
+            "tag=minotaurus_new,distance=..0.1,limit=1] mino_id = #next mino_id",
+            f"function {ns}:boss_create with entity @s data",
+        ],
+        "boss_create": [
+            f"$tag {boss} remove minotaurus_new",
+            f'$bossbar add {bar} "Минотавр"',
+            f"$bossbar set {bar} color red",
+            f"$bossbar set {bar} max {BOSS_HEALTH}",
+        ],
+        "boss_tick": [
+            # При телепортации маркер может выгрузиться раньше, чем обновится список зрителей.
+            f"execute if data storage {store} active[0] run function {ns}:boss_check with storage {store} active[0]",
+            f"execute as {marker} at @s positioned ~-{half} ~ ~-{half} run function {ns}:boss_update with entity @s data",
+        ],
+        "boss_check": [
+            f"$execute unless entity @e[type=minecraft:marker,tag={ARENA_TAG},nbt={{data:{{id:$(id)}}}}] "
+            f"run bossbar set {bar} players",
+            f"data remove storage {store} active[0]",
+            f"execute if data storage {store} active[0] run function {ns}:boss_check with storage {store} active[0]",
+        ],
+        "boss_update": [
+            f"$execute unless entity {boss} run return run function {ns}:boss_missing with entity @s data",
+            f"$execute store result bossbar {bar} value run data get entity {boss} Health",
+            f"$bossbar set {bar} players {players}",
+            f"$execute if entity {players} run data modify storage {store} active append from entity @s data",
+            f"$execute store result score #health mino_id run data get entity {boss} Health 1000",
+            f"$execute if score #health mino_id matches ..{BOSS_HEALTH*500} as {boss} "
+            f"unless entity @s[tag=minotaurus_enraged] at @s run function {ns}:boss_rage",
+        ],
+        "boss_rage": [
+            "tag @s add minotaurus_enraged",
+            f"attribute @s minecraft:movement_speed modifier add {ns}:rage 0.25 add_multiplied_base",
+            f"attribute @s minecraft:attack_damage modifier add {ns}:rage 0.2 add_multiplied_base",
+            "playsound minecraft:entity.ravager.roar hostile @a[distance=..56] ~ ~ ~ 4",
+            "particle minecraft:angry_villager ~ ~2 ~ 0.7 0.4 0.7 0 24",
+        ],
+        "boss_missing": [
+            f"$bossbar set {bar} players",
+            f"execute {loaded} run function {ns}:boss_victory with entity @s data",
+        ],
+        "boss_victory": [
+            f"$execute as {players} at @s run playsound minecraft:ui.toast.challenge_complete master @s",
+            f"function {ns}:boss_remove with entity @s data",
+        ],
+        "boss_remove": [
+            f'$data merge entity {boss} {{DeathLootTable:"{ns}:empty"}}',
+            f"$kill {boss}",
+            f"$bossbar remove {bar}",
+            "kill @s",
+        ],
+    }
+    return {name: (lines, {}) for name, lines in functions.items()}
+
+
+def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=False, minotaur=False):
     tags = [MAZE_ENTITY_TAG, MONSTER_TAG]
+    if minotaur:
+        tags.extend((BOSS_TAG, "minotaurus_new"))
     if mob in CASTER_ATTACKS:
         attacks = _attack_choices(mob, weapon)
         if attacks:
             tags.append(ATTACK_TAG + "_".join(attacks))
     fields = ["Tags:" + json.dumps(tags, separators=(",", ":")), "PersistenceRequired:1b"]
     table = "skeleton" if mob == "skeleton" else "monster"
+    if minotaur:
+        table = "minotaur"
+        fields.extend((f"Health:{BOSS_HEALTH}.0f",
+                       f'attributes:[{{id:"minecraft:max_health",base:{BOSS_HEALTH}.0d}}]'))
+        fields.append('CustomName:"Минотавр"')
     fields.append(f'DeathLootTable:"{NAMESPACE}:{table}"')
     if mob in RAIDER_LABELS:
         fields.extend(("PatrolLeader:0b", "CanJoinRaid:0b"))
@@ -8490,6 +9625,77 @@ def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=Fa
     return "{" + ",".join(fields) + "}"
 
 
+def _chest_tooltip(data):
+    from preview.resources import russian_names
+
+    names = russian_names()
+    items = Counter()
+    # Все стеки генератора начинаются с id, count и Slot.
+    for item, count, components in re.findall(
+            r'\{id:"minecraft:(\w+)",count:(\d+),Slot:\d+b(.*?)(?=,\{id:|$)', data, re.S):
+        label = names.get(f"item.minecraft.{item}", names.get(f"block.minecraft.{item}", item))
+        if custom := re.search(r'"minecraft:custom_name":"([^"]+)"', components):
+            label = custom[1]
+        elif item == "written_book" and (title := re.search(r'title:("(?:\\.|[^"\\])*")', components)):
+            label = f"Книга «{json.loads(title[1])}»"
+        elif item == "enchanted_book":
+            for enchantment, level in re.findall(r'"minecraft:(\w+)":(\d+)', components):
+                label += " · " + names.get(f"enchantment.minecraft.{enchantment}", enchantment) + " " + level
+        elif potion := re.search(r'potion:"minecraft:(\w+)"', components):
+            effect = potion[1].removeprefix("strong_").removeprefix("long_")
+            label = names.get(f"item.minecraft.{item}.effect.{effect}", f"{label} · {effect}")
+            if potion[1].startswith("strong_"):
+                label += " II"
+            elif potion[1].startswith("long_"):
+                label += " (продлённое)"
+        items[label] += int(count)
+    rows = [f"{label} × {count}" for label, count in sorted(items.items())]
+    return "Сундук\n" + ("\n".join(rows) or "Пусто")
+
+
+def _monster_tooltip(mob, data):
+    """Показываем итоговую экипировку после случайного выбора при сборке."""
+    if mob.endswith("chest"):
+        return _chest_tooltip(data)
+    if mob == "trap":
+        if data == "possible":
+            return "Возможная ловушка\nИгра выберет плиты и места выстрела при постройке."
+        return "Ловушка со стрелами\n" + data
+    name = MONSTER_LABELS[mob]
+    if 'CustomName:"Минотавр"' in data:
+        name = "Минотавр (разоритель)"
+    if mob in UNARMED_MONSTERS:
+        size = "1×1" if mob == "cave_spider" else "2×2"
+        return f"{name}\nПлощадка для призыва — {size}"
+    lines = [name]
+    if mob in CASTER_ATTACKS:
+        tag = re.search(r'"' + ATTACK_TAG + r'(\w+)"', data)
+        choices = [label for key, label in CASTER_ATTACKS[mob].items()
+                   if tag and key in tag[1]]
+        lines.append("Атаки — " + (", ".join(choices) or "автоматически"))
+    slots = {"head": "Шлем", "chest": "Нагрудник", "legs": "Поножи", "feet": "Ботинки"}
+    enchants = {"protection": "Защита", "sharpness": "Острота", "power": "Сила", "quick_charge": "Быстрая зарядка"}
+    gear = {}
+    for slot, item, components in re.findall(
+            r'(mainhand|head|chest|legs|feet):\{id:"minecraft:(\w+)"(.*?)(?=,\w+:\{id:|},drop_chances:)', data):
+        if slot == "mainhand":
+            text = _gear_options(mob, False)[0][item]
+        else:
+            material = ARMOR_LABELS[item.split("_")[0]][:-2]
+            suffix = "ые" if slot in ("feet", "legs") else "ой" if material == "Золот" else "ый"
+            text = material + suffix + " " + slots[slot].lower()
+        for key, level in re.findall(r'"minecraft:(\w+)":(\d+)', components):
+            if key in enchants:
+                text += f" · {enchants[key]} {level}"
+        if '"minecraft:unbreakable"' in components:
+            text += " · Неломаемый"
+        gear[slot] = text
+    if mob not in CASTER_ATTACKS:
+        lines.append(gear.pop("mainhand", "Без оружия"))
+    lines.extend(gear.values() or ["Без брони"])
+    return "\n".join(lines)
+
+
 def _armor_stand_cells(room):
     if room["type"] == "armory":
         stands = [(s["f"], s["r"]) for s in room["armory"]["armor_stands"]]
@@ -8505,20 +9711,33 @@ def _wide_cells(free):
     return {(x, z) for x, z in free if {(x+1, z), (x, z+1), (x+1, z+1)} <= free}
 
 
+def _has_minotaur(room):
+    groups = room.get("monsters")
+    return room["type"] == MINOTAUR_YARD and (
+        groups is None or any(mob == "ravager" and count for mob, count, *_ in groups)
+    )
+
+
 def _default_monster(kind, rng):
     if kind == "bedroom":
         return None
+    if kind in (SHOOTING_RANGE, TRAINING_HALL):
+        return "skeleton"
+    if kind == MINOTAUR_YARD:
+        return "ravager"
     if kind in HEDGE_MAZES:
         passage_width, _, _ = HEDGE_MAZES[kind]
         mob = "cave_spider" if passage_width == 1 else "spider"
     elif kind in MAZE_COURTYARD_TYPES:
         mob = rng.choice(("husk", "skeleton"))
-    elif kind in ("living_room", "barracks"):
+    elif kind in ("living_room", "barracks", "forge"):
         mob = "zombie_villager"
     elif kind == "warehouse":
         mob = rng.choice(("spider", "cave_spider"))
     elif kind == "library":
         mob = "cave_spider"
+    elif kind == LABORATORY_FUNCTION_NAME:
+        mob = "witch"
     elif kind in MAZE_ROOM_TYPES or kind == "pantry":
         mob = rng.choice(("zombie", "skeleton"))
     else:
@@ -8526,7 +9745,7 @@ def _default_monster(kind, rng):
     return mob
 
 
-def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=()):
+def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=(), center=None):
     """Резервируем занятые клетки сразу, в том числе для следующих строк плана."""
     wide = mob in ("spider", "ravager")
     cells = _wide_cells(free.difference(overhead)) if wide else free
@@ -8535,7 +9754,11 @@ def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=
     # Одинаковый порядок кандидатов при любом повороте лабиринта.
     choices.sort(key=lambda p: _rotate_cell((p[0] - .5, p[1] - .5), -DIR_INDEX[face]))
     while amount and choices:
-        index = rng.randrange(len(choices))
+        if center is not None:
+            index = choices.index(center)
+            center = None
+        else:
+            index = rng.randrange(len(choices))
         choices[index], choices[-1] = choices[-1], choices[index]
         x, z = choices.pop()
         if wide:
@@ -8567,10 +9790,30 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
             mob = _default_monster(kind, rng)
             if mob is None:
                 continue
-            groups = [(mob, 1)]
+            if kind == "barracks":
+                beds = room.get("barracks", {}).get("beds", ())
+                groups = [(mob, max(1, len(beds) // 2))]
+            elif kind == "library":
+                groups = [(mob, (len(room["interior"]) + 24) // 25)]
+            elif kind == "living_room":
+                groups = [(mob, 1, "golden_sword", "golden")]
+            elif kind in ("forge", "armory"):
+                material = rng.choice(("iron", "diamond"))
+                weapon = "axe" if kind == "forge" else "sword"
+                groups = [(mob, 1, f"{material}_{weapon}", material)]
+            elif kind == SHOOTING_RANGE:
+                groups = [(mob, rng.randint(3, 5), "bow")]
+            elif kind == TRAINING_HALL:
+                swords = [item for item in MONSTER_WEAPONS if item.endswith("_sword")]
+                groups = [(mob, 1, rng.choice(swords)) for _ in range(rng.randint(2, 5))]
+            else:
+                groups = [(mob, 1)]
         else:
             groups = custom
 
+        boss = _has_minotaur(room)
+        if boss:
+            groups = sorted(groups, key=lambda group: group[0] != "ravager")
         cells = room["interior"]
         floor = room.get("y", 0)
         roof = _vertical_bounds(room)[1] + 1
@@ -8593,15 +9836,27 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                         and mob == "spider" and not _wide_cells(free)):
                     mob = "cave_spider"
                 overhead = {(x, z) for x, z in free if (x, y + 2, z) in blocks} if mob == "ravager" else ()
-                for x, z, occupied in _monster_positions(mob, free, amount, face, rng, overhead=overhead):
-                    nbt = _monster_nbt(mob, rng, *equipment, courtyard=kind in MAZE_COURTYARD_TYPES)
+                center = None
+                if boss:
+                    center = _arena_center(room)
+                for x, z, occupied in _monster_positions(mob, free, amount, face, rng,
+                                                         overhead=overhead, center=center):
+                    is_boss = boss and mob == "ravager"
+                    nbt = _monster_nbt(mob, rng, *equipment, courtyard=kind in MAZE_COURTYARD_TYPES,
+                                       minotaur=is_boss)
+                    boss = False
                     summon = f"summon minecraft:{mob} ~{x} ~{y} ~{z} {nbt}"
                     if y == roof:
                         # На крыше могут остаться блоки исходного ландшафта.
                         checks = " ".join(f"if block ~{i} ~{y} ~{j} minecraft:air"
                                           for i, j in sorted(occupied))
                         summon = f"execute {checks} run {summon}"
+                    if is_boss:
+                        result.append(_remove_arena(room))
                     result.append(summon)
+                    if is_boss:
+                        result.append(f"execute positioned ~{x} ~{y} ~{z} summon minecraft:marker "
+                                      f"run function {NAMESPACE}:boss_init")
                     if placed_mobs is not None:
                         placed_mobs.add(mob)
                     amount -= 1
@@ -8610,7 +9865,7 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                     if hedge_space is None:
                         hedge_space = {(x, z) for x, z in cells if (x, height, z) not in blocks}
                         leaves = {(x, z) for x, z in cells
-                                  if blocks.get((x, height-1, z), "").endswith(("_leaves", "_mushroom_block", "shroomlight"))}
+                                  if blocks.get((x, height-1, z), "").endswith(("_leaves", "_mushroom_block"))}
                     for x, z, _ in _monster_positions(mob, hedge_space, amount, face, rng, supports=leaves):
                         if placed_mobs is not None:
                             placed_mobs.add(mob)
@@ -8622,8 +9877,22 @@ START_CHEST_NAME = "Дары Минотавра"
 START_ITEMS = (("iron_sword", 1), ("bow", 1), ("arrow", 10), ("apple", 1))
 
 
-def _labyrinth_book(placements, mobs):
-    """Песнь о готовом лабиринте. Каждому виду комнат и врагов посвящена одна строка."""
+def _floor_count_words(count: int) -> str:
+    small = ("ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь",
+             "девять", "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать",
+             "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать")
+    if count < 20:
+        return small[count]
+    tens = ("", "", "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят",
+            "семьдесят", "восемьдесят", "девяносто")
+    ten, unit = divmod(count, 10)
+    if ten >= len(tens):
+        return str(count)
+    return tens[ten] + (" " + small[unit] if unit else "")
+
+
+def _labyrinth_book(placements, mobs, *, traps=False):
+    """Собирает песнь о комнатах, ловушках и стражах готового лабиринта."""
     poem = json.loads((BOOKS_DIR / "labyrinth.json").read_text(encoding="utf-8"))
     if placements and placements[0].get("dungeon"):
         variant = poem["dungeon"]
@@ -8632,23 +9901,55 @@ def _labyrinth_book(placements, mobs):
     kinds = {room["type"] for room in placements}
     if kinds.intersection(HEDGE_MAZES):
         kinds.add("hedges")
-    pages = [poem["prologue"].format(floors=floors), poem["gifts"]]
-    for section, present in (("rooms", kinds), ("monsters", mobs)):
-        verses = [verse for key, verse in poem[section].items() if key in present]
-        # Оставляем на странице место для переноса длинных строк.
-        for start in range(0, len(verses), 3):
-            pages.append("\n\n".join(verses[start:start + 3]))
-    if not mobs:
+    tiers = (poem["single_floor"] if floors == 1 else
+             poem["floors"].format(floors=_floor_count_words(floors)))
+    pages = [poem["prologue"], *poem["welcome"], poem["gifts"],
+             poem["daedalus"], tiers, poem["simile"]]
+
+    def catalogue(verses):
+        # Оставляем место для переноса длинных стихов в книге.
+        for start in range(0, len(verses), 2):
+            pages.append("\n\n".join(verses[start:start + 2]))
+
+    catalogue([verse for kind, verse in poem["rooms"].items() if kind in kinds])
+    if traps:
+        pages.append(poem["traps"])
+    if mobs:
+        pages.append(poem["warning"])
+        guards = poem["monsters"]
+        catalogue([verse for mob, verse in guards.items() if mob in mobs and mob != "ravager"])
+        if "ravager" in mobs:
+            minotaur = any(_has_minotaur(room) for room in placements)
+            if minotaur:
+                pages.append(poem["labyrinth"])
+            pages.append(guards["ravager"])
+            if minotaur:
+                pages.extend([poem["warriors"], poem["battle"]])
+    else:
         pages.append(poem["quiet"])
-    pages.append(poem["epilogue"])
+    pages.extend([poem["prophecy"], poem["epilogue"]])
     return {"title": poem["title"], "author": poem["author"], "pages": pages}
 
 
-def _start_chest_commands(face, placements, mobs):
+def _spare_torches(placements, monsters):
+    # Считаем от сокровищницы назад. В ручном плане первый выход может
+    # быть заперт ещё до встречи с разорителем в следующем дворе.
+    needed = int(any(room["type"] == "treasury" for room in placements))
+    for room in reversed(placements):
+        if room["type"] == MINOTAUR_YARD:
+            needed += 1
+            if monsters and _has_minotaur(room):
+                needed = max(0, needed - 2)
+    return needed
+
+
+def _start_chest_commands(face, placements, mobs, *, traps=False):
     items = [chest_item_snbt(item, count, slot)
              for slot, (item, count) in enumerate(START_ITEMS)]
     items.append(_potion_entry(len(items), "healing"))
-    items.append(written_book_nbt(len(items), _labyrinth_book(placements, mobs)))
+    if spare := _spare_torches(placements, "ravager" in mobs):
+        items.append(chest_item_snbt("redstone_torch", spare, len(items)))
+    items.append(written_book_nbt(len(items), _labyrinth_book(placements, mobs, traps=traps)))
     return [
         f"setblock {rel(face, 0, 1, 1)} minecraft:air",
         f"setblock {rel(face, 0, 0, 1)} minecraft:chest[facing={LEFT_DIRECTIONS[face]},type=single]"
@@ -8692,7 +9993,8 @@ def _maze_variant_commands(
         commands += _monster_commands(placements, commands, seed, target_face,
                                       interior=interior, placed_mobs=mobs)
     if interior and any(d["role"] == "entrance" for room in placements for d in room["doors"]):
-        commands += _start_chest_commands(target_face, placements, mobs)
+        traps = any(" minecraft:dispenser[facing=up]" in command for command in commands)
+        commands += _start_chest_commands(target_face, placements, mobs, traps=traps)
     return commands
 
 
@@ -8786,16 +10088,16 @@ def _direction_commands(name, variants, bodies):
     return commands
 
 
-def _optimize_functions(functions, stage=_ignore_stage, materials=None):
+def _optimize_functions(functions, stage=_ignore_stage, materials=None, *, dungeon=False):
     """Оптимизирует готовые строки каждой функции после замены материалов."""
     percent = 82
     for name, (entry, bodies) in functions.items():
-        entry[:] = _merge_blocks(_function_text(entry, materials).splitlines())
+        entry[:] = _merge_blocks(_function_text(entry, materials, dungeon=dungeon).splitlines())
         for i, (face, lines) in enumerate(bodies.items(), start=1):
             if name in (FUNCTION_NAME, DEMAZE_FUNCTION_NAME):
                 stage(percent, f"Оптимизация команд {name} · направление {i}/{len(bodies)}")
                 percent += 1
-            bodies[face] = _merge_blocks(_function_text(lines, materials).splitlines())
+            bodies[face] = _merge_blocks(_function_text(lines, materials, dungeon=dungeon).splitlines())
 
 
 def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, monsters=False):
@@ -8831,6 +10133,8 @@ def _inline_yaw_commands(variants: dict[str, list[str]]) -> list[str]:
         commands.append(f"# Направление {direction}: y_rotation={yaw_range}")
         for cmd in variants[direction]:
             if cmd.lstrip().startswith("#"):
+                if cmd in (YARD_MASONRY_START, YARD_MASONRY_END):
+                    commands.append(cmd)
                 continue
             commands.append(
                 f"execute if entity @s[y_rotation={yaw_range}] "
@@ -9046,6 +10350,8 @@ def _add_roof_exit(placements: list[dict]) -> bool:
             columns[cell].append((bottom, top, room))
 
     for room in sorted(placements, key=lambda r: -r.get("y", 0)):
+        if any(door["role"] == "exit" for door in room["doors"]):
+            continue
         y = room.get("y", 0)
         # Пол коридора на y-1, после двух ступеней пол совпадает с крышей.
         roof = roofs.get(y - 3)
@@ -9158,18 +10464,21 @@ def _extend_entrance(placements, face):
 
 
 def _bring_dungeon_entrance_to_edge(plan, lower_plans, blocked):
-    """Выводим дверь на край общей проекции этажей до привязки к игроку."""
+    """Выводим вход из описывающего квадрата всех этажей до привязки к игроку."""
     start, index = next((room, i) for room in plan for i, door in enumerate(room["doors"])
                         if door["role"] == "entrance")
     xmin, zmin, xmax, zmax = _maze_bounds(room for floor in [*lower_plans, plan] for room in floor)
-    edges = {"west": -xmin, "east": xmax, "north": -zmin, "south": zmax}
+    # Удвоенные координаты сохраняют центр между блоками при нечётной
+    # разнице сторон. Квадрат считаем до добавления входного коридора.
+    center_x2, center_z2 = xmin + xmax, zmin + zmax
+    side = max(xmax - xmin, zmax - zmin)
 
-    def inside(portal):
+    def clearance(portal):
         x, z = portal["cell"]
         dx, dz = DIR_VECTORS[portal["dir"]]
-        return x * dx + z * dz < edges[portal["dir"]]
+        return (2 * x - center_x2) * dx + (2 * z - center_z2) * dz - side
 
-    if not inside(start["doors"][index]):
+    if clearance(start["doors"][index]) >= 0:
         return True
     # Сквозь коридор не должны проходить луч маяка и верх нижней лестницы.
     occupied = blocked.copy()
@@ -9181,7 +10490,8 @@ def _bring_dungeon_entrance_to_edge(plan, lower_plans, blocked):
         occupied.update(room["footprint"], room["protected"])
     # Одноэтажный план может разделять двери с исходным кандидатом.
     start_copy = dict(start, doors=[d.copy() for d in start["doors"]])
-    chain = _entrance_chain(start_copy, index, plan, occupied, set(), inside)
+    chain = _entrance_chain(start_copy, index, plan, occupied, set(),
+                            lambda portal: clearance(portal) <= 0)
     if not chain:
         return False
     plan[plan.index(start)] = start_copy
@@ -9287,13 +10597,14 @@ def _build_maze_variants(
     roof_exit: bool = False,
     fill_under: int = 0,
     interior: bool = True,
+    monsters: bool = False,
     dungeon: bool = False,
 ) -> tuple[int, dict[str, list[dict]]]:
     """Строит размещения комнат для всех 4 направлений взгляда."""
     base_placements, planned_rooms = _plan_maze_for_build(
         seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors,
         retry=retry, stage=stage, room_plan=room_plan, roof_exit=roof_exit, interior=interior,
-        dungeon=dungeon,
+        dungeon=dungeon, monsters=monsters,
     )
     if fill_under and not dungeon:
         base_placements = _extend_entrance(base_placements, canonical_face)
@@ -9324,11 +10635,12 @@ def _maze_commands(
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
         built = _build_maze_variants(
-            seed, canonical_face, rooms_count, flag_color, fill_under=fill_under, interior=interior
+            seed, canonical_face, rooms_count, flag_color, fill_under=fill_under, interior=interior, monsters=monsters
         )
     planned_rooms, variants = built
     if stats is not None:
         entry = _stats_entry(stats, "maze")
+        entry["floor_ys"] = [room.get("floor_y", room.get("y", 0)) for room in variants[canonical_face]]
         entry["regions"] = [
             (room["type"], *_vertical_bounds(room), list(room["footprint"]))
             for room in variants[canonical_face]
@@ -9346,6 +10658,8 @@ def _maze_commands(
         entry["roof_exit"] = "roof_exit" in entry["markers"]
         if interior and "entrance" in entry["markers"]:
             entry["start_items"] = dict(START_ITEMS, potion=1, written_book=1)
+            if spare := _spare_torches(variants[canonical_face], monsters):
+                entry["start_items"]["redstone_torch"] = spare
         entry["treasury_count"] = sum(
             room["type"] == "treasury" for room in variants[canonical_face]
         )
@@ -9382,11 +10696,11 @@ def _maze_commands(
             kind = placement["type"]
             items = _stats_entry(stats, "maze").setdefault(f"{kind}_items", Counter())
             layout = placement[kind]
+            if any(layout.get("fuel", ())):
+                items["coal"] += sum(layout["fuel"])
             if kind == "treasury":
                 items["enchanted_book"] += len(layout["chests"])
                 items["written_book"] += sum("guide" in chest for chest in layout["chests"])
-                for item, count in layout.get("entrance_chest", ()):
-                    items[item] += count
             for container in (*layout["chests"], *layout.get("shelves", ())):
                 for item, count in container["items"]:
                     items[item] += count
@@ -9452,10 +10766,11 @@ def _demaze_commands(
         f"kill @e[type=minecraft:cushion,tag={MAZE_ENTITY_TAG}]",
         f"kill @e[type=minecraft:marker,tag={MAZE_ENTITY_TAG},tag={PANTRY_SNOW_TAG}]",
         f"kill @e[type=minecraft:marker,tag={MAZE_ENTITY_TAG},tag={SHUTTER_TAG}]",
+        f"kill @e[type=minecraft:marker,tag={MAZE_ENTITY_TAG},tag={LOCK_TAG}]",
         "# Тропинку (dirt_path) под ногами игрока не трогаем (якорь)",
     ]
     if monsters:
-        targets = f"@e[tag={MAZE_ENTITY_TAG},tag={MONSTER_TAG}]"
+        targets = f"@e[tag={MAZE_ENTITY_TAG},tag={MONSTER_TAG},tag=!{BOSS_TAG}]"
         commands.append(f'execute as {targets} run data merge entity @s {{DeathLootTable:"{NAMESPACE}:empty"}}')
         commands.append(f"kill {targets}")
     variant_commands: dict[str, list[str]] = {}
@@ -9464,6 +10779,8 @@ def _demaze_commands(
         body = ["# Очищаем объёмы помещений и лестниц с учётом перепадов высоты"]
         for placement in variants[direction]:
             bottom, top = _vertical_bounds(placement)
+            if monsters and placement["type"] == MINOTAUR_YARD:
+                body.append(_remove_arena(placement))
             if placement["type"] == COURTYARD4_FUNCTION_NAME:
                 outer, _, _ = courtyard_layout(
                     placement["length"], placement["width"], placement["door_side"], placement["type"]
@@ -9588,8 +10905,9 @@ _MERGE_BLOCKS = {"minecraft:" + name for name in (*FLOOR_BLOCKS, "air", "cobweb"
 
 # Блоки постройки и фильтры удаления крыши, без предметов в сундуках.
 _PLACED_BLOCK = re.compile(
-    r"(?m)^(?:execute [^\n]*? run )?(?:fill (?:~[-0-9]* ){6}|setblock (?:~[-0-9]* ){3})"
-    r"(?:minecraft:air replace )?minecraft:([a-z_]+)"
+    rf"(?m)^(?:{YARD_MASONRY_START}|{YARD_MASONRY_END})$|"
+    r"^(?:execute [^\n]*? run )?(?:fill (?:~[-0-9]* ){6}|setblock (?:~[-0-9]* ){3})"
+    r"(?:minecraft:(?:air|iron_block|smooth_stone) replace )?minecraft:([a-z_]+)"
 )
 
 
@@ -9620,13 +10938,32 @@ def _material_map(wall, floor, wood, stairs="default"):
     return blocks
 
 
-def _function_text(commands, materials):
+def _function_text(commands, materials, *, dungeon=False):
     content = "\n".join(commands) + "\n"
+    if dungeon:
+        content = content.replace('blocks:"#minecraft:leaves"',
+                                  'blocks:["minecraft:mushroom_stem","minecraft:red_mushroom_block",'
+                                  '"minecraft:brown_mushroom_block"]')
     if not materials:
         return content
 
+    yard = False
+
     def replace_block(match):
+        nonlocal yard
         block = match[1]
+        if block is None:
+            yard = match[0] == YARD_MASONRY_START
+            return match[0]
+        # У ловушки плита без явного состояния, у мебели — с powered=false.
+        if block == "oak_pressure_plate" and match.string[match.end()] == "\n":
+            floor = materials.get("oak_planks", "oak_planks")
+            stem = floor.removesuffix("_planks") if floor in PLANKS else "stone"
+            return match[0][:-len(block)] + f"{stem}_pressure_plate"
+        # Защита стен и пола у двери учитывает материал стен коридора.
+        if (yard and block in ("stone_bricks", "stone_brick_stairs", "stone_brick_slab")
+                and not match[0].endswith((DOOR_FRAME, YARD_APPROACH))):
+            return match[0]
         return match[0][:-len(block)] + materials.get(block, block)
 
     if "stone_bricks" in materials:
@@ -9641,6 +10978,10 @@ def _function_text(commands, materials):
     if "oak_trapdoor" in materials:
         content = content.replace('id:"minecraft:oak_trapdoor"',
                                   f'id:"minecraft:{materials["oak_trapdoor"]}"')
+    if TRAP_COVER in content:
+        floor = materials.get("oak_planks", "oak_planks")
+        content = content.replace('block_state:{id:"minecraft:oak_planks"}',
+                                  f'block_state:{{id:"minecraft:{floor}"}}')
     return _PLACED_BLOCK.sub(replace_block, content)
 
 
@@ -9755,7 +11096,7 @@ def write_datapack(
     built_variants = _build_maze_variants(
         seed, canonical_face, rooms_count, flag_color, progress=progress, floors=floors,
         retry=retry, stage=stage, room_plan=room_plan, roof_exit=roof_exit, interior=interior, fill_under=fill_under,
-        dungeon=dungeon,
+        dungeon=dungeon, monsters=monsters,
     )
     functions = _generate_maze_functions(
         seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters,
@@ -9792,7 +11133,8 @@ def write_datapack(
             CORRIDOR5_FUNCTION_NAME: generate_corridor_type5_commands(
                 seed, face, build_seed=build_seed
             ),
-            **{kind: generate_courtyard_commands(yard_seeds.get(kind, build_seed), face, kind, dungeon=dungeon)
+            **{kind: generate_courtyard_commands(yard_seeds.get(kind, build_seed), face, kind,
+                                                  dungeon=dungeon, monsters=monsters)
                for kind in MAZE_COURTYARD_TYPES},
             STAIRCASE_FUNCTION_NAME: generate_staircase_type1_commands(face),
             STAIRCASE2_FUNCTION_NAME: generate_staircase_type2_commands(face),
@@ -9821,9 +11163,48 @@ def write_datapack(
             variants.setdefault(name, {})[face] = _without_windows(commands, name) if dungeon else commands
 
     standalone = _pantry_snow_functions()
+    standalone["copper_locks"] = (_copper_lock_tick_commands(), {})
     attacks = _attack_functions(room_plan) if monsters else {}
     standalone.update(attacks)
-    tick_functions = [f"{NAMESPACE}:attacks"] if attacks else []
+    tick_functions = [f"{NAMESPACE}:copper_locks"]
+    load_functions = [f"{NAMESPACE}:pantry_snow"]
+    if monsters:
+        standalone.update(_boss_functions(dungeon))
+        load_functions.append(f"{NAMESPACE}:boss_load")
+        tick_functions.append(f"{NAMESPACE}:boss_tick")
+        # Нулевой урон от игрока вызывает ответную атаку даже при ярком свете.
+        players = "@p[gamemode=!creative,gamemode=!spectator,distance=..16]"
+        standalone["spiders"] = ([
+            f"execute as @e[type=minecraft:{mob},tag={MONSTER_TAG}] at @s "
+            f"if entity {players} run function {NAMESPACE}:spider_target"
+            for mob in ("spider", "cave_spider")
+        ], {})
+        standalone["spider_target"] = ([
+            "execute on target run return 0",
+            f"damage @s 0 minecraft:generic by {players}",
+        ], {})
+        tick_functions.append(f"{NAMESPACE}:spiders")
+    # Стрела появляется внутри стоящего над раздатчиком игрока. В 26.4.1
+    # игра проверяет только вход в хитбокс. Для попадания в упор направляем
+    # ту же стрелу сверху вниз, сохраняя ванильные эффекты, броню и урон.
+    # Смена pickup исключает повторную обработку.
+    trap_player = "@p[gamemode=!creative,gamemode=!spectator,dx=0,dy=0,dz=0]"
+    standalone["trap_arrows"] = ([
+        'execute as @e[type=minecraft:arrow,nbt={pickup:1b,item:{components:'
+        '{"minecraft:custom_data":{minotaurus_trap:1b}}}}] at @s '
+        f'positioned ~-0.5 ~-0.5 ~-0.5 run function {NAMESPACE}:trap_arrow'
+    ], {})
+    standalone["trap_arrow"] = ([
+        "data merge entity @s {pickup:0b}",
+        'execute if data entity @s item.components."minecraft:custom_data"{flaming:1b} '
+        'run data merge entity @s {Fire:100s}',
+        f"execute unless entity {trap_player} run return 0",
+        f"execute at {trap_player} run tp @s ~ ~2 ~",
+        "data merge entity @s {Motion:[0.0d,-1.1d,0.0d]}",
+    ], {})
+    tick_functions.append(f"{NAMESPACE}:trap_arrows")
+    if attacks:
+        tick_functions.append(f"{NAMESPACE}:attacks")
     if interior:
         standalone["treasury_shutter"] = (_shutter_tick_commands(), {})
         tick_functions.append(f"{NAMESPACE}:treasury_shutter")
@@ -9839,9 +11220,9 @@ def write_datapack(
         standalone[name] = (header + _inline_yaw_commands(directions), {})
 
     materials = _material_map(wall, floor, wood, stairs)
-    _optimize_functions(functions, stage, materials)
+    _optimize_functions(functions, stage, materials, dungeon=dungeon)
     stage(90, "Оптимизация команд комнат и служебных функций")
-    _optimize_functions(standalone, materials=materials)
+    _optimize_functions(standalone, materials=materials, dungeon=dungeon)
     stage(91, "Подсчёт операций")
     operations = {name: function_costs(*pair) for name, pair in functions.items()}
     if stats is not None:
@@ -9859,7 +11240,7 @@ def write_datapack(
     stage(92, "Запись функций датапака")
     load = datapack_dir / "data/minecraft/tags/function/load.json"
     load.parent.mkdir(parents=True, exist_ok=True)
-    load.write_text(json.dumps({"values": [f"{NAMESPACE}:pantry_snow"]}) + "\n", encoding="utf-8")
+    load.write_text(json.dumps({"values": load_functions}) + "\n", encoding="utf-8")
     # Пустой тег отключает обработку при установке поверх предыдущего плана.
     tick = load.with_name("tick.json")
     tick.write_text(json.dumps({"values": tick_functions}) + "\n", encoding="utf-8")
@@ -10204,15 +11585,19 @@ def _window_header(root):
              "В плане раскройте «Монстры» под комнатой и нажмите «+ Монстр». "
              "Выберите тип, количество на одно помещение и экипировку. "
              "Чтобы отключить призыв в помещении, снимите «Автоматически» и оставьте список пустым. "
-             "Участников рейда можно добавить только вручную. Флагоносцев нет.\n"
+             "На стрельбище при автоматическом подборе появляются 3–5 скелетов с луками, "
+             "а в тренировочном зале — 2–5 скелетов с мечами. "
+             "При автоматическом подборе в каждой лаборатории появляется одна ведьма, а в лабиринте Минотавра — разоритель. Остальных участников рейда добавляют вручную.\n"
              "У ведьмы и вызывателя можно отметить несколько атак. Для каждого броска "
              "ведьма выбирает одно из отмеченных зелий. Снимите все отметки атак, чтобы "
              "вернуть обычное поведение монстра."),
             ("Добыча", "Если включён интерьер, справа от блока-якоря стоит сундук «Дары Минотавра». "
              "В нём вы найдёте снаряжение и книгу «Песнь Минотавра» о вашем лабиринте.\n"
              "По пути к выходу нужно пройти все дворы-лабиринты. "
-             "В конце лабиринта находится сокровищница. Найдите в сундуках кнопку для "
-             "железной двери. В одном из восьми двойных медных сундуков зала лежит звезда Незера.\n"
+             "Вход в лабиринт Минотавра открывается кнопкой над дверью. Победите разорителя "
+             "в центре двора и поставьте по красному факелу на медные блоки над выходом "
+             "и над дверью сокровищницы. Без Минотавра факелы лежат в стартовом сундуке. "
+             "В одном из восьми двойных медных сундуков зала лежит звезда Незера.\n"
              "Ищите рычаг для маяка в сундуках склада. Если складов нет, проверьте сундуки "
              "сокровищницы. Установите рычаг снизу на алмазный блок потолка над пирамидой.\n"
              "В каждой спальне у кровати лежит один щит, в оружейной — по одному "
@@ -10223,9 +11608,13 @@ def _window_header(root):
              "9×11, 11×9 и 11×11. Призванные монстры оставляют драгоценность и свою "
              "экипировку с чарами и остатком прочности 2–10%. Скелеты также оставляют 1–9 стрел. "
              "При удалении лабиринта через <tt>demaze</tt> добыча с монстров не выпадает."),
-            ("3D-превью и статистика", "Вращайте модель левой кнопкой мыши, меняйте "
-             "масштаб колёсиком. В меню «Выделить помещения» можно отметить несколько "
+            ("3D-превью и статистика", "Сдвигайте модель левой кнопкой мыши, вращайте правой. Сдвиг меняет точку вращения. Меняйте "
+             "масштаб колёсиком. Двойной щелчок левой кнопкой сбрасывает вид. В меню «Выделить помещения» можно отметить несколько "
              "типов сразу. Зелёная стрелка показывает вход, оранжевая — выход, синяя — выход на крышу. "
+             "В списке «Все этажи» выберите этаж, чтобы приглушить остальные. Подземелье открывается в режиме «Внутри». "
+             "В режиме «Внутри» включите «Освещение», чтобы увидеть свет от факелов и фонарей. "
+             "Отметьте «Монстры, ловушки и сундуки», чтобы найти ловушки и осмотреть добычу. "
+             "Наведите указатель на сундук или монстра для подробностей. Щелчок закрепляет подсказку, Esc закрывает её. "
              "На вкладке «Статистика» нажмите заголовок столбца для сортировки."),
             ("Установка", "Выберите папку мира кнопкой с иконкой папки. "
              "Если в ней нет файла <tt>level.dat</tt>, программа попросит подтвердить выбор. "
@@ -10405,7 +11794,7 @@ DEFAULT_GUI_SEED = 42
 
 APPEARANCE_FIELDS = {
     "structure": ("Тип", {"castle": "Замок", "dungeon": "Подземелье"}),
-    "color": ("Цвет декора", {"random": "Случайный", **{c: c for c in BANNER_COLORS}}),
+    "color": ("Цвет декора", {"random": "Случайный", **BANNER_COLOR_NAMES}),
     "wall": ("Стены", WALL_BLOCKS),
     "floor_block": ("Пол", FLOOR_BLOCKS),
     "wood": ("Дерево декора", WOOD_TYPES),
@@ -10991,7 +12380,7 @@ def run_gui() -> None:
     preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=10)
     tabs.append_page(preview, Gtk.Label(label="3D-превью"))
     canvas = Gtk.DrawingArea(hexpand=True, vexpand=True)
-    view = MazeView(canvas)
+    view = MazeView(canvas, _monster_tooltip)
     update_types, get_highlights = add_highlight_controls(preview, view, settings["highlights"])
     overlay = Gtk.Overlay()
     view.attach(overlay)
@@ -11000,11 +12389,27 @@ def run_gui() -> None:
     overlay.add_overlay(hint)
     preview.pack_start(overlay, True, True, 0)
     controls = Gtk.Box(spacing=8)
-    controls.pack_start(Gtk.Label(label="Вращение — левой кнопкой мыши · Масштаб — колёсиком",
+    controls.pack_start(Gtk.Label(label="Сдвиг — ЛКМ · Вращение — ПКМ · Масштаб — колёсиком",
                                   xalign=0, wrap=True), True, True, 0)
     reset = Gtk.Button(label="Сбросить вид")
     reset.connect("clicked", view.reset)
     controls.pack_end(reset, False, False, 0)
+    inside = Gtk.CheckButton(label="Внутри")
+    inside.set_tooltip_text("Скрывать ближние стены, потолок при взгляде сверху и пол при взгляде снизу")
+    inside.connect("toggled", lambda button: view.set_inside(button.get_active()))
+    lighting = Gtk.CheckButton(label="Освещение")
+    lighting.set_tooltip_text("Показать свет от окон, фонарей, факелов и других источников внутри помещений")
+    lighting.set_sensitive(False)
+    inside.connect("toggled", lambda button: lighting.set_sensitive(button.get_active()))
+    lighting.connect("toggled", lambda button: view.set_lighting(button.get_active()))
+    show_monsters = Gtk.CheckButton(label="Монстры, ловушки и сундуки")
+    show_monsters.set_tooltip_text("Выделить монстров, ловушки и сундуки. Без сида показаны возможные места плит")
+    show_monsters.set_sensitive(False)
+    inside.connect("toggled", lambda button: show_monsters.set_sensitive(button.get_active()))
+    show_monsters.connect("toggled", lambda button: view.set_monsters(button.get_active()))
+    controls.pack_end(show_monsters, False, False, 0)
+    controls.pack_end(lighting, False, False, 0)
+    controls.pack_end(inside, False, False, 0)
     preview.pack_end(controls, False, False, 0)
     panel.attach(Gtk.Label(label="<b>Настройки</b>", use_markup=True, xalign=0), 0, 0, 2, 1)
 
@@ -11460,8 +12865,11 @@ def run_gui() -> None:
             show(str(error).splitlines()[-1])
         else:
             forecast.hide()
-            view.set_prepared(report["preview"], report["markers"])
+            inside.set_active(report["dungeon"])
+            view.set_prepared(report["preview"], report["markers"], report["room_diameter"],
+                              floors=report["sections"])
             update_types(report["counts"])
+            view.fit_highlight()
             hint.hide()
             populate_stats(report["rows"])
             operations.update(report["operations"])
@@ -11480,6 +12888,9 @@ def run_gui() -> None:
         with staging:
             report, total = _read_gui_build(process, updates)
             updates.put(BuildStage(97, "Предпросмотр · подготовка модели"))
+            inventories = {tuple(pos): data for pos, data in report.pop("inventories", [])}
+            report["sections"] = {int(y): MazeView.prepare_sections(layers, inventories)
+                                  for y, layers in report.pop("inside").items()}
             report["preview"] = MazeView.prepare_blocks(
                 report.pop("blocks"), report.pop("groups"),
                 stage=lambda value, text: updates.put(BuildStage(value, text)),
@@ -11770,11 +13181,18 @@ def main() -> None:
         regions = stats["maze"]["regions"]
         report["counts"] = Counter(region[0] for region in regions)
         report["groups"] = {}
-        from preview.maze_preview import surface_blocks
+        report["dungeon"] = args.structure == "dungeon"
+        report["inside"] = {}
+        report["inventories"] = []
+        from preview.maze_preview import largest_room_diameter, surface_blocks
+        report["room_diameter"] = largest_room_diameter(regions)
         east = datapack_dir / "data" / NAMESPACE / "function" / f"{FUNCTION_NAME}_east.mcfunction"
         report_stage(93, "Предпросмотр · расстановка блоков")
         with east.open(encoding="utf-8") as commands:
-            report["blocks"] = surface_blocks(commands, "", regions, report["groups"], stage=report_stage)
+            report["blocks"] = surface_blocks(commands, "", regions, report["groups"],
+                                              inside=report["inside"], floor_ys=stats["maze"]["floor_ys"],
+                                              dungeon=report["dungeon"], stage=report_stage,
+                                              inventories=report["inventories"])
         report_stage(96, "Передача модели в окно генератора")
         print("MINOTAURUS_RESULT", json.dumps(report))
         return
@@ -11813,7 +13231,10 @@ def main() -> None:
         f"/function {NAMESPACE}:{MAZE_YARD3_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{MAZE_YARD4_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{MAZE_YARD5_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{MINOTAUR_YARD}, "
         f"/function {NAMESPACE}:{COURTYARD5_FUNCTION_NAME}, "
+        f"/function {NAMESPACE}:{SHOOTING_RANGE}, "
+        f"/function {NAMESPACE}:{TRAINING_HALL}, "
         f"/function {NAMESPACE}:{STAIRCASE_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{STAIRCASE2_FUNCTION_NAME}, "
         f"/function {NAMESPACE}:{BRIDGE_FUNCTION_NAME}, "
