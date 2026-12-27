@@ -106,7 +106,7 @@ from itertools import combinations, cycle
 from pathlib import Path
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.12"                 # версия генератора (выводится в чат Minecraft)
+VERSION = "0.12.1"               # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -9001,10 +9001,73 @@ def _merge_blocks(commands: list[str]) -> list[str]:
     return [line for line in lines if line is not None]
 
 
+def _dark_traps(commands, traps, torches, dungeon):
+    """Проверяем свет у плит после заделки лишних проёмов."""
+    from preview.maze_preview import block_map
+
+    sources = {}
+    blocks = block_map(commands, sources=sources)
+    tops = {}
+    if not dungeon:
+        for x, y, z in blocks:
+            tops[x, z] = max(y, tops.get((x, z), y))
+
+    def guards(cell, height, plate):
+        # При пороге 7 даже источник уровня 15 не мешает дальше семи шагов.
+        frontier = {cell}
+        seen = set()
+        checks = []
+        for distance in range(8):
+            following = set()
+            for pos in sorted(frontier):
+                x, y, z = pos
+                light = sources.get(pos, 0)
+                if any(((light >> shift) & 15) > 7 + distance for shift in (0, 4, 8)):
+                    return None
+                if not dungeon and tops.get((x, z), y-1) < y:
+                    return None
+                if pos in torches and 14 - distance > 7:
+                    # Собственные факелы уже проверяются при выборе числа ловушек.
+                    point = f"~{x} ~{y-height} ~{z}"
+                    if f"if block {point} minecraft:air" not in plate:
+                        checks.append(f"unless block {point} minecraft:wall_torch")
+                block = blocks.get(pos)
+                if block and block not in ("glass", "iron_bars", "water", "cobweb", "ladder") and not (
+                    block.endswith(("_door", "_button", "_fence", "_pressure_plate", "candle", "_pot"))
+                ):
+                    continue
+                following.update(((x+1,y,z), (x-1,y,z), (x,y+1,z), (x,y-1,z), (x,y,z+1), (x,y,z-1)))
+            seen.update(frontier)
+            frontier = following - seen
+        return " ".join(checks)
+
+    for height, group in traps:
+        roll = []
+        pending = []
+        for command in group:
+            if "count int 1 run random" in command:
+                roll.append(command)
+                continue
+            pending.append(command)
+            if command.endswith(" minecraft:oak_pressure_plate"):
+                x, y, z = (int(v[1:] or 0) for v in command.split()[-4:-1])
+                guard = guards((x, y + height, z), height, command)
+                if guard is not None:
+                    yield from roll
+                    roll.clear()
+                    for line in pending:
+                        if guard:
+                            line = line.replace("minecraft:air ", f"minecraft:air {guard} ", 1)
+                        yield line
+                pending.clear()
+
+
 def _maze_room_commands(
     placements: list[dict], decor_rng: random.Random | None, *, interior: bool = True
 ) -> list[str]:
     commands: list[str] = []
+    traps = []
+    torches = set()
     has_jukebox = False
     # Общие стены коридоров должны сохранить кладку двора Минотавра.
     def build_last(entry):
@@ -9023,10 +9086,21 @@ def _maze_room_commands(
             f"(face {placement['face']}, origin {origin[0]},{origin[1]})"
         )
         y = placement.get("y", 0)
+        corridor = placement["type"].startswith("corridor_type")
+        group = []
         for command in _room_build_commands(placement, decor_rng, interior=interior):
+            if corridor and "corridor_light" in command and " run setblock " in command:
+                x, h, z = (int(v[1:] or 0) for v in command.split()[-4:-1])
+                torches.add((x, h + y, z))
             if y and not command.lstrip().startswith("#"):
                 command = f"execute positioned ~ ~{y} ~ run {command}"
-            commands.append(command)
+            if corridor and (TRAP_COVER in command or "minotaurus_trap:1b" in command
+                             or ":corridor_traps" in command or command.endswith(" minecraft:oak_pressure_plate")):
+                group.append(command)
+            else:
+                commands.append(command)
+        if group and sum(bool(d["used"] or d["role"]) for d in placement["doors"]) >= 2:
+            traps.append((y, group))
     # Соседние коридоры могут заменить тропинку под общими порогами.
     for room in placements:
         if room["type"] not in MAZE_COURTYARD_TYPES:
@@ -9049,6 +9123,8 @@ def _maze_room_commands(
                         f"setblock ~{cell[0]} ~{placement.get('y', 0) + y} ~{cell[1]} "
                         "minecraft:stone_bricks"
                     )
+    if traps:
+        commands.extend(_dark_traps(commands, traps, torches, placements[0].get("dungeon")))
     # Отделка общих проёмов выполняется после стен и полов соседних помещений.
     commands.sort(key=lambda line: line.endswith((DOOR_FRAME, DEEPSLATE_FRAME, YARD_APPROACH)))
     return commands
@@ -9183,7 +9259,45 @@ def _fill_bottom(fill_under: int) -> int:
     return -1 - max(1, fill_under)
 
 
-def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
+def _wide_base(cells):
+    """Клетки, входящие хотя бы в один свободный квадрат 4×4."""
+    corners = cells
+    for _ in range(3):
+        corners = _wide_cells(corners)
+    return {(x+dx, z+dz) for x, z in corners for dx in range(4) for dz in range(4)}
+
+
+def _inset_base(cells):
+    """Отступаем от стен на блок и срезаем выпуклые углы основания."""
+    cells = _wide_base(cells)
+    inner = {(x, z) for x, z in cells if all(
+        (x+dx, z+dz) in cells for dx, dz in DIR_VECTORS.values()
+    )}
+    if not _wide_cells(_wide_cells(inner)):
+        return inner
+    return {(x, z) for x, z in inner if
+            ((x-1, z) in inner and (x+1, z) in inner) or
+            ((x, z-1) in inner and (x, z+1) in inner)}
+
+
+def _base_stairs(edge, core, y, remove):
+    for x, z in sorted(edge):
+        straight = any((x+dx, z+dz) in core for dx, dz in DIR_VECTORS.values())
+        for facing, (dx, dz, rx, rz) in FACE_VECTORS.items():
+            if (x+dx, z+dz) in core:
+                shape = ",shape=inner_left" if (x-rx, z-rz) in core else ""
+                if (x+rx, z+rz) in core:
+                    shape = ",shape=inner_right"
+            elif not straight and (x+dx-rx, z+dz-rz) in core:
+                shape = ",shape=outer_left"
+            else:
+                continue
+            block = "air" if remove else f"stone_brick_stairs[half=top,facing={facing}{shape}]"
+            yield f"setblock ~{x} ~{y} ~{z} minecraft:{block}"
+            break
+
+
+def _under_layout(placements, fill_under, remove, *, reserve_entrance=True, covered=None):
     """Рассчитывает кладку и места для подпорок до выпуска команд."""
     columns = defaultdict(list)
     owners = defaultdict(list)
@@ -9278,17 +9392,68 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
     fill_ranges = defaultdict(list)
     gaps = defaultdict(dict)
     supports = blocked | supports_only
-    for (x, z), low, high, rooms in candidates:
-        # Общую стену с коридором заполняем со стороны комнаты:
-        # она служит опорой для ступеней на краю свободного пролёта.
-        if fill_under and blocked.isdisjoint(rooms) and not supports_only.issuperset(rooms):
-            fill_ranges[low, high].append((x, z))
+    # Полностью перекрытая крыша становится основанием кладки вверх.
+    # Берём свободные столбцы до ближайшего перекрытия на любом этаже.
+    # Окна уже учтены в low. Запрет заполнения вниз под всей верхней
+    # комнатой (blocked) не должен мешать кладке вверх вне зоны окна.
+    upward = defaultdict(set)
+    if fill_under:
+        available = {(cell, low) for cell, low, high, rooms in candidates
+                     if any(high == _vertical_bounds(placements[i])[0]-1 for i in rooms)}
+        for room in placements:
+            if room["type"] in (*MAZE_COURTYARD_TYPES, *MAZE_BRIDGE_TYPES,
+                                BALCONY_TYPE1, STAIRCASE3_FUNCTION_NAME):
+                continue
+            low = _vertical_bounds(room)[1] + 1
+            # Не принимаем узкие полосы и одиночные опоры за крышу помещения.
+            if (all((cell, low) in available for cell in room["footprint"])
+                    and _wide_cells(_wide_cells(room["footprint"]))):
+                upward[low].update(room["footprint"])
+                if covered is not None:
+                    covered.update((cell, low-1) for cell in room["footprint"])
+
+    cores = {}
+    bases = defaultdict(set)
+    rising = defaultdict(set)
+    caps = defaultdict(set)
+    for cell, low, high, rooms in candidates:
+        if cell in upward.get(low, ()):
+            rising[low, high].add(cell)
+            caps[high].add(cell)
+            # Кладка вверх тоже входит в свободную площадку 4×4.
+            fill_ranges[low, high].append(cell)
+        elif fill_under and blocked.isdisjoint(rooms) and not supports_only.issuperset(rooms):
+            fill_ranges[low, high].append(cell)
+            for index in rooms:
+                if index in supports_only:
+                    # За счёт отступа торец коридора теперь свободен для марша.
+                    if high == _vertical_bounds(placements[index])[0] - 1:
+                        gaps[index][cell] = low
+                    continue
+                if index not in cores:
+                    cores[index] = _inset_base(placements[index]["footprint"])
+                if not reserve_entrance or cell in cores[index]:
+                    bases[low, high].add(cell)
         else:
             for index in rooms:
                 if index in supports and high == _vertical_bounds(placements[index])[0] - 1:
-                    gaps[index][x, z] = low
+                    gaps[index][cell] = low
     commands = []
-    pillars = []
+    pillars = [(low, high, cells) for (low, high), cells in rising.items()]
+    # Ступени окружают кладку снаружи. Под стеной верхнего помещения
+    # и за пределами свободного пролёта оставляем край без ступеней.
+    rims = defaultdict(set)
+    for (x, z), _, high, rooms in candidates:
+        if high not in caps or (x, z) in caps[high]:
+            continue
+        for index in rooms:
+            footprint = placements[index]["footprint"]
+            if (high == _vertical_bounds(placements[index])[0] - 1
+                    and all((x+dx, z+dz) in footprint for dx, dz in DIR_VECTORS.values())
+                    and any((x+dx, z+dz) in caps[high] and (x+dx, z+dz) in footprint
+                            for dx in (-1, 0, 1) for dz in (-1, 0, 1))):
+                rims[high].add((x, z))
+                break
     for index in sorted(square_yards & blocked):
         room = placements[index]
         free = gaps.pop(index, {})
@@ -9319,20 +9484,25 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
 
     # Между границами промежутков сечение кладки постоянно.
     levels = {y for low, high in fill_ranges for y in (low, high + 1)}
+    levels.update(high for low, high in fill_ranges)
     levels.update(y for low, high, _ in pillars for y in (low, high + 1))
     rows = defaultdict(list)
     active = {}
     for y in sorted(levels):
         layer = {cell for (low, high), cells in fill_ranges.items()
                  if low <= y <= high for cell in cells}
-        # Каждый проход увеличивает сторону проверяемого квадрата на один блок.
-        corners = layer
-        for _ in range(3):
-            corners = _wide_cells(corners)
-        wide = {(x + dx, z + dz) for x, z in corners for dx in range(4) for dz in range(4)}
+        wide = _wide_base(layer)
+        core = {cell for (low, high), cells in bases.items() if low <= y <= high
+                for cell in cells} & wide
+        edge = {cell for (low, high), cells in fill_ranges.items() if y == high
+                for cell in cells if cell in wide and cell not in core and cell not in rising.get((low, high), ())}
+        commands.extend(_base_stairs(edge - rims.get(y, set()), core, y, remove))
+        wide = core
         for low, high, pillar in pillars:
             if low <= y <= high:
                 wide.update(pillar)
+        if y in rims:
+            commands.extend(_base_stairs(rims[y] - wide, caps[y], y, remove))
         # Объединяем соседние по высоте участки и учитываем их как опору.
         for x, z in active.keys() - wide:
             bottom = active.pop((x, z))
@@ -9345,13 +9515,13 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True):
 
 
 def _fill_under_commands(
-    placements: list[dict], material: str, *, fill_under: int = 1
+    placements: list[dict], material: str, *, fill_under: int = 1, covered=None
 ) -> list[str]:
     """Строит подпорки и, по запросу, заполнение под помещениями."""
     if all(_vertical_bounds(room)[0] <= _fill_bottom(fill_under) for room in placements):
         return []
     remove = material in ("air", "minecraft:air")
-    rows, gaps, directions, anchors, commands = _under_layout(placements, fill_under, remove)
+    rows, gaps, directions, anchors, commands = _under_layout(placements, fill_under, remove, covered=covered)
     # Соседние столбцы одинаковой высоты объединяем в одну команду fill.
     for (bottom, top, z), xs in sorted(rows.items()):
         xs.sort()
@@ -9366,7 +9536,7 @@ def _fill_under_commands(
 
 
 def _roof_commands(
-    placements: list[dict], *, remove: bool = False
+    placements: list[dict], *, remove: bool = False, covered=()
 ) -> list[str]:
     """Зубцы на открытых краях и проходы между соседними крышами."""
     tops = {}
@@ -9420,7 +9590,7 @@ def _roof_commands(
     # Нависающий этаж не закрывает край, если между ними есть воздух.
     teeth = {}
     for (x, z), level in sorted(surfaces):
-        if any(a <= level + 1 <= b for a, b in columns[x, z]):
+        if ((x, z), level) in covered or any(a <= level + 1 <= b for a, b in columns[x, z]):
             continue
         if any(a <= level + 1 <= b for a, b in clearance.get((x, z), ())):
             continue
@@ -9618,13 +9788,20 @@ def _boss_functions(dungeon):
     half = MINOTAUR_SIZE // 2
     edge = MINOTAUR_SIZE - 1
     top = 4 if dungeon else COURTYARD_CLEAR_TOP
-    players = f"@a[dx={edge},dy=$(top),dz={edge},nbt=!{{Health:0.0f}}]"
+    inside = f"dx={edge},dy=$(top),dz={edge},nbt=!{{Health:0.0f}}"
+    players = f"@a[{inside}]"
+    fighters = f"@a[{inside},gamemode=!creative,gamemode=!spectator]"
     # Шаг не больше чанка, включая обе крайние колонки даже при смещении двора.
     samples = [*range(0, edge, 16), edge]
     loaded = " ".join(f"if loaded ~{x} ~ ~{z}" for x in samples for z in samples)
     store = f"{ns}:boss"
     functions = {
-        "boss_load": ["scoreboard objectives add mino_id dummy"],
+        "boss_load": [
+            "scoreboard objectives add mino_id dummy",
+            "scoreboard objectives add mino_roar dummy",
+            "scoreboard objectives add mino_switch dummy",
+            "scoreboard objectives add mino_prev dummy",
+        ],
         "boss_init": [
             f"tag @s add {ARENA_TAG}",
             f"data modify entity @s data.top set value {top}",
@@ -9659,12 +9836,55 @@ def _boss_functions(dungeon):
             f"$execute store result score #health mino_id run data get entity {boss} Health 1000",
             f"$execute if score #health mino_id matches ..{BOSS_HEALTH*500} as {boss} "
             f"unless entity @s[tag=minotaurus_enraged] at @s run function {ns}:boss_rage",
+            # Позиция остаётся в углу двора для отбора игроков. Таймеры принадлежат боссу.
+            f"$execute store result score #fighters mino_id if entity {fighters}",
+            f"$execute if score #fighters mino_id matches 1.. as {boss} run function {ns}:boss_combat",
+            # Завершаем смену цели, даже если за эти два тика двор опустел.
+            f"$execute if score {boss} mino_switch matches ..0 run function {ns}:boss_switch with entity @s data",
+        ],
+        "boss_combat": [
+            f"execute unless score @s mino_roar matches 0.. run function {ns}:boss_reset_roar",
+            "execute if score @s mino_roar matches 1.. run scoreboard players remove @s mino_roar 1",
+            # Последний тик оглушения запускает штатный рёв. Не прерываем блок щитом.
+            "execute if score @s mino_roar matches 0 if entity @s[nbt={StunTick:0,RoarTick:0}] "
+            "run data merge entity @s {StunTick:1}",
+            f"execute if score @s mino_roar matches 0 run function {ns}:boss_reset_roar",
+            "execute unless score #fighters mino_id matches 2.. run return 0",
+            f"execute unless score @s mino_switch matches -2.. run function {ns}:boss_reset_switch",
+            "execute if score @s mino_switch matches 1.. run scoreboard players remove @s mino_switch 1",
+        ],
+        "boss_reset_roar": [
+            "execute if entity @s[tag=minotaurus_enraged] run scoreboard players set @s mino_roar 200",
+            "execute unless entity @s[tag=minotaurus_enraged] run scoreboard players set @s mino_roar 400",
+        ],
+        "boss_reset_switch": [
+            "execute if entity @s[tag=minotaurus_enraged] store result score @s mino_switch run random value 80..120",
+            "execute unless entity @s[tag=minotaurus_enraged] store result score @s mino_switch run random value 160..240",
+        ],
+        "boss_switch": [
+            # Пока действует прежняя ответная атака, разоритель игнорирует новую.
+            # Даём ИИ два тика потерять цель, запоминая её отдельно для каждого двора.
+            f"$execute if score {boss} mino_switch matches 0 as {boss} on target "
+            "if entity @s[type=minecraft:player] run scoreboard players set @s mino_prev $(id)",
+            f"$execute if score {boss} mino_switch matches 0 run attribute {boss} minecraft:follow_range "
+            f"modifier add {ns}:switch -1 add_multiplied_total",
+            f"$execute unless score {boss} mino_switch matches -2 run return run scoreboard players remove {boss} mino_switch 1",
+            f"$attribute {boss} minecraft:follow_range modifier remove {ns}:switch",
+            f"$tag {fighters} add minotaurus_candidate",
+            "$tag @a[scores={mino_prev=$(id)}] remove minotaurus_candidate",
+            "$scoreboard players reset @a[scores={mino_prev=$(id)}] mino_prev",
+            # Как у пауков, вызываем ответную атаку без потери здоровья.
+            f"$execute if score #fighters mino_id matches 2.. as {boss} run damage @s 0 minecraft:generic by "
+            "@a[tag=minotaurus_candidate,sort=random,limit=1]",
+            "tag @a[tag=minotaurus_candidate] remove minotaurus_candidate",
+            f"$execute as {boss} run function {ns}:boss_reset_switch",
         ],
         "boss_rage": [
             "tag @s add minotaurus_enraged",
             f"attribute @s minecraft:movement_speed modifier add {ns}:rage 0.25 add_multiplied_base",
             f"attribute @s minecraft:attack_damage modifier add {ns}:rage 0.2 add_multiplied_base",
-            "playsound minecraft:entity.ravager.roar hostile @a[distance=..56] ~ ~ ~ 4",
+            "scoreboard players set @s mino_roar 0",
+            f"execute unless score @s mino_switch matches ..0 run function {ns}:boss_reset_switch",
             "particle minecraft:angry_villager ~ ~2 ~ 0.7 0.4 0.7 0 24",
         ],
         "boss_missing": [
@@ -10026,7 +10246,8 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                         result.append(f"execute positioned ~{x} ~{y} ~{z} summon minecraft:marker "
                                       f"run function {NAMESPACE}:boss_init")
                     if placed_mobs is not None:
-                        placed_mobs.add(mob)
+                        place = "roof" if y == roof else _poem_room(room)
+                        placed_mobs.setdefault(place, set()).add("minotaur" if is_boss else mob)
 
     return result
 
@@ -10049,42 +10270,55 @@ def _floor_count_words(count: int) -> str:
     return tens[ten] + (" " + small[unit] if unit else "")
 
 
+def _poem_room(room):
+    kind = room["type"]
+    if kind in HEDGE_MAZES:
+        return "hedges"
+    if kind.startswith("corridor_type") and sum(
+            bool(d["used"] or d["role"]) for d in room.get("doors", ())) == 1:
+        return "dead_end"
+    return kind
+
+
 def _labyrinth_book(placements, mobs, *, traps=False):
-    """Собирает песнь о комнатах, ловушках и стражах готового лабиринта."""
+    """По трёхстишию на тип помещения, с учётом размещённых в нём стражей."""
     poem = json.loads((BOOKS_DIR / "labyrinth.json").read_text(encoding="utf-8"))
     if placements and placements[0].get("dungeon"):
         variant = poem["dungeon"]
         poem.update(variant, rooms={**poem["rooms"], **variant["rooms"]})
     floors = len({room.get("floor_y", 0) for room in placements})
-    kinds = {room["type"] for room in placements}
-    if kinds.intersection(HEDGE_MAZES):
-        kinds.add("hedges")
+    kinds = {_poem_room(room) for room in placements}
     tiers = (poem["single_floor"] if floors == 1 else
              poem["floors"].format(floors=_floor_count_words(floors)))
-    pages = [poem["prologue"], *poem["welcome"], poem["gifts"],
-             poem["daedalus"], tiers, poem["simile"]]
-
-    def catalogue(verses):
-        # Оставляем место для переноса длинных стихов в книге.
-        for start in range(0, len(verses), 2):
-            pages.append("\n\n".join(verses[start:start + 2]))
-
-    catalogue([verse for kind, verse in poem["rooms"].items() if kind in kinds])
+    pages = [poem["prologue"], poem["welcome"], poem["gifts"], tiers, poem["simile"]]
     if traps:
         pages.append(poem["traps"])
-    if mobs:
-        pages.append(poem["warning"])
-        guards = poem["monsters"]
-        catalogue([verse for mob, verse in guards.items() if mob in mobs and mob != "ravager"])
-        if "ravager" in mobs:
-            minotaur = any(_has_minotaur(room) for room in placements)
-            if minotaur:
-                pages.append(poem["labyrinth"])
-            pages.append(guards["ravager"])
-            if minotaur:
-                pages.extend([poem["warriors"], poem["battle"]])
-    else:
-        pages.append(poem["quiet"])
+    pages.append(poem["warning"] if mobs else poem["quiet"])
+
+    guards = poem["monsters"]
+    mentioned = set()
+    for kind, couplet in poem["rooms"].items():
+        if kind not in kinds and kind not in mobs:
+            continue
+        occupants = mobs.get(kind)
+        if occupants:
+            endings = poem["endings"].get(kind, {})
+            # Сначала выбираем строку, написанную специально для этой комнаты.
+            mob = next(m for m in (*endings, *guards) if m in occupants)
+            last = endings.get(mob) or guards[mob]
+            mentioned.add(mob)
+        else:
+            last = poem["peace"][kind]
+        pages.append(couplet + "\n" + last)
+        if kind == MINOTAUR_YARD and occupants and "minotaur" in occupants:
+            pages.extend([poem["warriors"], poem["battle"]])
+
+    # В ручном плане в одном зале могут собраться все виды стражей.
+    others = set().union(*mobs.values()) - mentioned
+    extra = [line for mob, line in guards.items() if mob in others]
+    for i in range(0, len(extra), 3):
+        lines = extra[i:i + 3]
+        pages.append("\n".join(poem["more_guards"][:3 - len(lines)] + lines))
     pages.extend([poem["prophecy"], poem["epilogue"]])
     return {"title": poem["title"], "author": poem["author"], "pages": pages}
 
@@ -10105,7 +10339,7 @@ def _start_chest_commands(face, placements, mobs, *, traps=False):
     items = [chest_item_snbt(item, count, slot)
              for slot, (item, count) in enumerate(START_ITEMS)]
     items.append(_potion_entry(len(items), "healing"))
-    if spare := _spare_torches(placements, "ravager" in mobs):
+    if spare := _spare_torches(placements, "minotaur" in mobs.get(MINOTAUR_YARD, ())):
         items.append(chest_item_snbt("redstone_torch", spare, len(items)))
     items.append(written_book_nbt(len(items), _labyrinth_book(placements, mobs, traps=traps)))
     return [
@@ -10136,17 +10370,18 @@ def _maze_variant_commands(
     decor_rng = random.Random(seed) if seed is not None else None
     dungeon = bool(placements) and placements[0].get("dungeon", False)
     if not dungeon:
-        commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under)
+        covered = set()
+        commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under, covered=covered)
     commands += _maze_room_commands(placements, decor_rng, interior=interior)
     if not dungeon:
-        commands += _roof_commands(placements)
+        commands += _roof_commands(placements, covered=covered)
     elif interior:
         for room in placements:
             if room["type"] == "treasury":
                 x, z = _beacon_column(room)
                 # Оставляем стекло над заслонкой. Верх мира задаётся абсолютной высотой.
                 commands.append(f"execute align xyz run fill ~{x} ~{room['y'] + 9} ~{z} ~{x} 319 ~{z} minecraft:air")
-    mobs = set()
+    mobs = {}
     if monsters:
         commands += _monster_commands(placements, commands, seed, target_face,
                                       interior=interior, placed_mobs=mobs)
@@ -10981,8 +11216,10 @@ def _demaze_commands(
         body.append(f'execute if block {pos} minecraft:chest{{CustomName:"{START_CHEST_NAME}"}} '
                     f'run setblock {pos} minecraft:air')
         if not variants[direction] or not variants[direction][0].get("dungeon"):
-            body += _roof_commands(variants[direction], remove=True)
-            body += _fill_under_commands(variants[direction], "minecraft:air", fill_under=fill_under)
+            covered = set()
+            under = _fill_under_commands(variants[direction], "minecraft:air", fill_under=fill_under, covered=covered)
+            body += _roof_commands(variants[direction], remove=True, covered=covered)
+            body += under
         variant_commands[direction] = body
     commands += _direction_commands(DEMAZE_FUNCTION_NAME, variant_commands, bodies)
     return commands, planned_rooms
@@ -11759,6 +11996,8 @@ def _window_header(root):
              "В замке ползунок «Заполнять» задаёт глубину заполнения пустот вниз от блока-якоря "
              "под ногами игрока. При 0 заполнение отключено, при 1 кладка доходит до основания "
              f"первого этажа. Максимальная глубина — {MAX_FILL_DEPTH} блока.\n"
+             "Кладка вниз отступает от стен на блок. Над полностью перекрытым помещением "
+             "кладка идёт вверх без отступа. По верхнему краю идут перевёрнутые ступени.\n"
              "При закрытии окна программа запоминает настройки панели и выделение помещений. "
              "При сохранении плана запоминаются сид и оформление."),
             ("Монстры", "Включите «Добавить монстров», чтобы при постройке призвать монстров в комнатах, "

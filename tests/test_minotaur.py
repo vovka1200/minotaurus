@@ -490,6 +490,28 @@ class MinotaurTests(unittest.TestCase):
             self.assertIn("bossbar remove minotaurus:minotaur_$(id)", functions["boss_remove"])
             self.assertIn('DeathLootTable:"minotaurus:empty"', functions["boss_remove"])
 
+    def test_boss_combat(self):
+        functions = {name: "\n".join(lines) for name, (lines, _) in maze._boss_functions(False).items()}
+        update = functions["boss_update"]
+        self.assertIn("if score #fighters mino_id matches 1.. as @e[type=minecraft:ravager", update)
+        self.assertIn("mino_switch matches ..0 run function minotaurus:boss_switch", update)
+        switch = functions["boss_switch"]
+        self.assertIn("dx=39,dy=$(top),dz=39,nbt=!{Health:0.0f},gamemode=!creative,gamemode=!spectator", switch)
+        self.assertIn("on target if entity @s[type=minecraft:player]", switch)
+        self.assertIn("scores={mino_prev=$(id)}] remove minotaurus_candidate", switch)
+        self.assertIn("modifier add minotaurus:switch -1 add_multiplied_total", switch)
+        self.assertLess(switch.index("modifier remove minotaurus:switch"), switch.index("if score #fighters"))
+        self.assertIn("if score #fighters mino_id matches 2..", switch)
+        self.assertIn("by @a[tag=minotaurus_candidate,sort=random,limit=1]", switch)
+        self.assertIn("tag @a[tag=minotaurus_candidate] remove minotaurus_candidate", switch)
+        self.assertIn("random value 160..240", functions["boss_reset_switch"])
+        self.assertIn("random value 80..120", functions["boss_reset_switch"])
+        self.assertIn("mino_roar 400", functions["boss_reset_roar"])
+        self.assertIn("mino_roar 200", functions["boss_reset_roar"])
+        self.assertIn("mino_roar 0", functions["boss_rage"])
+        self.assertIn("nbt={StunTick:0,RoarTick:0}] run data merge entity @s {StunTick:1}",
+                      functions["boss_combat"])
+
     def test_minotaur_does_not_drop_beacon_lever(self):
         tables = maze._monster_loot_tables()
         for table in ("minotaur", "monster"):

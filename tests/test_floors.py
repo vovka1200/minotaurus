@@ -37,14 +37,14 @@ class StartChestTests(unittest.TestCase):
             self.assertIn('author:"Минотавр"', chest)
             self.assertIn("Числом их — два", chest)
             self.assertEqual("ловушек" in chest, any("minecraft:dispenser[" in line for line in lines))
-            self.assertIn(poem["rooms"]["warehouse"], chest)
-            self.assertIn(poem["rooms"]["library"], chest)
-            self.assertNotIn(poem["rooms"]["forge"], chest)
             pages, _ = json.JSONDecoder().raw_decode(chest.split("pages:", 1)[1])
-            text = "\n".join(pages)
+            self.assertIn(poem["rooms"]["warehouse"] + "\n" + poem["monsters"]["skeleton"], pages)
+            self.assertIn(poem["rooms"]["library"] + "\n" + poem["monsters"]["witch"], pages)
+            self.assertNotIn(poem["rooms"]["forge"], chest)
             for mob, verse in poem["monsters"].items():
                 summoned = any(f"summon minecraft:{mob} " in line for line in lines)
-                self.assertEqual(verse in text, summoned, mob)
+                endings = [verse] + [v[mob] for v in poem["endings"].values() if mob in v]
+                self.assertEqual(any(p.splitlines()[-1] in endings or verse in p for p in pages), summoned, mob)
             self.assertIn(poem["monsters"]["witch"], chest)
             self.assertTrue(any(f"if block {pos} minecraft:chest" in line
                                 and maze.START_CHEST_NAME in line
@@ -53,7 +53,7 @@ class StartChestTests(unittest.TestCase):
 
     def test_poem_without_monsters(self):
         rooms = [{"type": "treasury", "floor_y": 0}]
-        book = maze._labyrinth_book(rooms, set())
+        book = maze._labyrinth_book(rooms, {})
         text = "\n".join(book["pages"])
         self.assertIn("Стражей на бой я не звал", text)
         self.assertIn("Ярус один", text)
@@ -63,8 +63,8 @@ class StartChestTests(unittest.TestCase):
         self.assertEqual(set(poem["monsters"]), set(maze.MONSTER_LABELS))
 
     def test_poem_traps(self):
-        for dungeon, mobs in product((False, True), (set(), {"witch"})):
-            rooms = [dict(type="corridor_type1", dungeon=dungeon)]
+        for dungeon, mobs in product((False, True), ({}, {"library": {"witch"}})):
+            rooms = [dict(type="corridor_type1", dungeon=dungeon), dict(type="library")]
             for traps in (False, True):
                 pages = maze._labyrinth_book(rooms, mobs, traps=traps)["pages"]
                 warnings = [page for page in pages if "ловушек" in page]
@@ -76,34 +76,51 @@ class StartChestTests(unittest.TestCase):
     def test_poem_floor_count(self):
         for count, words in ((12, "двенадцать"), (20, "двадцать"), (35, "тридцать пять")):
             rooms = [dict(type="library", floor_y=7 * i) for i in range(count)]
-            pages = maze._labyrinth_book(rooms, set())["pages"]
+            pages = maze._labyrinth_book(rooms, {})["pages"]
             self.assertIn(f"Числом их — {words},", "\n".join(pages))
 
     def test_minotaur_meeting(self):
         for dungeon in (False, True):
             room = dict(type=maze.MINOTAUR_YARD, dungeon=dungeon)
-            pages = maze._labyrinth_book([room], {"ravager"})["pages"]
-            self.assertEqual("Гелиос" in pages[-6], not dungeon)
-            self.assertEqual("Слёзы роняет и камень" in pages[-6], dungeon)
+            pages = maze._labyrinth_book([room], {maze.MINOTAUR_YARD: {"minotaur"}})["pages"]
+            self.assertEqual("Гелиос" in pages[-5], not dungeon)
+            self.assertEqual("Слёзы роняет и камень" in pages[-5], dungeon)
             self.assertIn("В сердце моего дома встречу тебя, о герой!", pages[-3])
-            for mobs in (set(), {"witch"}):
-                self.assertNotIn(pages[-6], maze._labyrinth_book([room], mobs)["pages"])
+            for mobs in ({}, {maze.MINOTAUR_YARD: {"witch"}}):
+                peaceful = maze._labyrinth_book([room], mobs)["pages"]
+                self.assertIn(pages[-5].splitlines()[0], "\n".join(peaceful))
+                self.assertNotIn(pages[-3], peaceful)
+
+    def test_poem_tercets(self):
+        poem = json.loads((maze.BOOKS_DIR / "labyrinth.json").read_text(encoding="utf-8"))
+        for dungeon in (False, True):
+            rooms = [dict(type=kind, dungeon=dungeon) for kind in poem["rooms"] if kind != "roof"]
+            for mobs in ({}, {"pantry": {"stray"}, "roof": {"spider"}},
+                         {"library": set(maze.MONSTER_LABELS)}):
+                pages = maze._labyrinth_book(rooms, mobs, traps=True)["pages"]
+                for page in pages:
+                    self.assertEqual(len(page.splitlines()), 3, page)
+                    self.assertNotIn("\n\n", page)
+                if "pantry" in mobs:
+                    self.assertIn(poem["rooms"]["pantry"] + "\n" + poem["monsters"]["stray"], pages)
+                    self.assertIn(poem["rooms"]["roof"] + "\n" + poem["monsters"]["spider"], pages)
+                if "library" in mobs:
+                    for mob, line in poem["monsters"].items():
+                        self.assertIn(poem["endings"]["library"].get(mob, line), "\n".join(pages))
 
     def test_poem_challenge_and_prophecy(self):
         poem = json.loads((maze.BOOKS_DIR / "labyrinth.json").read_text(encoding="utf-8"))
         rooms = [{"type": "library"}] * 2 + [{"type": "treasury"}]
         for mobs in (set(), {"witch"}, {"ravager"}, {"witch", "ravager"}):
             with self.subTest(mobs=mobs):
-                pages = maze._labyrinth_book(rooms, mobs)["pages"]
+                pages = maze._labyrinth_book(rooms, {"library": mobs} if mobs else {})["pages"]
                 text = "\n".join(pages)
                 self.assertIn("без нити", pages[0])
                 self.assertEqual(text.count(poem["rooms"]["library"]), 1)
                 self.assertEqual(poem["warning"] in pages, bool(mobs))
                 self.assertEqual(poem["quiet"] in pages, not mobs)
-                challenge = poem["monsters"]["ravager"]
-                self.assertEqual(challenge in pages, "ravager" in mobs)
-                if "ravager" in mobs:
-                    self.assertEqual(pages[-3], challenge)
+                self.assertEqual(poem["monsters"]["ravager"] in text, "ravager" in mobs)
+                self.assertNotIn(poem["battle"], pages)
                 self.assertIn("маяк", pages[-2])
                 self.assertIn("нить из огня", pages[-1])
 
@@ -1298,6 +1315,42 @@ class LibraryTests(unittest.TestCase):
 
 
 class CorridorLightTests(unittest.TestCase):
+    def test_traps_require_through_passage_and_dark_plate(self):
+        room = maze._room_geometry("corridor_type1", "east", (0, 0), 6)
+        room.update(y=-7, dungeon=True)
+        room["doors"][0]["used"] = True
+        for seeded in (True, False):
+            def build():
+                return "\n".join(maze._maze_room_commands([room], random.Random(42) if seeded else None))
+            room["doors"][1]["used"] = False
+            self.assertNotRegex(build(), "dispenser|pressure_plate|corridor_traps|minotaurus_trap_cover")
+            room["doors"][1]["used"] = True
+            self.assertIn("minecraft:dispenser", build())
+            original = maze._room_build_commands
+            def lit(*args, **kwargs):
+                return original(*args, **kwargs) + ["setblock ~4 ~3 ~0 minecraft:lantern"]
+            with patch.object(maze, "_room_build_commands", side_effect=lit):
+                self.assertNotRegex(build(), "dispenser|pressure_plate|corridor_traps|minotaurus_trap_cover")
+
+    def test_runtime_light_from_next_corridor(self):
+        rooms = [maze._room_geometry("corridor_type1", "east", (x, 0), 3) for x in (0, 4)]
+        for room in rooms:
+            room.update(y=-7, dungeon=True)
+            for door in room["doors"]:
+                door["used"] = True
+        commands = maze._maze_room_commands(rooms, None)
+        plate = next(c for c in commands if c.endswith("setblock ~3 ~0 ~0 minecraft:oak_pressure_plate"))
+        self.assertIn("unless block ~6 ~2 ~0 minecraft:wall_torch", plate)
+        self.assertLess(max(i for i, c in enumerate(commands) if "corridor_light" in c),
+                        commands.index(plate))
+
+    def test_light_reaches_only_near_plate(self):
+        plates = [f"setblock ~{x} ~0 ~0 minecraft:oak_pressure_plate" for x in (6, 7)]
+        source = ["setblock ~0 ~0 ~0 minecraft:torch"]
+        self.assertEqual(list(maze._dark_traps(source, [(0, plates)], set(), True)), plates[1:])
+        wall = ["fill ~3 ~-3 ~-3 ~3 ~3 ~3 minecraft:stone"]
+        self.assertEqual(list(maze._dark_traps(source + wall, [(0, plates)], set(), True)), plates)
+
     def test_dark_corridor_traps(self):
         for number in range(1, 6):
             room = dict(type=f"corridor_type{number}", face="east", origin=(0, 0), length=6, width=3, door_side="right")
@@ -3252,6 +3305,86 @@ class FloorTests(unittest.TestCase):
         self.assertEqual(maze._fill_under_commands([lower, yard], "stone"), [])
         self.assertEqual(maze._fill_under_commands([upper, lower, yard], "stone"), [])
 
+    def assert_base(self, commands, footprint, low, high, material):
+        xs, zs = zip(*footprint)
+        inner = {(x, z) for x, z in footprint if min(xs) < x < max(xs) and min(zs) < z < max(zs)}
+        corners = set(product((min(xs)+1, max(xs)-1), (min(zs)+1, max(zs)-1)))
+        expected = inner - corners or inner
+        filled = set()
+        stairs = set()
+        for cmd in commands:
+            coords = list(map(int, re.findall(r"~(-?\d+)", cmd)))
+            if cmd.startswith("setblock "):
+                x, y, z = coords
+                self.assertEqual(y, high)
+                self.assertIn("minecraft:air" if material.endswith("air") else "stairs[half=top", cmd)
+                stairs.add((x, z))
+            else:
+                x, a, z, u, b, w = coords
+                self.assertEqual((a, b, w), (low, high, z))
+                self.assertTrue(cmd.endswith(" " + material))
+                filled.update((v, z) for v in range(x, u+1))
+        self.assertEqual(filled, expected)
+        self.assertTrue(stairs and stairs <= footprint - expected)
+        self.assertTrue(corners - expected <= stairs)
+
+    def test_covered_room_fills_up_without_battlements(self):
+        room = maze._room_geometry("bedroom", "east", (0,0))
+        upper = dict(room, y=14)
+        for rooms in ([room, upper], [upper, room]):
+            covered = set()
+            build = maze._fill_under_commands(rooms, "stone", covered=covered)
+            self.assertEqual(maze._roof_commands(rooms, covered=covered), maze._roof_commands([upper]))
+            # Контуры совпадают, для внешнего ряда ступеней нет места.
+            self.assertCountEqual(build, [
+                f"fill ~1 ~5 ~{z} ~5 ~11 ~{z} stone" for z in range(-2, 3)
+            ])
+            self.assertEqual(maze._fill_under_commands(rooms, "minecraft:air"),
+                             [c.rsplit(" ", 1)[0] + " minecraft:air" for c in build])
+        partial = maze._room_geometry("bedroom", "east", (1,0))
+        covered = set()
+        maze._fill_under_commands([room, dict(partial,y=14)], "stone", covered=covered)
+        self.assertFalse(covered)
+
+    def test_rising_stairs_stop_before_upper_wall(self):
+        lower = maze._room_geometry("bedroom", "east", (0, 0))
+        upper = dict(type="library", y=14, doors=[], protected=set(),
+                     footprint=set(product(range(0, 9), range(-5, 6))))
+        # Окно в стороне от нижней комнаты отключает заполнение вниз.
+        window = dict(type="bedroom", y=0, doors=[], protected={(8, 5)}, footprint={(9, 5)})
+        rooms = [lower, upper, window]
+        build = maze._fill_under_commands(rooms, "minecraft:stone_bricks")
+        stairs = {tuple(map(int, re.findall(r"~(-?\d+)", c)))
+                  for c in build if "stairs[half=top" in c}
+        self.assertEqual(stairs, {(x, 11, z) for x in range(1, 7) for z in range(-3, 4)
+                                  if (x, z) not in lower["footprint"]})
+        self.assertIn("setblock ~6 ~11 ~0 minecraft:stone_brick_stairs[half=top,facing=west]", build)
+        self.assertEqual(maze._fill_under_commands(rooms, "minecraft:air"),
+                         [c.rsplit(" ", 1)[0] + " minecraft:air" for c in build])
+
+    def test_seed_2_warehouse_under_minotaur_yard(self):
+        # Пять этажей. Окно библиотеки мешает заполнению вниз под двором,
+        # но оставляет свободным весь пролёт от склада на третьем этаже до пятого.
+        yard = maze._room_geometry(maze.MINOTAUR_YARD, "north", (17, 29), 40, 40, "far")
+        library = maze._room_geometry("library", "south", (21, -14), 5, 9)
+        warehouse = maze._room_geometry("warehouse", "west", (11, -1), 7, 8)
+        yard["y"] = 28
+        library["y"] = warehouse["y"] = 14
+        rooms = [yard, library, warehouse]
+        covered = set()
+        build = maze._fill_under_commands(rooms, "minecraft:stone_bricks", fill_under=32, covered=covered)
+        self.assertTrue(all((cell, 18) in covered for cell in warehouse["footprint"]))
+        self.assertIn("fill ~2 ~19 ~-5 ~10 ~25 ~-5 minecraft:stone_bricks", build)
+        self.assertIn("setblock ~1 ~25 ~0 minecraft:stone_brick_stairs[half=top,facing=east]", build)
+        self.assertNotIn("setblock ~2 ~19 ~0", "\n".join(maze._roof_commands(rooms, covered=covered)))
+
+        # Защищённый участок непосредственно над складом исключает кладку вверх.
+        library["protected"].add((10, 0))
+        library["y"] = 21
+        covered.clear()
+        maze._fill_under_commands(rooms, "stone", fill_under=32, covered=covered)
+        self.assertFalse(any((cell, 18) in covered for cell in warehouse["footprint"]))
+
     def test_fill_under_skips_only_room_near_window(self):
         def room(y, *cells):
             return dict(type="bedroom", y=y, footprint=set(cells), protected=set(), doors=[])
@@ -3263,11 +3396,10 @@ class FloorTests(unittest.TestCase):
         higher = room(28, *near["footprint"])
         placements = [near, far, lower, higher]
         for material in ("stone", "air"):
-            self.assertCountEqual(maze._fill_under_commands(placements, material), [
-                f"fill ~0 ~-2 ~{z} ~3 ~11 ~{z} {material}" for z in range(2, 6)
-            ] + [
-                f"fill ~2 ~19 ~{z} ~5 ~25 ~{z} {material}" for z in range(-2, 2)
-            ])
+            commands = maze._fill_under_commands(placements, material)
+            self.assert_base([c for c in commands if " ~11 " in c], far["footprint"], -2, 11, material)
+            self.assertTrue(all(" ~11 " in c or " ~25 " in c for c in commands))
+            self.assertIn(f"fill ~2 ~19 ~-2 ~5 ~25 ~-2 {material}", commands)
 
     def test_extend_entrance_through_fill(self):
         for count in (1, 3):
@@ -3359,9 +3491,8 @@ class FloorTests(unittest.TestCase):
                                | {(4, 0), (4, 1), (4, 2), (0, 4), (5, 5)})
         lower = dict(type="bedroom", y=0, protected=set(), doors=[], footprint={(1, 1)})
         for material in ("stone", "air"):
-            self.assertEqual(maze._fill_under_commands([upper, lower], material), [
-                f"fill ~0 ~5 ~{z} ~3 ~11 ~{z} {material}" for z in range(4)
-            ])
+            build = maze._fill_under_commands([upper, lower], material)
+            self.assert_base(build, set(product(range(4),repeat=2)), 5, 11, material)
 
     def test_fill_under_skips_three_block_overhang_above_courtyard(self):
         # Сид 42, 18 этажей. Кузница выступает за край двора на 3 блока.
@@ -3380,10 +3511,10 @@ class FloorTests(unittest.TestCase):
                             footprint=set(product(range(4), repeat=2)))
 
             rooms = [level(kind, 7), level("bedroom", 35), level("bedroom", 49)]
-            self.assertEqual(maze._fill_under_commands(rooms, "stone"), [
-                f"fill ~0 ~{lo} ~{z} ~3 ~{hi} ~{z} stone"
-                for lo, hi in ((-2, 4), (40, 46)) for z in range(4)
-            ], kind)
+            build = maze._fill_under_commands(rooms, "stone")
+            self.assert_base([c for c in build if " ~4 " in c], rooms[0]["footprint"], -2, 4, "stone")
+            self.assertTrue(all(" ~4 " in c or " ~46 " in c for c in build))
+            self.assertIn("fill ~0 ~40 ~0 ~3 ~46 ~0 stone", build)
 
     def test_square_yards_follow_fill_switch(self):
         for kind in (maze.COURTYARD3_FUNCTION_NAME, maze.COURTYARD5_FUNCTION_NAME):
@@ -3395,13 +3526,7 @@ class FloorTests(unittest.TestCase):
                     if not enabled:
                         self.assertEqual(commands, [])
                         continue
-                    filled = set()
-                    for cmd in commands:
-                        x0, low, z0, x1, high, z1 = map(int, re.findall(r"~(-?\d+)", cmd))
-                        self.assertEqual((low, high, z1), (-2, 11, z0))
-                        self.assertTrue(cmd.endswith(" " + material))
-                        filled.update((x, z0) for x in range(x0, x1 + 1))
-                    self.assertEqual(filled, yard["footprint"])
+                    self.assert_base(commands, yard["footprint"], -2, 11, material)
 
     def test_square_yard_pillar_and_skirt_near_window(self):
         lower = dict(type="bedroom", footprint={(0, 0)}, protected={(1, 0)}, doors=[])
@@ -3451,11 +3576,11 @@ class FloorTests(unittest.TestCase):
                     footprint={(x, z) for x in range(4) for z in range(4)})
         for material in ("stone", "air"):
             for depth in (0, 1, 2, 17, 32):
-                expected = [] if depth <= 1 else [
-                    f"fill ~0 ~{-1-depth} ~{z} ~3 ~-3 ~{z} {material}" for z in range(4)
-                ]
-                self.assertEqual(maze._fill_under_commands([room], material, fill_under=depth),
-                                 expected)
+                build = maze._fill_under_commands([room], material, fill_under=depth)
+                if depth <= 1:
+                    self.assertFalse(build)
+                else:
+                    self.assert_base(build, room["footprint"], -1-depth, -3, material)
 
     def test_fill_under_build_and_remove(self):
         room = maze._room_geometry(maze.COURTYARD_FUNCTION_NAME, "east", (0, 0), 7, 5)
@@ -3470,7 +3595,7 @@ class FloorTests(unittest.TestCase):
         blocks = added(maze._maze_commands)
         self.assertTrue(blocks)
         self.assertEqual(added(maze._demaze_commands), Counter(
-            cmd.replace("minecraft:stone_bricks", "minecraft:air")
+            cmd.rsplit(" ", 1)[0] + " minecraft:air"
             for cmd in blocks.elements()
         ))
 
@@ -4304,13 +4429,7 @@ class FloorTests(unittest.TestCase):
         self.assertTrue(living["footprint"].isdisjoint(deck["footprint"]))
         for material in ("minecraft:stone_bricks", "minecraft:air"):
             commands = maze._fill_under_commands([living, deck], material)
-            filled = set()
-            for cmd in commands:
-                x0, _, z0, x1, _, z1 = map(int, re.findall(r"~(-?\d+)", cmd))
-                self.assertEqual(z0, z1)
-                for x in range(x0, x1 + 1):
-                    filled.add((x, z0))
-            self.assertEqual(filled, living["footprint"])
+            self.assert_base(commands, living["footprint"], -2, 11, material)
 
     def test_fill_under_corridor_type2(self):
         for size in range(3, 8):
@@ -4318,13 +4437,7 @@ class FloorTests(unittest.TestCase):
             room["y"] = 7
             self.assertFalse(maze._fill_under_commands([room], "stone", fill_under=False))
             for material in ("minecraft:stone_bricks", "minecraft:air"):
-                filled = set()
-                for cmd in maze._fill_under_commands([room], material):
-                    self.assertTrue(cmd.startswith("fill ") and cmd.endswith(" " + material))
-                    x0, low, z0, x1, high, z1 = map(int, re.findall(r"~(-?\d+)", cmd))
-                    self.assertEqual((low, high, z1), (-2, 4, z0))
-                    filled.update((x, z0) for x in range(x0, x1 + 1))
-                self.assertEqual(filled, room["footprint"])
+                self.assert_base(maze._fill_under_commands([room], material), room["footprint"], -2, 4, material)
 
     def test_corridor_supports_at_both_ends(self):
         for number in range(1, 6):
@@ -4418,7 +4531,8 @@ class FloorTests(unittest.TestCase):
         for room in rooms:
             room["y"] = 7
         build = maze._fill_under_commands(rooms, "minecraft:stone_bricks")
-        self.assertEqual(sum("stairs" in c for c in build), 12)
+        for x in (1, 10):
+            self.assertTrue(any(c.startswith(f"setblock ~{x} ~2 ~0 ") and "stairs" in c for c in build))
         for cmd in build:
             if cmd.startswith("fill ") and " ~-2 " in cmd:
                 left, _, _, right, _, _ = map(int, re.findall(r"~(-?\d+)", cmd))
@@ -4483,7 +4597,7 @@ class FloorTests(unittest.TestCase):
         library = maze._room_geometry("library", "east", (33, -19), 10, 9)
         library["y"] = 7
         build = maze._fill_under_commands([living, library], "minecraft:stone_bricks")
-        steps = [cmd for cmd in build if "stone_brick_stairs" in cmd]
+        steps = [cmd for cmd in build if "stone_brick_stairs" in cmd and cmd.split()[2] != "~4"]
         self.assertEqual(len(steps), 12)
         for z in (-17, -14):
             self.assertIn(f"setblock ~46 ~6 ~{z} minecraft:stone_brick_stairs[half=top,facing=west]", steps)
@@ -4504,8 +4618,8 @@ class FloorTests(unittest.TestCase):
         self.assertEqual(maze._fill_under_commands(rooms, "minecraft:stone_bricks"), [])
         neighbor["footprint"].update((x, -2) for x in range(8, 12))
         build = maze._fill_under_commands(rooms, "minecraft:stone_bricks")
-        self.assertEqual(sum("stone_brick_stairs" in c for c in build), 4)
-        self.assertIn("fill ~8 ~-2 ~1 ~11 ~4 ~1 minecraft:stone_bricks", build)
+        # После отступа от стен подпорка уже не достаёт до соседнего основания.
+        self.assert_base(build, neighbor["footprint"], -2, 4, "minecraft:stone_bricks")
         self.assertEqual(maze._fill_under_commands(rooms, "minecraft:air"),
                          [c.rsplit(" ", 1)[0] + " minecraft:air" for c in build])
         # Отменённое заполнение соседа опорой не считается.

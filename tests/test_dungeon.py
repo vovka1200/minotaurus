@@ -23,7 +23,7 @@ class DungeonTests(unittest.TestCase):
                  maze.MAZE_YARD2_FUNCTION_NAME, "library", "treasury"]
         rooms = [dict(type=kind, dungeon=True, floor_y=-7 * (kind == "treasury"))
                  for kind in kinds]
-        pages = maze._labyrinth_book(rooms, {"spider"})["pages"]
+        pages = maze._labyrinth_book(rooms, {"hedges": {"spider"}})["pages"]
         text = " ".join(pages)
         self.assertIn("вглубь уходили чертоги Миноса", text)
         self.assertIn("Числом их — два,", text)
