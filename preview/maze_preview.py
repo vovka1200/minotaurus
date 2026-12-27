@@ -1001,8 +1001,7 @@ class MazeView:
         if y != self.floor_y:
             self.floor_y = y
             self.update_sections(force=True)
-            if self.highlighted:
-                self.recenter()
+            self.recenter()
             self.redraw()
 
     def update_sections(self, *, force=False):
@@ -1086,11 +1085,12 @@ class MazeView:
     def recenter(self):
         self.origin = None
         self.pending_fit = None
-        self.pivot = self.center
-        if self.highlighted:
-            blocks = list(self.highlighted_blocks())
-            if blocks:
-                self.pivot = model_center(blocks)
+        blocks = list(self.highlighted_blocks()) if self.highlighted else []
+        if not blocks and self.floor_y is not None:
+            # Учитываем и скрытые стены, чтобы ракурс не влиял на центр этажа.
+            blocks = [block for mask, section in self.floors[self.floor_y].items()
+                      if mask != MONSTER_LAYER for block in section.blocks]
+        self.pivot = model_center(blocks) if blocks else self.center
 
     def fit_highlight(self):
         """Вписываем проекцию выбранных комнат с учётом размеров блоков."""
@@ -1246,7 +1246,7 @@ class MazeView:
             sections[int(direction)] = Section(model, ranges, levels, tuple(targets))
         return sections
 
-    def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None):
+    def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None, stair_markers=None):
         self.blocks, self.groups, self.center, self.diameter = prepared
         self.exterior = self.blocks, self.groups
         self.floors = floors or ({0: sections} if sections else {})
@@ -1259,6 +1259,7 @@ class MazeView:
         room_zoom = max(1, self.diameter / room_diameter) if room_diameter else 16
         self.max_zoom = room_zoom * self.zoom_step**6
         self.markers = markers or {}
+        self.stair_markers = {int(y): points for y, points in (stair_markers or {}).items()}
         self.default_angles = self.entrance_angles()
         self.reset()
 
@@ -1634,7 +1635,10 @@ class MazeView:
                     cr.fill()
             cr.restore()
             labels.append((width/2, height/2, 44))
-        for role, (x, y, z) in self.markers.items():
+        markers = self.markers
+        if self.floor_y is not None:
+            markers = markers | self.stair_markers.get(self.floor_y, {})
+        for role, (x, y, z) in markers.items():
             if self.floor_y is not None and min(self.floors, key=lambda h: abs(h+0.5-y)) != self.floor_y:
                 continue
             x, y, z = x - cx, y - cy, z - cz

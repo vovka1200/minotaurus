@@ -15,8 +15,10 @@ ORANGE = (255, 136, 0)
 SKINS = {
     "zombie": ((88, 139, 66), (27, 159, 159), (66, 62, 145)),
     "zombie_villager": ((93, 134, 64), (103, 70, 53), (62, 47, 42)),
+    "drowned": ((67, 138, 133), (57, 91, 91), (52, 76, 85)),
     "husk": ((166, 149, 111), (118, 101, 74), (83, 73, 62)),
     "skeleton": (BONE, BONE, BONE),
+    "stray": ((163, 184, 192), (83, 104, 114), (118, 139, 150)),
     "pillager": ((151, 158, 151), (102, 47, 54), (54, 72, 76)),
     "vindicator": ((151, 158, 151), (61, 58, 54), (38, 74, 81)),
     "evoker": ((151, 158, 151), BLACK, (57, 55, 53)),
@@ -133,8 +135,8 @@ def parts(kind, data):
 
     skin, shirt, pants = SKINS[kind]
     gear = dict(re.findall(r'(feet|legs|chest|head|mainhand):\{id:"minecraft:(\w+)"', data))
-    thin = kind == "skeleton"
-    long_face = kind not in ("zombie", "husk", "skeleton")
+    thin = kind in ("skeleton", "stray")
+    long_face = not thin and kind not in ("zombie", "husk", "drowned")
     width = 2 if thin else 4
     yield box(0, 18, 0, 8, 12, 4, shirt)
     yield box(0, 28, 0, 8, 10 if long_face else 8, 8, skin)

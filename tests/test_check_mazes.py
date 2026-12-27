@@ -144,8 +144,8 @@ class CommandChecks(unittest.TestCase):
         self.assertEqual(set(check.maze.operation_counts(lines).values()), {1 + 4*7 + 1 + 1})
 
     def test_gui_room_limits(self):
-        self.assertEqual([check.maze.gui_room_limit(f) for f in (1, 2, 3, 4, 5, 6, 7, 35)],
-                         [30, 30, 45, 60, 75, 90, 100, 100])
+        self.assertEqual([check.maze.gui_room_limit(f) for f in (1, 2, 3, 4, 5, 6, 7, 32, 33, 34, 35)],
+                         [30, 30, 45, 60, 75, 90, 100, 100, 103, 106, 109])
         for floors in range(1, check.maze.GUI_MAX_FLOORS + 1):
             rooms = check.maze.gui_room_limit(floors)
             self.assertEqual(check.maze._total_rooms(rooms, floors), rooms)

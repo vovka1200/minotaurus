@@ -679,6 +679,68 @@ class ArmorLootTests(unittest.TestCase):
 
 
 class GuiSettingsTests(unittest.TestCase):
+    def test_save_selected_plan_before_generation(self):
+        try:
+            import gi
+            gi.require_version("Gtk", "3.0")
+            gi.require_foreign("cairo")
+            from gi.repository import GLib, Gtk
+        except (ImportError, ValueError):
+            self.skipTest("Нужен GTK 3 с Cairo")
+        if not Gtk.init_check()[0]:
+            self.skipTest("Нужен дисплей")
+
+        def widgets(parent):
+            yield parent
+            if isinstance(parent, Gtk.Container):
+                for child in parent.get_children():
+                    yield from widgets(child)
+
+        name = "План 3"
+        old = maze.SavedRoomPlan([[("bedroom", None, 1)]])
+        new = maze.SavedRoomPlan([[("library", None, 1)], [("warehouse", None, 1)]],
+                                 seed=73, color="pink", structure="dungeon", stairs="oak")
+
+        def edit(gtk, root, plan, title, seed, appearance, save):
+            save(title, new)
+
+        def run():
+            root, = windows
+            try:
+                buttons = [w for w in widgets(root) if isinstance(w, Gtk.Button)]
+                next(b for b in buttons if b.get_tooltip_text() == "Редактировать план").clicked()
+                next(b for b in buttons if b.get_label() == "Генерировать").clicked()
+            finally:
+                root.destroy()
+
+        windows = []
+        with TemporaryDirectory() as folder, \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"), \
+                patch.object(maze, "edit_room_plan", edit), \
+                patch.object(maze, "_start_gui_build", side_effect=OSError) as start:
+            config = Path(folder) / "minotaurus"
+            maze._save_config(config / "settings.json", {"manual": True})
+            path = config / "room-plan.json"
+            maze.save_room_plans(path, {name: old, "Другой": old}, name)
+            maze.run_gui()
+            plans, selected = maze.load_room_plans(path)
+            self.assertEqual((list(plans), selected), ([name, "Другой"], name))
+            command, = start.call_args.args
+            self.assertEqual(json.loads(command[command.index("--room-plan") + 1]),
+                             json.loads(json.dumps(new.floors)))
+            for key in ("seed", *maze.APPEARANCE_FIELDS):
+                flag = "--" + key.replace("_", "-")
+                self.assertEqual(command[command.index(flag) + 1], str(getattr(new, key)))
+
+    def test_large_room_slider_values(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            for floors, rooms in ((33, 103), (34, 106), (35, 109)):
+                maze._save_config(path, {"floors": floors, "rooms": rooms})
+                self.assertEqual(maze._load_gui_settings(path)["rooms"], rooms)
+
     def test_fill_depth_settings(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "settings.json"
@@ -730,6 +792,32 @@ class GuiSettingsTests(unittest.TestCase):
 
 
 class RoomPlanTests(unittest.TestCase):
+    def test_editable_floor_expands_independent_rooms_and_monsters(self):
+        attacks = ["poison", "weakness"]
+        rows = [("library", (5, 7), 2, [("witch", 2, attacks, "iron")]),
+                ("kitchen", None, 1), ("kitchen", None, 1, [])]
+        rooms = maze._editable_floor(rows)
+        rooms[0].monsters[0].weapon.pop()
+        rooms[0].size = (7, 7)
+        rooms[1].monsters.pop()
+        self.assertEqual(attacks, ["poison", "weakness"])
+        result = [room.entry() for room in rooms]
+        self.assertEqual(result, [
+            ("library", (7, 7), 1, [("witch", 1, ["poison"], "iron"), ("witch", 1, attacks, "iron")]),
+            ("library", (5, 7), 1, [("witch", 1, attacks, "iron")]),
+            ("kitchen", None, 1), ("kitchen", None, 1),
+        ])
+        self.assertEqual(maze.plan_count([result]), 4)
+
+    def test_editable_monster_adapts_to_room_and_kind(self):
+        mob = maze._PlanMonster("skeleton", "bow", "none")
+        mob.adapt(next(iter(maze.MAZE_COURTYARD_TYPES)))
+        self.assertEqual(mob.entry(), ("skeleton", 1, "bow", "random"))
+        mob.kind = "spider"
+        mob.adapt("library")
+        self.assertEqual(mob.entry(), ("spider", 1))
+
+
     def test_empty_living_room_and_armory(self):
         rng = random.Random(42)
         living = maze.roll_living_room_layout(rng, 10, 10)
@@ -928,11 +1016,17 @@ class RoomPlanTests(unittest.TestCase):
             with self.subTest(plan=plan), self.assertRaises(ValueError):
                 maze.plan_count(plan)
 
+    def test_manual_bedroom_counts(self):
+        floors = maze.planned_floors([[], [("bedroom", None, 3)]], random.Random(42))
+        self.assertEqual([floor.branches.count("bedroom") for floor in floors], [0, 3])
+
     def test_initial_plan_matches_sliders(self):
         for levels in range(1, maze.GUI_MAX_FLOORS + 1):
             for count in (maze.MAZE_MIN_ROOMS, maze.gui_room_limit(levels)):
                 plan = maze.initial_room_plan(count, levels)
                 self.assertEqual(len(plan), levels)
+                for rows in plan:
+                    self.assertEqual(sum(n for kind, _, n in rows if kind == "bedroom"), 1)
                 self.assertEqual(maze.plan_count(plan), maze._total_rooms(count, levels))
 
 
@@ -1838,6 +1932,39 @@ class PreviewTests(unittest.TestCase):
         view.fit_highlight()
         self.assertAlmostEqual(view.scale(600, 300), 0.92 * 300 / view.diameter)
 
+    def test_stair_markers_follow_floor_direction(self):
+        h = maze.FLOOR_HEIGHT
+        for dungeon in (False, True):
+            y = -2 * h if dungeon else 0
+            stairs = [dict(type=kind, face="east", origin=(10 * i, 0), y=y + i * h, dungeon=dungeon)
+                      for i, kind in enumerate(maze.SPIRAL_STAIRCASE_TYPES)]
+            lower, upper = ("entrance", "exit") if dungeon else ("exit", "entrance")
+            self.assertEqual(maze._stair_markers(stairs), {
+                y: {lower: (1, y + 0.5, 0.5)},
+                y + h: {upper: (1, y + h + 0.5, 0.5), lower: (11, y + h + 0.5, 0.5)},
+                y + 2*h: {upper: (12.5, y + 2*h + 0.5, -1)},
+            })
+
+    def test_floor_preview_replaces_global_exit_with_stair(self):
+        from preview.maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = 600
+        view.area.get_allocated_height.return_value = 400
+        view.draw_marker = Mock()
+        model = view.prepare_blocks([(0, 0, 0, 31, "stone"), (4, 7, 4, 31, "stone")])
+        markers = {"entrance": (1, 0.5, 1), "exit": (3, 7.5, 3)}
+        view.set_prepared(model, markers, floors={0: {}, 7: {}},
+                          stair_markers={"0": {"exit": (2, 0.5, 2)}})
+        for floor in (None, 0, None):
+            view.set_floor(floor)
+            view.draw_labels(view.area, Mock())
+        calls = view.draw_marker.call_args_list
+        self.assertEqual([call.args[1] for call in calls], ["entrance", "exit"] * 3)
+        self.assertNotEqual(calls[1].args[2:4], calls[3].args[2:4])
+        self.assertEqual(calls[1].args[2:4], calls[5].args[2:4])
+
     def test_floor_focus_survives_cut_and_limits_room_highlight(self):
         from preview.maze_preview import MazeView, surface_blocks
 
@@ -1854,12 +1981,22 @@ class PreviewTests(unittest.TestCase):
         view = MazeView.__new__(MazeView)
         view.area = Mock()
         view.set_prepared(view.prepare_blocks(blocks, groups), floors=floors)
+        view.zoom = 2
+        view.set_floor(-7)
+        self.assertEqual(view.pivot, (2, -6, 2))
+        self.assertEqual(view.zoom, 2)
+        view.set_floor(None)
+        self.assertEqual(view.pivot, view.center)
         view.set_floor(-7)
         self.assertEqual([alpha for _, _, alpha in view.render_layers()], [0.06, 1])
         self.assertTrue(view.focus)
         self.assertLess(max(b[1] for b in view.focus), -2)
         view.set_inside(True)
         view.set_lighting(True)
+        view.highlight(["missing"])
+        self.assertEqual(view.pivot, (2, -6, 2))
+        view.highlight([])
+        self.assertEqual(view.pivot, (2, -6, 2))
         view.highlight(["bedroom"])
         for yaw in (0, 3):
             view.yaw = yaw
@@ -2702,6 +2839,25 @@ class VaseTests(unittest.TestCase):
 
 
 class FloorTests(unittest.TestCase):
+    def test_bedroom_branch_near_floor_entry(self):
+        for level in (0, 1):
+            with self.subTest(level=level):
+                kinds = ("bedroom", "kitchen", "laboratory", "armory")
+                floor = maze.FloorRooms(kinds + (maze.STAIRCASE_FUNCTION_NAME,) * level, level=level)
+                rooms = maze._try_plan_maze(4, "east", random.Random(0), floor_types=floor)
+                self.assertIsNotNone(rooms)
+                end = next(i for i, room in enumerate(rooms)
+                           if any(d["role"] == "exit" for d in room["doors"]))
+                chain = rooms[:end + 1]
+                entry = next(i for i, r in enumerate(chain) if r["type"] == "corridor_type4") if level else 0
+                slots = [i for i, r in enumerate(chain) if r["type"] in ("corridor_type2", "corridor_type3")]
+                nearest = min(slots, key=lambda i: abs(i - entry))
+                parents = {d["cell"]: i for i, room in enumerate(rooms) for d in room["doors"][1:]}
+                index = next(i for i, room in enumerate(rooms) if room["type"] == "bedroom")
+                while index > end:
+                    index = parents[rooms[index]["doors"][0]["cell"]]
+                self.assertEqual(index, nearest)
+
     def test_seed_44_single_floor_30_rooms(self):
         rng = random.Random(44)
         color = rng.choice(maze.BANNER_COLORS)
@@ -2715,7 +2871,15 @@ class FloorTests(unittest.TestCase):
             maze.COURTYARD3_FUNCTION_NAME, maze.MAZE_YARD3_FUNCTION_NAME,
             maze.MAZE_YARD_FUNCTION_NAME,
         )
-        floor = maze.FloorRooms(maze._floor_rooms(30, 1, rng)[0].branches, courtyards=yards)
+        # Сохраняем и исходные комнаты попытки №18, включая три спальни.
+        branches = (
+            "kitchen", "barracks", "bedroom", "armory", "kitchen", "bedroom",
+            "warehouse", "library", "laboratory", "barracks", "barracks", "warehouse",
+            "library", "library", "warehouse", "laboratory", "laboratory", "forge",
+            "warehouse", "barracks", "armory", "living_room", "living_room", "armory",
+            "laboratory", "bedroom", "living_room", "warehouse", "kitchen", "armory",
+        )
+        floor = maze.FloorRooms(branches, courtyards=yards)
         # В исходной попытке стороны двора типа 3 не превышали 22 блоков.
         options = maze.courtyard_options
 
@@ -3656,60 +3820,106 @@ class FloorTests(unittest.TestCase):
             return dict(type=kind, floor_y=0, doors=[dict(cell=(x, 0), used=True) for x in cells])
 
         def supply(x):
-            return dict(room("warehouse", x), warehouse={"chests": [{"items": [("oak_trapdoor", 1)]}]})
+            return dict(room("warehouse", x), warehouse={"chests": [
+                {"items": [("oak_trapdoor", 1)]}, {"items": [("arrow", 3)]}]})
 
-        yard = room(maze.MAZE_YARD5_FUNCTION_NAME, 1, 2)
-        plan = [yard, room("corridor_type2", 1, 3, 4), supply(3), supply(4)]
+        yard = maze.MAZE_YARD5_FUNCTION_NAME
+        plan = [room(yard, 1, 2), room("corridor_type2", 1, 3, 4), supply(3), supply(4)]
         self.assertEqual(maze.distribute_trapdoors(plan), [(1, "после")])
-        plan.extend([room(maze.MAZE_YARD5_FUNCTION_NAME, 2, 5), supply(5)])
-        self.assertEqual(maze.distribute_trapdoors(plan), [(1, "после"), (1, "до")])
         plan.append(room(maze.STAIRCASE_FUNCTION_NAME, 2))
-        self.assertFalse(maze.distribute_trapdoors(plan + [dict(supply(2), floor_y=maze.FLOOR_HEIGHT)]))
-        plan[-1].update(type=maze.STAIRCASE2_FUNCTION_NAME, face="east", origin=(0, 1))
-        plan[-1]["doors"][0]["cell"] = (2, 0)
-        upper = dict(room("corridor_type4", 3, 6), floor_y=maze.FLOOR_HEIGHT)
-        upper["doors"][0]["extra_cells"] = [(2, 0)]
-        self.assertFalse(maze.distribute_trapdoors(plan + [upper, dict(supply(6), floor_y=maze.FLOOR_HEIGHT)]))
-        empty = dict(room("armory", 6), floor_y=maze.FLOOR_HEIGHT, armory={})
-        self.assertEqual(len(maze.distribute_trapdoors(plan + [upper, empty])), 2)
-        library = dict(room("library", 6), floor_y=maze.FLOOR_HEIGHT,
-                       library={"chest": {"items": [("arrow", 1)]}})
+
+        def upper(r):
+            return dict(r, floor_y=maze.FLOOR_HEIGHT)
+
+        middle = upper(supply(6))
+        corridor = upper(room("corridor_type4", 2, 6, 7))
+        upstairs = [corridor, upper(room(yard, 7, 8)), upper(supply(8))]
         for _ in range(2):
-            self.assertFalse(maze.distribute_trapdoors(plan + [upper, library]))
-        self.assertEqual(library["library"]["chest"]["items"], [("arrow", 1), ("oak_trapdoor", 1)])
+            self.assertFalse(maze.distribute_trapdoors(plan + upstairs + [middle]))
+            self.assertEqual([c["items"] for c in middle["warehouse"]["chests"]],
+                             [[("oak_trapdoor", 1)], [("arrow", 3), ("oak_trapdoor", 1)]])
+        plan[-1].update(type=maze.STAIRCASE2_FUNCTION_NAME, face="east", origin=(0, 1))
+        corridor["doors"][0]["extra_cells"] = [(3, 0)]
+        self.assertFalse(maze.distribute_trapdoors(plan + upstairs + [middle]))
+        for kind in ("bedroom", "library", "kitchen", "pantry", "barracks", "forge",
+                     "laboratory", "armory"):
+            with self.subTest(kind=kind):
+                self.assertEqual(maze.distribute_trapdoors(plan + upstairs + [upper(room(kind, 6))]),
+                                 [(1, "после"), (2, "до")])
+        # Когда есть склад до лестницы, дополнительный люк наверху не нужен.
+        local = room("corridor_type2", 2, 9, 10)
+        plan[-1]["doors"][0]["cell"] = (9, 0)
+        store = upper(supply(6))
+        self.assertFalse(maze.distribute_trapdoors(plan + [local, supply(10)] + upstairs + [store]))
+        self.assertEqual(store["warehouse"]["chests"][1]["items"], [("arrow", 3)])
 
-    def test_spare_trapdoors(self):
-        def room(kind, *cells, **layout):
-            return dict(type=kind, floor_y=0, **layout,
-                        doors=[dict(cell=(x, 0), used=True) for x in cells])
-
-        yard = room(maze.MAZE_YARD5_FUNCTION_NAME, 1, 2)
-        kitchen = room("kitchen", 1, 3, kitchen={"chests": [{"items": [("bread", 3)]}]})
-        warehouse = room("warehouse", 3, warehouse={"chests": [{"items": [("oak_trapdoor", 1)]}]})
-        for kind in ("bedroom", "laboratory"):
-            target = room(kind, 2, face="east", origin=(0, 0), bed_color="red",
-                          chest_loot=("bow", "bread", 2))
-            rooms = [kitchen, warehouse, yard, target]
+    def test_warehouse_before_overgrown_yard(self):
+        yard = maze.MAZE_YARD5_FUNCTION_NAME
+        first, last = maze.planned_floors([
+            [("warehouse", (10, 10), 1), (yard, (28, 28), 1)],
+            [("library", (7, 7), 1), ("warehouse", (7, 7), 1), (yard, (28, 28), 1)],
+        ], random.Random(42))
+        first, last = map(maze._warehouse_positions, (first, last))
+        self.assertIsNone(first.exit)
+        self.assertIn("warehouse", first.branches)
+        self.assertEqual(last.entrance, "warehouse")
+        self.assertIn("library", last.branches)
+        for count in (1, 2):
+            floor = maze._warehouse_positions(maze.FloorRooms(
+                ("warehouse",) * count, courtyards=(yard,), treasury=True))
+            rng = random.Random(42)
+            for _ in range(50):
+                rooms = maze._try_plan_maze(count, "east", rng, floor_types=floor)
+                if rooms:
+                    break
+            self.assertTrue(rooms)
+            for room in rooms:
+                room["floor_y"] = 0
+            treasury = maze.roll_treasury_layout(rng)
+            next(r for r in rooms if r["type"] == "treasury")["treasury"] = treasury
             for _ in range(2):
                 self.assertEqual(maze.distribute_trapdoors(rooms), [])
-            self.assertEqual(kitchen["kitchen"]["chests"][0]["items"], [("bread", 3)])
-            self.assertEqual(target["extra_items"], [("oak_trapdoor", 1)])
-            commands = maze._room_build_commands(target, random.Random(42))
-            text = maze._function_text(commands, maze._material_map("bricks", "planks", "spruce"))
-            self.assertEqual(text.count('id:"minecraft:spruce_trapdoor",count:1,'), 1)
-            self.assertIn('"minecraft:can_place_on":{blocks:"#minecraft:leaves"}', text)
+            text = "\n".join(maze.treasury_structure_commands("east", (0, 0), treasury))
+            self.assertEqual(text.count('id:"minecraft:oak_trapdoor",count:1,'), int(count == 1))
 
-    def test_trapdoor_after_floor_rotation(self):
-        for kind in ("bedroom", "laboratory"):
-            with self.subTest(kind=kind):
-                room = maze._room_geometry(kind, "east", (0, 0))
-                room["doors"][0]["used"] = True
-                target, = maze._transform_placements([room], "east", "south", (3, 5))
-                target["floor_y"] = maze.FLOOR_HEIGHT
-                yard = dict(type=maze.MAZE_YARD5_FUNCTION_NAME, floor_y=maze.FLOOR_HEIGHT,
-                            doors=[target["doors"][0]])
-                self.assertEqual(maze.distribute_trapdoors([yard, target]), [])
-                self.assertEqual(target["extra_items"], [("oak_trapdoor", 1)])
+    def test_treasury_trapdoor_only_for_last_return(self):
+        def room(kind, *cells):
+            return dict(type=kind, floor_y=0, doors=[dict(cell=(x, 0), used=True) for x in cells])
+
+        layout = maze.roll_treasury_layout(random.Random(42), include_lever=True)
+        guide = next(c for c in layout["chests"] if "guide" in c)
+        layout["chests"].remove(guide)
+        layout["chests"].insert(0, guide)
+        old_slots = guide["slots"].copy()
+        yard = maze.MAZE_YARD5_FUNCTION_NAME
+        rooms = [room(yard, 1, 2), room(yard, 2, 3), dict(room("treasury", 3), treasury=layout)]
+        self.assertCountEqual(maze.distribute_trapdoors(rooms), [(1, "до"), (1, "после"), (1, "до")])
+        self.assertEqual(guide["items"][-1], ("oak_trapdoor", 1))
+        self.assertEqual(guide["slots"][:-2] + guide["slots"][-1:], old_slots)
+        self.assertNotIn(guide["slots"][-2], old_slots + [guide["guide_slot"]])
+
+    def test_automatic_trapdoor_retry(self):
+        first, second = ([{}], 9), ([{}], 9)
+        for retry in (None, Mock()):
+            with self.subTest(retry=retry), patch.object(maze, "_search_floor_plans", return_value=[]), \
+                    patch.object(maze, "_finish_maze_plan", side_effect=[first, second]), \
+                    patch.object(maze, "distribute_trapdoors", side_effect=[[(1, "до")], []]), \
+                    patch("sys.stderr") as stderr:
+                result = maze._plan_maze_for_build(42, "east", 9, floors=1, retry=retry)
+                self.assertIs(result, second)
+                stderr.write.assert_not_called()
+                if retry is not None:
+                    retry.assert_not_called()
+
+    def test_failed_trapdoor_retry_keeps_first_plan(self):
+        first = ([{}], 9)
+        retry = Mock(return_value=False)
+        with patch.object(maze, "_search_floor_plans", side_effect=[[], maze.FloorPlanningError()]), \
+                patch.object(maze, "_finish_maze_plan", return_value=first), \
+                patch.object(maze, "distribute_trapdoors", return_value=[(1, "до")]):
+            result = maze._plan_maze_for_build(42, "east", 9, floors=1, retry=retry)
+        self.assertIs(result, first)
+        retry.assert_called_once()
 
     def test_retry_missing_trapdoor(self):
         retry = Mock(return_value=True)
@@ -3718,11 +3928,11 @@ class FloorTests(unittest.TestCase):
             report(1000, 1000)
             return [[]]
         with patch.object(maze, "_search_floor_plans", side_effect=search), patch.object(
-            maze, "distribute_trapdoors", side_effect=[[(1, "до")], []]
+            maze, "distribute_trapdoors", side_effect=[[(1, "после")], [(1, "до")], []]
         ), patch.object(maze, "_finish_maze_plan", return_value=([], 0)):
             maze._plan_maze_for_build(42, "east", 9, floors=1, retry=retry,
                                       progress=lambda n, total: progress.append((n, total)))
-        self.assertEqual(progress, [(1000, 1000), (2000, 2000)])
+        self.assertEqual(progress, [(1000, 1000), (2000, 2000), (3000, 3000)])
         self.assertEqual(retry.call_count, 1)
         self.assertIn("до двора на этаже 1", retry.call_args.args[0])
 
@@ -4441,6 +4651,7 @@ class FloorTests(unittest.TestCase):
                 for floor in maze._floor_rooms(150, floors, random.Random(seed)):
                     kinds = (*floor.branches, floor.entrance, floor.exit)
                     self.assertTrue(1 <= kinds.count("library") <= 3)
+                    self.assertEqual(kinds.count("bedroom"), 1)
 
     def test_rooms_scale_courtyards_and_bridges(self):
         for rooms, yards, bridges in (
@@ -4495,6 +4706,28 @@ class FloorTests(unittest.TestCase):
                             for r in plan
                         ))
 
+    def test_stairs_at_route_ends_with_living_room(self):
+        for level, stairs in ((0, 1), (1, 2), (1, 1)):
+            with self.subTest(level=level, stairs=stairs):
+                kinds = ("living_room", "bedroom", "library", "kitchen")
+                floor = maze.FloorRooms((maze.STAIRCASE_FUNCTION_NAME,) * stairs + kinds, level=level)
+                rooms = maze._try_plan_maze(4, "east", random.Random(0), floor_types=floor)
+                self.assertIsNotNone(rooms)
+                end = next(i for i, r in enumerate(rooms) if any(d["role"] == "exit" for d in r["doors"]))
+                openings = {
+                    frozenset(maze._door_cells(d)): i
+                    for i, r in enumerate(rooms) if r["type"] == maze.CORRIDOR4_FUNCTION_NAME
+                    for d in r["doors"] if d.get("extra_cells")
+                }
+                shafts = [openings[frozenset(maze._door_cells(r["doors"][0]))]
+                          for r in rooms if r["type"] == maze.STAIRCASE_FUNCTION_NAME]
+                self.assertEqual(len(shafts), stairs)
+                if level:
+                    self.assertEqual(shafts[0], 1)
+                if stairs > level:
+                    self.assertEqual(shafts[-1], max(openings.values()))
+                    self.assertGreaterEqual(shafts[-1], end - 3)
+
     def test_repeated_hedges_between_stairs(self):
         floor = maze.FloorRooms((maze.STAIRCASE_FUNCTION_NAME,) * 2, level=1,
                                 courtyards=(maze.MAZE_YARD_FUNCTION_NAME,) * 5)
@@ -4529,7 +4762,7 @@ class FloorTests(unittest.TestCase):
     def _check_connections_and_room_counts(self, floors):
         with patch.object(maze, "_maze_worker_count", return_value=1):
             total, variants = maze._build_maze_variants(40 + floors, "east", maze.MAZE_MIN_ROOMS, floors=floors)
-        self.assertEqual(total, {1: 9, 2: 10, 3: 11, 4: 13}[floors])
+        self.assertEqual(total, {1: 9, 2: 11, 3: 13, 4: 16}[floors])
         stats = {}
         maze._maze_commands(40 + floors, "east", maze.MAZE_MIN_ROOMS, stats, built=(total, variants))
         arrows = Counter()
@@ -4624,8 +4857,10 @@ class FloorTests(unittest.TestCase):
                 self.assertEqual(len(layouts), floors)
                 kinds = Counter(r["type"] for r in rooms if r["type"] in maze.MAZE_ROOM_TYPES)
                 self.assertEqual(set(kinds), set(maze.MAZE_ROOM_TYPES))
-                self.assertEqual(kinds["library"] + kinds["warehouse"], total - (maze.MAZE_MIN_ROOMS - 2))
+                self.assertEqual(kinds["library"] + kinds["warehouse"], total - floors - (maze.MAZE_MIN_ROOMS - 3))
                 for level in range(floors):
+                    self.assertEqual(sum(r["type"] == "bedroom" and r["floor_y"] == level * maze.FLOOR_HEIGHT
+                                         for r in rooms), 1)
                     libraries = [r for r in rooms if r["type"] == "library"
                                  and r["floor_y"] == level * maze.FLOOR_HEIGHT]
                     self.assertTrue(1 <= len(libraries) <= 3)

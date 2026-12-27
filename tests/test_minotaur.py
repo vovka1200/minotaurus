@@ -513,7 +513,7 @@ class MinotaurTests(unittest.TestCase):
         self.assertEqual(entry["modifier"][1]["components"]["minecraft:can_place_on"],
                          {"blocks": maze.TREASURY_LOCK})
         for monsters, manual in ((True, False), (False, False), (True, True)):
-            rows = [(maze.MINOTAUR_YARD, None, 1, []) if manual else (maze.MINOTAUR_YARD, None, 1)]
+            rows = [(maze.MINOTAUR_YARD, None, 1, [("zombie", 1)]) if manual else (maze.MINOTAUR_YARD, None, 1)]
             with patch.object(maze, "_passes_per_floor", return_value=8), \
                     patch.object(maze, "_maze_worker_count", return_value=1):
                 _, variants = maze._build_maze_variants(42, "east", None, room_plan=[rows], monsters=monsters)
