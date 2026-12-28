@@ -44,6 +44,18 @@ def archive():
         return None
 
 
+@lru_cache(None)
+def english_names():
+    jar = archive()
+    if jar is None:
+        return {}
+    try:
+        names = json.loads(jar.read("assets/minecraft/lang/en_us.json"))
+        return names if isinstance(names, dict) else {}
+    except (OSError, KeyError, ValueError, BadZipFile, ZlibError):
+        return {}
+
+
 # Forked preview workers must not share the archive's file position.
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=archive.cache_clear)

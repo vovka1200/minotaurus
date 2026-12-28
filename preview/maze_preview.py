@@ -8,6 +8,8 @@ from functools import cached_property, lru_cache
 from itertools import groupby
 from random import Random
 
+from localization import tr
+
 from . import lighting, resources
 from .monsters import MONSTER_LAYER, monster_model, outline, silhouette, trap_model
 from .interior import (BOX, EMISSIVE, TILTED, DYE_COLORS, bars, block_parts, entity_model,
@@ -15,49 +17,49 @@ from .interior import (BOX, EMISSIVE, TILTED, DYE_COLORS, bars, block_parts, ent
 
 
 MARKER_STYLES = {
-    "entrance": ("Вход", (0.02, 0.47, 0.26), -1, 1),
-    "exit": ("Выход", (0.78, 0.28, 0.04), 1, -1),
-    "roof_exit": ("Выход на крышу", (0.12, 0.32, 0.75), -1, -1),
+    "entrance": (tr("Вход", "Entrance"), (0.02, 0.47, 0.26), -1, 1),
+    "exit": (tr("Выход", "Exit"), (0.78, 0.28, 0.04), 1, -1),
+    "roof_exit": (tr("Выход на крышу", "Roof exit"), (0.12, 0.32, 0.75), -1, -1),
 }
 
 
 ROOM_NAMES = {
-    "bedroom": "Спальня",
-    "library": "Библиотека",
-    "warehouse": "Склад",
-    "kitchen": "Кухня",
-    "forge": "Кузница",
-    "pantry": "Кладовая",
-    "balcony_type1": "Балкон 1",
-    "living_room": "Гостиная",
-    "laboratory": "Лаборатория",
-    "armory": "Оружейная",
-    "treasury": "Сокровищница",
-    "barracks": "Казарма",
-    "courtyard_shooting_range": "Стрельбище",
-    "courtyard_training_hall": "Тренировочный зал",
-    "courtyard_minotaur": "Лабиринт Минотавра",
-    "courtyard_type1": "Двор 1",
-    "courtyard_type3": "Двор 3",
-    "courtyard_type4": "Двор 4",
-    "courtyard_maze_type5": "Лабиринт 5 «Заросший»",
-    "courtyard_maze_type4": "Двор-лабиринт 4",
-    "courtyard_maze_type3": "Двор-лабиринт 3",
-    "courtyard_maze_type2": "Двор-лабиринт 2",
-    "courtyard_maze_type1": "Двор-лабиринт 1",
-    "courtyard_type5": "Двор 5 · Фонтан",
-    "courtyard_type2": "Двор 2",
-    "corridor_type1": "Коридор 1",
-    "corridor_type2": "Коридор 2",
-    "corridor_type3": "Коридор 3",
-    "corridor_type4": "Коридор 4",
-    "corridor_type5": "Коридор 5",
-    "bridge_type1": "Мост 1",
-    "bridge_type2": "Мост 2",
-    "bridge_type3": "Мост 3",
-    "staircase_type1": "Лестница 1",
-    "staircase_type2": "Лестница 2",
-    "staircase_type3": "Лестница 3",
+    "bedroom": tr("Спальня", "Bedroom"),
+    "library": tr("Библиотека", "Library"),
+    "warehouse": tr("Склад", "Warehouse"),
+    "kitchen": tr("Кухня", "Kitchen"),
+    "forge": tr("Кузница", "Forge"),
+    "pantry": tr("Кладовая", "Pantry"),
+    "balcony_type1": tr("Балкон 1", "Balcony 1"),
+    "living_room": tr("Гостиная", "Living room"),
+    "laboratory": tr("Лаборатория", "Laboratory"),
+    "armory": tr("Оружейная", "Armory"),
+    "treasury": tr("Сокровищница", "Treasury"),
+    "barracks": tr("Казарма", "Barracks"),
+    "courtyard_shooting_range": tr("Стрельбище", "Shooting range"),
+    "courtyard_training_hall": tr("Тренировочный зал", "Training hall"),
+    "courtyard_minotaur": tr("Лабиринт Минотавра", "Minotaur’s maze"),
+    "courtyard_type1": tr("Двор 1", "Courtyard 1"),
+    "courtyard_type3": tr("Двор 3", "Courtyard 3"),
+    "courtyard_type4": tr("Двор 4", "Courtyard 4"),
+    "courtyard_maze_type5": tr("Лабиринт 5 «Заросший»", "Maze 5 “Overgrown”"),
+    "courtyard_maze_type4": tr("Двор-лабиринт 4", "Courtyard maze 4"),
+    "courtyard_maze_type3": tr("Двор-лабиринт 3", "Courtyard maze 3"),
+    "courtyard_maze_type2": tr("Двор-лабиринт 2", "Courtyard maze 2"),
+    "courtyard_maze_type1": tr("Двор-лабиринт 1", "Courtyard maze 1"),
+    "courtyard_type5": tr("Двор 5 · Фонтан", "Courtyard 5 · Fountain"),
+    "courtyard_type2": tr("Двор 2", "Courtyard 2"),
+    "corridor_type1": tr("Коридор 1", "Corridor 1"),
+    "corridor_type2": tr("Коридор 2", "Corridor 2"),
+    "corridor_type3": tr("Коридор 3", "Corridor 3"),
+    "corridor_type4": tr("Коридор 4", "Corridor 4"),
+    "corridor_type5": tr("Коридор 5", "Corridor 5"),
+    "bridge_type1": tr("Мост 1", "Bridge 1"),
+    "bridge_type2": tr("Мост 2", "Bridge 2"),
+    "bridge_type3": tr("Мост 3", "Bridge 3"),
+    "staircase_type1": tr("Лестница 1", "Staircase 1"),
+    "staircase_type2": tr("Лестница 2", "Staircase 2"),
+    "staircase_type3": tr("Лестница 3", "Staircase 3"),
 }
 
 
@@ -67,13 +69,13 @@ def add_highlight_controls(preview, view, selected=()):
     bar = Gtk.Box(spacing=10)
     preview.pack_start(bar, False, False, 0)
     floor = Gtk.ComboBoxText()
-    floor.set_tooltip_text("Выделить этаж. Остальные этажи останутся едва видны")
+    floor.set_tooltip_text(tr("Выделить этаж. Остальные этажи останутся едва видны", "Highlight a floor and dim the others"))
     bar.pack_start(floor, False, False, 0)
-    menu = Gtk.MenuButton(label="Выделить помещения ▾")
+    menu = Gtk.MenuButton(label=tr("Выделить помещения ▾", "Highlight rooms ▾"))
     bar.pack_start(menu, False, False, 0)
     legend = Gtk.Label(xalign=0, wrap=True)
     bar.pack_start(legend, True, True, 0)
-    clear = Gtk.Button(label="Снять выделение")
+    clear = Gtk.Button(label=tr("Снять выделение", "Clear highlights"))
     bar.pack_end(clear, False, False, 0)
     popup = Gtk.Popover.new(menu)
     menu.set_popover(popup)
@@ -113,10 +115,10 @@ def add_highlight_controls(preview, view, selected=()):
 
     def update(counts):
         floor.remove_all()
-        floor.append("all", "Все этажи")
+        floor.append("all", tr("Все этажи", "All floors"))
         heights = sorted(view.floors, key=abs)
         for number, y in enumerate(heights, 1):
-            floor.append(str(y), f"Этаж {number}")
+            floor.append(str(y), tr("Этаж {0}", "Floor {0}").format(number))
         floor.set_active(0)
         floor.set_sensitive(len(heights) > 1)
         menu.set_sensitive(bool(counts))
@@ -478,7 +480,7 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
         by_column[x, z].append(((x, y, z, parts, kind), direction))
     if groups is not None or inside is not None:
         if stage:
-            stage(94, "Предпросмотр · группировка помещений")
+            stage(94, tr("Предпросмотр · группировка помещений", "Preview · grouping rooms"))
         # A wall hidden by the neighbouring room becomes visible when highlighted.
         for index, (kind, bottom, top, cells) in enumerate(regions):
             # Keep shifted rooms, stairs and balconies on their planned floor.
@@ -538,7 +540,7 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
             occupied.difference_update(special)
             faces.extend((*face, blocks[face[:3]]) for face in visible_faces(occupied))
     if stage:
-        stage(95, "Предпросмотр · видимые грани")
+        stage(95, tr("Предпросмотр · видимые грани", "Preview · visible faces"))
     surface = [(*pos, mask, blocks.pop(pos)) for pos, mask in partial.items()]
     surface.extend((*face, blocks[face[:3]]) for face in visible_faces(blocks))
     surface.extend((*pos, parts, kind) for pos, parts, kind, _ in entities)
@@ -943,7 +945,7 @@ class MazeView:
     def fallback(self, error):
         import sys
         from gi.repository import GLib
-        print(f"3D-превью переключено на Cairo ({error})", file=sys.stderr)
+        print(tr("3D-превью переключено на Cairo ({0})", "3D preview switched to Cairo ({0})").format(error), file=sys.stderr)
         self.gl_area = None
         def switch():
             stack = self.area.get_parent()
@@ -1169,14 +1171,14 @@ class MazeView:
 
         model = list(render(blocks))
         if stage:
-            stage(98, "Предпросмотр · размеры модели")
+            stage(98, tr("Предпросмотр · размеры модели", "Preview · model dimensions"))
         if model:
             # Fit the rotation sphere once, independently of the camera angles.
             center = model_center(model)
             radius = max(math.dist(block[:3], center) for block in model)
             diameter = 2 * radius + math.sqrt(3)
         if stage:
-            stage(99, "Предпросмотр · выделение помещений")
+            stage(99, tr("Предпросмотр · выделение помещений", "Preview · highlighting rooms"))
         for kind, faces in (groups or {}).items():
             highlights[kind].extend(render(faces))
         return model, highlights, center, diameter

@@ -105,6 +105,12 @@ from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations, cycle
 from pathlib import Path
 
+import localization
+from localization import tr
+
+if __name__ == "__main__" and len(sys.argv) == 1:
+    localization.configure_gui_language()
+
 # --- Настройки ---------------------------------------------------------------
 VERSION = "0.12.1"               # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
@@ -324,22 +330,22 @@ LIVING_ROOM_TABLE_LENGTH = 5
 LIVING_ROOM_TABLE_WIDTH = 3
 # Цвета флагов, подушек и кроватей; один цвет на весь лабиринт.
 BANNER_COLOR_NAMES = {
-    "white": "Белый",
-    "orange": "Оранжевый",
-    "magenta": "Пурпурный",
-    "light_blue": "Голубой",
-    "yellow": "Жёлтый",
-    "lime": "Лаймовый",
-    "pink": "Розовый",
-    "gray": "Серый",
-    "light_gray": "Светло-серый",
-    "cyan": "Бирюзовый",
-    "purple": "Фиолетовый",
-    "blue": "Синий",
-    "brown": "Коричневый",
-    "green": "Зелёный",
-    "red": "Красный",
-    "black": "Чёрный",
+    "white": tr("Белый", "White"),
+    "orange": tr("Оранжевый", "Orange"),
+    "magenta": tr("Пурпурный", "Magenta"),
+    "light_blue": tr("Голубой", "Light blue"),
+    "yellow": tr("Жёлтый", "Yellow"),
+    "lime": tr("Лаймовый", "Lime"),
+    "pink": tr("Розовый", "Pink"),
+    "gray": tr("Серый", "Gray"),
+    "light_gray": tr("Светло-серый", "Light gray"),
+    "cyan": tr("Бирюзовый", "Cyan"),
+    "purple": tr("Фиолетовый", "Purple"),
+    "blue": tr("Синий", "Blue"),
+    "brown": tr("Коричневый", "Brown"),
+    "green": tr("Зелёный", "Green"),
+    "red": tr("Красный", "Red"),
+    "black": tr("Чёрный", "Black"),
 }
 BANNER_COLORS = tuple(BANNER_COLOR_NAMES)
 LIVING_ROOM_BANNER_Y = 3
@@ -8097,22 +8103,25 @@ def _total_rooms(rooms_count: int, floors: int) -> int:
     return max(rooms_count, other_rooms + floors + max(ends, floors + 1))
 
 
-ROOM_LABELS = dict(zip(MAZE_ROOM_TYPES, MAZE_ROOM_TYPES_TEXT.split(", ")))
+ROOM_LABELS = {
+    kind: tr(name, kind.replace("_", " "))
+    for kind, name in zip(MAZE_ROOM_TYPES, MAZE_ROOM_TYPES_TEXT.split(", "))
+}
 ROOM_LABELS.update({
-    MINOTAUR_YARD: "Лабиринт Минотавра",
-    "pantry": "кладовая",
-    COURTYARD_FUNCTION_NAME: "Двор с арками",
-    COURTYARD2_FUNCTION_NAME: "Двор с проходами",
-    COURTYARD3_FUNCTION_NAME: "Двор с садом",
-    COURTYARD4_FUNCTION_NAME: "Г-образный двор",
-    COURTYARD5_FUNCTION_NAME: "Фонтан",
-    SHOOTING_RANGE: "Стрельбище",
-    TRAINING_HALL: "Тренировочный зал",
-    MAZE_YARD_FUNCTION_NAME: "Двор-лабиринт тип 1",
-    MAZE_YARD2_FUNCTION_NAME: "Двор-лабиринт тип 2",
-    MAZE_YARD3_FUNCTION_NAME: "Двор-лабиринт тип 3",
-    MAZE_YARD4_FUNCTION_NAME: "Двор-лабиринт тип 4",
-    MAZE_YARD5_FUNCTION_NAME: "Двор-лабиринт тип 5 «Заросший»",
+    MINOTAUR_YARD: tr("Лабиринт Минотавра", "Minotaur’s maze"),
+    "pantry": tr("кладовая", "pantry"),
+    COURTYARD_FUNCTION_NAME: tr("Двор с арками", "Arched courtyard"),
+    COURTYARD2_FUNCTION_NAME: tr("Двор с проходами", "Courtyard with passages"),
+    COURTYARD3_FUNCTION_NAME: tr("Двор с садом", "Garden courtyard"),
+    COURTYARD4_FUNCTION_NAME: tr("Г-образный двор", "L-shaped courtyard"),
+    COURTYARD5_FUNCTION_NAME: tr("Фонтан", "Fountain"),
+    SHOOTING_RANGE: tr("Стрельбище", "Shooting range"),
+    TRAINING_HALL: tr("Тренировочный зал", "Training hall"),
+    MAZE_YARD_FUNCTION_NAME: tr("Двор-лабиринт тип 1", "Courtyard maze 1"),
+    MAZE_YARD2_FUNCTION_NAME: tr("Двор-лабиринт тип 2", "Courtyard maze 2"),
+    MAZE_YARD3_FUNCTION_NAME: tr("Двор-лабиринт тип 3", "Courtyard maze 3"),
+    MAZE_YARD4_FUNCTION_NAME: tr("Двор-лабиринт тип 4", "Courtyard maze 4"),
+    MAZE_YARD5_FUNCTION_NAME: tr("Двор-лабиринт тип 5 «Заросший»", "Courtyard maze 5 “Overgrown”"),
 })
 ROOM_SIZES = {
     "bedroom": [(3, 3)],
@@ -8137,8 +8146,8 @@ for _kind in MAZE_COURTYARD_TYPES:
 
 # Участники волн рейда доступны только в ручном плане.
 RAIDER_LABELS = {
-    "pillager": "Разбойник", "vindicator": "Поборник", "evoker": "Вызыватель",
-    "witch": "Ведьма", "ravager": "Разоритель",
+    "pillager": tr("Разбойник", "Pillager"), "vindicator": tr("Поборник", "Vindicator"), "evoker": tr("Вызыватель", "Evoker"),
+    "witch": tr("Ведьма", "Witch"), "ravager": tr("Разоритель", "Ravager"),
 }
 UNARMED_MONSTERS = {"spider", "cave_spider", "ravager"}
 RAIDER_WEAPONS = {"pillager": "crossbow", "vindicator": "iron_axe",
@@ -8146,46 +8155,46 @@ RAIDER_WEAPONS = {"pillager": "crossbow", "vindicator": "iron_axe",
 
 # В старых планах «none» означало штатное поведение без оружия.
 CASTER_ATTACKS = {
-    "witch": {"none": "Автоматически", "harming": "Моментальный урон",
-              "poison": "Отравление", "slowness": "Замедление", "weakness": "Слабость"},
-    "evoker": {"none": "Автоматически", "evoker_fangs": "Клыки", "vex": "Призыв вредин"},
+    "witch": {"none": tr("Автоматически", "Automatic"), "harming": tr("Моментальный урон", "Instant Damage"),
+              "poison": tr("Отравление", "Poison"), "slowness": tr("Замедление", "Slowness"), "weakness": tr("Слабость", "Weakness")},
+    "evoker": {"none": tr("Автоматически", "Automatic"), "evoker_fangs": tr("Клыки", "Fangs"), "vex": tr("Призыв вредин", "Summon vexes")},
 }
 ATTACK_TAG = "minotaurus_attack_"
 
 MONSTER_LABELS = {
-    "zombie": "Зомби", "zombie_villager": "Зомби-житель", "husk": "Кадавр", "drowned": "Утопленник",
-    "spider": "Паук", "cave_spider": "Пещерный паук", "skeleton": "Скелет", "stray": "Зимогор",
+    "zombie": tr("Зомби", "Zombie"), "zombie_villager": tr("Зомби-житель", "Zombie villager"), "husk": tr("Кадавр", "Husk"), "drowned": tr("Утопленник", "Drowned"),
+    "spider": tr("Паук", "Spider"), "cave_spider": tr("Пещерный паук", "Cave spider"), "skeleton": tr("Скелет", "Skeleton"), "stray": tr("Зимогор", "Stray"),
     **RAIDER_LABELS,
 }
 SKELETON_TYPES = {"skeleton", "stray"}
 SUN_SENSITIVE_MONSTERS = SKELETON_TYPES | {"drowned"}
 MONSTER_WEAPONS = {
     f"{material}_{weapon}": f"{label} {name}"
-    for material, label in (("wooden", "Деревянный"), ("golden", "Золотой"),
-                            ("stone", "Каменный"), ("copper", "Медный"),
-                            ("iron", "Железный"), ("diamond", "Алмазный"))
-    for weapon, name in (("sword", "меч"), ("axe", "топор"))
+    for material, label in (("wooden", tr("Деревянный", "Wooden")), ("golden", tr("Золотой", "Golden")),
+                            ("stone", tr("Каменный", "Stone")), ("copper", tr("Медный", "Copper")),
+                            ("iron", tr("Железный", "Iron")), ("diamond", tr("Алмазный", "Diamond")))
+    for weapon, name in (("sword", tr("меч", "sword")), ("axe", tr("топор", "axe")))
 }
 MONSTER_ARMOR = {items[0].removesuffix("_helmet"): items for items in ARMOR_SETS}
-ARMOR_LABELS = {"leather": "Кожаная", "golden": "Золотая", "chainmail": "Кольчужная",
-                "iron": "Железная", "diamond": "Алмазная"}
+ARMOR_LABELS = {"leather": tr("Кожаная", "Leather"), "golden": tr("Золотая", "Golden"), "chainmail": tr("Кольчужная", "Chainmail"),
+                "iron": tr("Железная", "Iron"), "diamond": tr("Алмазная", "Diamond")}
 
 
 def _gear_options(mob, courtyard):
     if mob in UNARMED_MONSTERS:
         return {}, {}
-    weapons = {"random": "Случайное", "none": "Без оружия", **MONSTER_WEAPONS}
+    weapons = {"random": tr("Случайное", "Random"), "none": tr("Без оружия", "Unarmed"), **MONSTER_WEAPONS}
     if mob in SKELETON_TYPES:
-        weapons["bow"] = "Лук"
+        weapons["bow"] = tr("Лук", "Bow")
     elif mob == "pillager":
-        weapons = {"crossbow": "Арбалет", "none": "Без оружия"}
+        weapons = {"crossbow": tr("Арбалет", "Crossbow"), "none": tr("Без оружия", "Unarmed")}
     elif mob == "vindicator":
-        weapons = {"iron_axe": MONSTER_WEAPONS["iron_axe"], "none": "Без оружия", **MONSTER_WEAPONS}
+        weapons = {"iron_axe": MONSTER_WEAPONS["iron_axe"], "none": tr("Без оружия", "Unarmed"), **MONSTER_WEAPONS}
     elif mob in CASTER_ATTACKS:
         weapons = CASTER_ATTACKS[mob]
-    armor = {"random": "Случайная", **ARMOR_LABELS}
+    armor = {"random": tr("Случайная", "Random"), **ARMOR_LABELS}
     if not (courtyard and mob in SUN_SENSITIVE_MONSTERS):
-        armor["none"] = "Без брони"
+        armor["none"] = tr("Без брони", "No armor")
     return weapons, armor
 
 
@@ -8197,15 +8206,15 @@ def _attack_choices(mob, value):
     options = CASTER_ATTACKS[mob]
     if (not values or any(not isinstance(key, str) or key == "none" or key not in options
                           for key in values) or len(set(values)) != len(values)):
-        raise ValueError(f"Недопустимый набор атак для монстра «{MONSTER_LABELS[mob]}»")
+        raise ValueError(tr("Недопустимый набор атак для монстра «{0}»", "Invalid attack selection for mob “{0}”").format(MONSTER_LABELS[mob]))
     return tuple(key for key in options if key in values)
 
 
 TRAITS = {
-    "auto": "Автоматически", "normal": "Обычный", "guard": "Страж",
-    "aggressive": "Агрессивный", "lazy": "Ленивый", "keen": "Зоркий",
-    "short_sighted": "Подслеповатый", "swift": "Стремительный",
-    "slow": "Неповоротливый", "steady": "Стойкий", "stationary": "Неподвижный",
+    "auto": tr("Автоматически", "Automatic"), "normal": tr("Обычный", "Normal"), "guard": tr("Страж", "Guard"),
+    "aggressive": tr("Агрессивный", "Aggressive"), "lazy": tr("Ленивый", "Lazy"), "keen": tr("Зоркий", "Keen-eyed"),
+    "short_sighted": tr("Подслеповатый", "Short-sighted"), "swift": tr("Стремительный", "Swift"),
+    "slow": tr("Неповоротливый", "Slow"), "steady": tr("Стойкий", "Steadfast"), "stationary": tr("Неподвижный", "Stationary"),
 }
 TRAIT_TAG = "minotaurus_trait_"
 TRAIT_RANGE = {"aggressive": 48, "lazy": 8, "keen": 48, "short_sighted": 8}
@@ -8231,16 +8240,16 @@ def _plan_row(row):
     kind, size, count, *extra = row
     if extra:
         if len(extra) != 1 or not isinstance(extra[0], list):
-            raise ValueError("Неверный список монстров")
+            raise ValueError(tr("Неверный список монстров", "Invalid mob list"))
         monsters = []
         for mob, amount, *gear in extra[0]:
             if mob not in MONSTER_LABELS or type(amount) is not int or amount < 1:
-                raise ValueError("Укажите тип монстра и положительное количество")
+                raise ValueError(tr("Укажите тип монстра и положительное количество", "Select a mob type and a positive count"))
             monsters.append((mob, amount, *gear))
             if len(gear) == 3:
                 trait = gear.pop()
                 if not isinstance(trait, str) or trait not in TRAITS:
-                    raise ValueError("Неизвестный характер монстра")
+                    raise ValueError(tr("Неизвестный характер монстра", "Unknown mob trait"))
                 if mob in UNARMED_MONSTERS and gear == ["random", "random"]:
                     continue
             if gear:
@@ -8251,7 +8260,7 @@ def _plan_row(row):
                 else:
                     valid = isinstance(gear[0], str) and gear[0] in weapons
                 if len(gear) != 2 or not valid or not isinstance(gear[1], str) or gear[1] not in armor:
-                    raise ValueError(f"Недопустимое оружие или броня для монстра «{MONSTER_LABELS[mob]}»")
+                    raise ValueError(tr("Недопустимое оружие или броня для монстра «{0}»", "Invalid weapon or armor for “{0}”").format(MONSTER_LABELS[mob]))
         extra = [monsters]
     if kind == MINOTAUR_YARD and size and tuple(size) == (33, 33):
         size = (MINOTAUR_SIZE, MINOTAUR_SIZE)
@@ -8274,29 +8283,29 @@ def _assign_monsters(rooms, rows):
 
 def plan_count(plan: RoomPlan) -> int:
     if not isinstance(plan, list) or not 1 <= len(plan) <= GUI_MAX_FLOORS:
-        raise ValueError(f"Допустимо от 1 до {GUI_MAX_FLOORS} этажей")
+        raise ValueError(tr("Допустимо от 1 до {0} этажей", "Choose 1 to {0} floors").format(GUI_MAX_FLOORS))
     total = 0
     for level, rows in enumerate(plan, 1):
         counts = dict.fromkeys(ROOM_LABELS, 0)
         for kind, size, count, *_ in map(_plan_row, rows):
             if kind not in counts or (size is not None and tuple(size) not in ROOM_SIZES[kind]):
-                raise ValueError(f"Этаж {level} — неверный тип или размер комнаты")
+                raise ValueError(tr("Этаж {0} — неверный тип или размер комнаты", "Floor {0}: invalid room type or size").format(level))
             if type(count) is not int or count < 1:
-                raise ValueError(f"Этаж {level} — укажите положительное число комнат")
+                raise ValueError(tr("Этаж {0} — укажите положительное число комнат", "Floor {0}: choose a positive room count").format(level))
             counts[kind] += count
         if counts["library"] > MAX_LIBRARIES_PER_FLOOR:
-            raise ValueError(f"Этаж {level} — максимум библиотек — {MAX_LIBRARIES_PER_FLOOR}")
+            raise ValueError(tr("Этаж {0} — максимум библиотек — {1}", "Floor {0}: at most {1} libraries").format(level, MAX_LIBRARIES_PER_FLOOR))
         if sum(counts[k] for k in MAZE_COURTYARD_TYPES) > gui_room_limit(1):
-            raise ValueError(f"Этаж {level} — максимум {gui_room_limit(1)} дворов")
+            raise ValueError(tr("Этаж {0} — максимум {1} дворов", "Floor {0}: at most {1} courtyards").format(level, gui_room_limit(1)))
         if counts["pantry"] > counts["kitchen"]:
-            raise ValueError(f"Этаж {level} — для каждой кладовой нужна отдельная кухня на этом этаже")
+            raise ValueError(tr("Этаж {0} — для каждой кладовой нужна отдельная кухня на этом этаже", "Floor {0}: each pantry needs a separate kitchen on the same floor").format(level))
         room_count = sum(counts[k] for k in MAZE_ROOM_TYPES) + counts["pantry"]
         if room_count > gui_room_limit(1):
-            raise ValueError(f"Этаж {level} — максимум {gui_room_limit(1)} комнат")
+            raise ValueError(tr("Этаж {0} — максимум {1} комнат", "Floor {0}: at most {1} rooms").format(level, gui_room_limit(1)))
         total += room_count
     limit = gui_room_limit(len(plan))
     if total > limit:
-        raise ValueError(f"Для такого числа этажей максимум комнат — {limit}")
+        raise ValueError(tr("Для такого числа этажей максимум комнат — {0}", "This floor count allows up to {0} rooms").format(limit))
     return total
 
 
@@ -8642,7 +8651,7 @@ def _plan_maze_for_build(
     default_color = layout_rng.choice(BANNER_COLORS)
     resolved_flag_color = flag_color or default_color
     if floors < 1:
-        raise ValueError("Количество этажей должно быть положительным")
+        raise ValueError(tr("Количество этажей должно быть положительным", "Floor count must be positive"))
     if room_plan is not None:
         rooms_count = plan_count(room_plan)
         floors = len(room_plan)
@@ -8696,12 +8705,16 @@ def _plan_maze_for_build(
             if missing:
                 if dungeon:
                     missing = [(floors + 1 - level, side) for level, side in missing]
-                sides = ", ".join(f"{side} двора на этаже {level}" for level, side in missing)
-                reason = f"Нет доступного люка {sides}."
+                sides = ", ".join(
+                    tr("{0} двора на этаже {1}", "{0} the courtyard on floor {1}").format(
+                        tr(side, "before" if side == "до" else "after"), level)
+                    for level, side in missing
+                )
+                reason = tr("Нет доступного люка {0}.", "No accessible trapdoor {0}.").format(sides)
                 if retry is not None and retry(reason, floors * _passes_per_floor(floors)):
                     continue
                 if retry is None:
-                    print(f"Предупреждение! {reason}", file=sys.stderr)
+                    print(tr("Предупреждение! {0}", "Warning! {0}").format(reason), file=sys.stderr)
             if dungeon:
                 return _anchor_dungeon(result[0], face), result[1]
             if not roof_exit or floors == 1 or _add_roof_exit(result[0]):
@@ -8716,7 +8729,7 @@ def _plan_maze_for_build(
 
 def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed, room_plan, stage, *, dungeon=False, monsters=False):
     floors = len(plans)
-    stage(71, "Размещение предметов и лестниц")
+    stage(71, tr("Размещение предметов и лестниц", "Placing items and stairs"))
     if room_plan is not None:
         room_plan = _final_yards(room_plan)
     for level, plan in enumerate(plans):
@@ -9965,9 +9978,9 @@ def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=Fa
 
 
 def _chest_tooltip(data):
-    from preview.resources import russian_names
+    from preview.resources import english_names, russian_names
 
-    names = russian_names()
+    names = english_names() if localization.ENGLISH else russian_names()
     items = Counter()
     # Все стеки генератора начинаются с id, count и Slot.
     for item, count, components in re.findall(
@@ -9976,7 +9989,7 @@ def _chest_tooltip(data):
         if custom := re.search(r'"minecraft:custom_name":"([^"]+)"', components):
             label = custom[1]
         elif item == "written_book" and (title := re.search(r'title:("(?:\\.|[^"\\])*")', components)):
-            label = f"Книга «{json.loads(title[1])}»"
+            label = tr("Книга «{0}»", "Book “{0}”").format(json.loads(title[1]))
         elif item == "enchanted_book":
             for enchantment, level in re.findall(r'"minecraft:(\w+)":(\d+)', components):
                 label += " · " + names.get(f"enchantment.minecraft.{enchantment}", enchantment) + " " + level
@@ -9986,10 +9999,10 @@ def _chest_tooltip(data):
             if potion[1].startswith("strong_"):
                 label += " II"
             elif potion[1].startswith("long_"):
-                label += " (продлённое)"
+                label += tr(" (продлённое)", " (extended)")
         items[label] += int(count)
     rows = [f"{label} × {count}" for label, count in sorted(items.items())]
-    return "Сундук\n" + ("\n".join(rows) or "Пусто")
+    return tr("Сундук\n", "Chest\n") + ("\n".join(rows) or tr("Пусто", "Empty"))
 
 
 def _monster_tooltip(mob, data):
@@ -9998,42 +10011,45 @@ def _monster_tooltip(mob, data):
         return _chest_tooltip(data)
     if mob == "trap":
         if data == "possible":
-            return "Возможная ловушка\nИгра выберет плиты и места выстрела при постройке."
-        return "Ловушка со стрелами\n" + data
+            return tr("Возможная ловушка\nИгра выберет плиты и места выстрела при постройке.", "Possible trap\nMinecraft chooses the pressure plates and firing positions during construction.")
+        return tr("Ловушка со стрелами\n", "Arrow trap\n") + data
     name = MONSTER_LABELS[mob]
     if 'CustomName:"Минотавр"' in data:
-        name = "Минотавр (разоритель)"
+        name = tr("Минотавр (разоритель)", "Minotaur (ravager)")
     match = re.search(TRAIT_TAG + r"(\w+)", data)
-    name += "\nХарактер — " + TRAITS[match[1] if match else "normal"]
+    name += tr("\nХарактер — ", "\nTrait — ") + TRAITS[match[1] if match else "normal"]
     if mob in UNARMED_MONSTERS:
         size = "1×1" if mob == "cave_spider" else "2×2"
-        return f"{name}\nПлощадка для призыва — {size}"
+        return tr("{0}\nПлощадка для призыва — {1}", "{0}\nSpawn area — {1}").format(name, size)
     lines = [name]
     if mob in CASTER_ATTACKS:
         tag = re.search(r'"' + ATTACK_TAG + r'(\w+)"', data)
         choices = [label for key, label in CASTER_ATTACKS[mob].items()
                    if tag and key in tag[1]]
-        lines.append("Атаки — " + (", ".join(choices) or "автоматически"))
-    slots = {"head": "Шлем", "chest": "Нагрудник", "legs": "Поножи", "feet": "Ботинки"}
-    enchants = {"protection": "Защита", "sharpness": "Острота", "power": "Сила", "quick_charge": "Быстрая зарядка"}
+        lines.append(tr("Атаки — ", "Attacks — ") + (", ".join(choices) or tr("автоматически", "automatic")))
+    slots = {"head": tr("Шлем", "Helmet"), "chest": tr("Нагрудник", "Chestplate"), "legs": tr("Поножи", "Leggings"), "feet": tr("Ботинки", "Boots")}
+    enchants = {"protection": tr("Защита", "Protection"), "sharpness": tr("Острота", "Sharpness"), "power": tr("Сила", "Power"), "quick_charge": tr("Быстрая зарядка", "Quick Charge")}
     gear = {}
     for slot, item, components in re.findall(
             r'(mainhand|head|chest|legs|feet):\{id:"minecraft:(\w+)"(.*?)(?=,\w+:\{id:|},drop_chances:)', data):
         if slot == "mainhand":
             text = _gear_options(mob, False)[0][item]
         else:
-            material = ARMOR_LABELS[item.split("_")[0]][:-2]
-            suffix = "ые" if slot in ("feet", "legs") else "ой" if material == "Золот" else "ый"
-            text = material + suffix + " " + slots[slot].lower()
+            material = ARMOR_LABELS[item.split("_")[0]]
+            if not localization.ENGLISH:
+                material = material[:-2]
+                suffix = "ые" if slot in ("feet", "legs") else "ой" if material == "Золот" else "ый"
+                material += suffix
+            text = material + " " + slots[slot].lower()
         for key, level in re.findall(r'"minecraft:(\w+)":(\d+)', components):
             if key in enchants:
                 text += f" · {enchants[key]} {level}"
         if '"minecraft:unbreakable"' in components:
-            text += " · Неломаемый"
+            text += tr(" · Неломаемый", " · Unbreakable")
         gear[slot] = text
     if mob not in CASTER_ATTACKS:
-        lines.append(gear.pop("mainhand", "Без оружия"))
-    lines.extend(gear.values() or ["Без брони"])
+        lines.append(gear.pop("mainhand", tr("Без оружия", "Unarmed")))
+    lines.extend(gear.values() or [tr("Без брони", "No armor")])
     return "\n".join(lines)
 
 
@@ -10461,8 +10477,11 @@ def operation_summary(operations: dict[str, dict[str, int]]) -> tuple[str, str]:
     warning = ""
     if over:
         warning = (
-            f"Оценка для {', '.join(over)} превышает стандартный лимит {COMMAND_LIMIT}. "
-            "Minecraft может прервать выполнение. Уменьшите число этажей или комнат."
+            tr(
+                "Оценка для {0} превышает стандартный лимит {1}. Minecraft может прервать выполнение. Уменьшите "
+                "число этажей или комнат.",
+                "The estimate for {0} exceeds the default limit of {1}. Minecraft may interrupt the function. "
+                "Reduce the number of floors or rooms.").format(', '.join(over), COMMAND_LIMIT)
         )
     return summary, warning
 
@@ -10488,7 +10507,7 @@ def _optimize_functions(functions, stage=_ignore_stage, materials=None, *, dunge
         entry[:] = _merge_blocks(_function_text(entry, materials, dungeon=dungeon).splitlines())
         for i, (face, lines) in enumerate(bodies.items(), start=1):
             if name in (FUNCTION_NAME, DEMAZE_FUNCTION_NAME):
-                stage(percent, f"Оптимизация команд {name} · направление {i}/{len(bodies)}")
+                stage(percent, tr("Оптимизация команд {0} · направление {1}/{2}", "Optimizing {0} commands · direction {1}/{2}").format(name, i, len(bodies)))
                 percent += 1
             bodies[face] = _merge_blocks(_function_text(lines, materials, dungeon=dungeon).splitlines())
 
@@ -10658,7 +10677,7 @@ def _stack_floors(candidates: list[list[list[dict]]], transitions: list[str],
         for candidate in options:
             if len(candidates) > 1 and checked % 100 == 0:
                 number = len(candidates) - level if dungeon else level + 1
-                stage(None, f"Стыковка этажей · этаж {number}/{len(candidates)} · проверено {checked}")
+                stage(None, tr("Стыковка этажей · этаж {0}/{1} · проверено {2}", "Aligning floors · floor {0}/{1} · checked {2}").format(number, len(candidates), checked))
             checked += 1
             layout = _corridor_layout(candidate)
             if layout in layouts:
@@ -10709,11 +10728,10 @@ def _stack_floors(candidates: list[list[list[dict]]], transitions: list[str],
         if not options:
             number = len(candidates) + 1 - level if dungeon else level
             raise FloorPlanningError(
-                f"Не удалось построить план этажа {number}. "
-                "Попробуйте другой --seed или уменьшите --rooms"
+                tr("Не удалось построить план этажа {0}. Попробуйте другой --seed или уменьшите --rooms", "Could not plan floor {0}. Try a different seed or fewer rooms.").format(number)
             )
     if not place(0, None, 1):
-        raise FloorPlanningError("Не удалось совместить этажи лабиринта. Попробуйте другое --seed")
+        raise FloorPlanningError(tr("Не удалось совместить этажи лабиринта. Попробуйте другое --seed", "Could not align the floors. Try another seed."))
     if not transitions:
         return plans
 
@@ -11007,7 +11025,7 @@ def _build_maze_variants(
     if fill_under and not dungeon:
         base_placements = _extend_entrance(base_placements, canonical_face)
     variants: dict[str, list[dict]] = {}
-    stage(72, "Подготовка четырёх направлений")
+    stage(72, tr("Подготовка четырёх направлений", "Preparing four directions"))
     for target_face in DIR_ORDER:
         dx, dz = DIR_VECTORS[target_face][:2]
         shift = (dx * MAZE_LOOK_OFFSET, dz * MAZE_LOOK_OFFSET)
@@ -11136,7 +11154,7 @@ def _maze_commands(
     ]
     variant_commands = {}
     for i, direction in enumerate(DIR_ORDER):
-        stage(73 + i, f"Команды строительства · направление {i+1}/4")
+        stage(73 + i, tr("Команды строительства · направление {0}/4", "Build commands · direction {0}/4").format(i + 1))
         variant_commands[direction] = _maze_variant_commands(
             variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters
         )
@@ -11186,7 +11204,7 @@ def _demaze_commands(
         commands.append(f"kill {targets}")
     variant_commands: dict[str, list[str]] = {}
     for i, direction in enumerate(DIR_ORDER):
-        stage(77 + i, f"Команды удаления · направление {i+1}/4")
+        stage(77 + i, tr("Команды удаления · направление {0}/4", "Removal commands · direction {0}/4").format(i + 1))
         body = ["# Очищаем объёмы помещений и лестниц с учётом перепадов высоты"]
         for placement in variants[direction]:
             bottom, top = _vertical_bounds(placement)
@@ -11297,20 +11315,20 @@ def _remove_obsolete_functions(function_dir: Path) -> None:
 
 
 STONE_BLOCKS = {
-    "stone_bricks": "Каменные кирпичи", "bricks": "Кирпичи", "stone": "Камень",
-    "cobblestone": "Булыжник", "deepslate_bricks": "Сланцевые кирпичи",
-    "sandstone": "Песчаник", "smooth_sandstone": "Гладкий песчаник",
-    "nether_bricks": "Незерские кирпичи",
+    "stone_bricks": tr("Каменные кирпичи", "Stone bricks"), "bricks": tr("Кирпичи", "Bricks"), "stone": tr("Камень", "Stone"),
+    "cobblestone": tr("Булыжник", "Cobblestone"), "deepslate_bricks": tr("Сланцевые кирпичи", "Deepslate bricks"),
+    "sandstone": tr("Песчаник", "Sandstone"), "smooth_sandstone": tr("Гладкий песчаник", "Smooth sandstone"),
+    "nether_bricks": tr("Незерские кирпичи", "Nether bricks"),
 }
 WOOD_TYPES = {
-    "default": "По умолчанию", "oak": "Дуб", "spruce": "Ель", "birch": "Берёза",
-    "dark_oak": "Тёмный дуб", "jungle": "Тропическое дерево", "acacia": "Акация",
-    "mangrove": "Мангр", "cherry": "Вишня", "pale_oak": "Бледный дуб",
+    "default": tr("По умолчанию", "Default"), "oak": tr("Дуб", "Oak"), "spruce": tr("Ель", "Spruce"), "birch": tr("Берёза", "Birch"),
+    "dark_oak": tr("Тёмный дуб", "Dark oak"), "jungle": tr("Тропическое дерево", "Jungle"), "acacia": tr("Акация", "Acacia"),
+    "mangrove": tr("Мангр", "Mangrove"), "cherry": tr("Вишня", "Cherry"), "pale_oak": tr("Бледный дуб", "Pale oak"),
 }
 
 PLANKS = {f"{wood}_planks": label for wood, label in WOOD_TYPES.items() if wood != "default"}
 WALL_BLOCKS = {**STONE_BLOCKS, **PLANKS}
-FLOOR_BLOCKS = {**PLANKS, **STONE_BLOCKS, "smooth_stone": "Гладкий камень"}
+FLOOR_BLOCKS = {**PLANKS, **STONE_BLOCKS, "smooth_stone": tr("Гладкий камень", "Smooth stone")}
 STAIR_MATERIALS = {**WOOD_TYPES, **STONE_BLOCKS}
 
 _MERGE_BLOCKS = {"minecraft:" + name for name in (*FLOOR_BLOCKS, "air", "cobweb", "gravel", "mushroom_stem",
@@ -11527,7 +11545,7 @@ def write_datapack(
     bridge_length = random.Random(build_seed).randint(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH)
     forge = roll_forge_layout(random.Random(build_seed), flag_color)
     laboratory_crates = roll_laboratory_crates(random.Random(build_seed))
-    stage(81, "Сборка функций комнат и служебных команд")
+    stage(81, tr("Сборка функций комнат и служебных команд", "Building room and utility functions"))
     for face in DIR_ORDER:
         counts = stats if face == canonical_face else None
         _record_laboratory_stats(counts, LABORATORY_FUNCTION_NAME)
@@ -11639,9 +11657,9 @@ def write_datapack(
 
     materials = _material_map(wall, floor, wood, stairs)
     _optimize_functions(functions, stage, materials, dungeon=dungeon)
-    stage(90, "Оптимизация команд комнат и служебных функций")
+    stage(90, tr("Оптимизация команд комнат и служебных функций", "Optimizing room and utility commands"))
     _optimize_functions(standalone, materials=materials, dungeon=dungeon)
-    stage(91, "Подсчёт операций")
+    stage(91, tr("Подсчёт операций", "Counting operations"))
     operations = {name: function_costs(*pair) for name, pair in functions.items()}
     if stats is not None:
         stats["maze"]["operations"] = operations
@@ -11655,7 +11673,7 @@ def write_datapack(
         if warning:
             print(f"Предупреждение! {warning}", file=sys.stderr)
 
-    stage(92, "Запись функций датапака")
+    stage(92, tr("Запись функций датапака", "Writing datapack functions"))
     load = datapack_dir / "data/minecraft/tags/function/load.json"
     load.parent.mkdir(parents=True, exist_ok=True)
     load.write_text(json.dumps({"values": load_functions}) + "\n", encoding="utf-8")
@@ -11703,24 +11721,24 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
     counts["treasury"] = entry.get("treasury_count", 0)
     counts["pantry"] = entry.get("pantry_count", 0)
     rows = (
-        ("bedroom", "Спальня", ("chest_items", "armor_items")),
-        ("library", "Библиотека", ("library_items",)),
-        ("warehouse", "Склад", ("warehouse_items",)),
-        ("kitchen", "Кухня", ("kitchen_items",)),
-        ("pantry", "Кладовая", ("pantry_items",)),
-        ("living_room", "Гостиная", ()),
-        ("forge", "Кузница", ("forge_items",)),
-        ("laboratory", "Лаборатория", ("laboratory_items",)),
-        ("armory", "Оружейная", (
+        ("bedroom", tr("Спальня", "Bedroom"), ("chest_items", "armor_items")),
+        ("library", tr("Библиотека", "Library"), ("library_items",)),
+        ("warehouse", tr("Склад", "Warehouse"), ("warehouse_items",)),
+        ("kitchen", tr("Кухня", "Kitchen"), ("kitchen_items",)),
+        ("pantry", tr("Кладовая", "Pantry"), ("pantry_items",)),
+        ("living_room", tr("Гостиная", "Living room"), ()),
+        ("forge", tr("Кузница", "Forge"), ("forge_items",)),
+        ("laboratory", tr("Лаборатория", "Laboratory"), ("laboratory_items",)),
+        ("armory", tr("Оружейная", "Armory"), (
             "armory_chest_items", "armory_armor_items", "armory_shelf_items",
         )),
-        ("barracks", "Казарма", ("barracks_items",)),
-        ("treasury", "Сокровищница", ("treasury_items",)),
-        *((kind, name, ()) for kind, name in MAZE_COURTYARD_TYPES.items()),
+        ("barracks", tr("Казарма", "Barracks"), ("barracks_items",)),
+        ("treasury", tr("Сокровищница", "Treasury"), ("treasury_items",)),
+        *((kind, tr(name, ROOM_LABELS[kind]), ()) for kind, name in MAZE_COURTYARD_TYPES.items()),
     )
     result = []
     if entry.get("start_items"):
-        result.append(("У входа", 1, entry["start_items"]))
+        result.append((tr("У входа", "Entrance"), 1, entry["start_items"]))
     for kind, name, fields in rows:
         if not counts.get(kind):
             continue
@@ -11729,11 +11747,11 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
             items.update(entry.get(field, {}))
         result.append((name, counts[kind], dict(items)))
     if entry.get("balcony_count"):
-        result.append(("Балкон 1", entry["balcony_count"], {}))
+        result.append((tr("Балкон 1", "Balcony 1"), entry["balcony_count"], {}))
     for number, kind in enumerate(MAZE_BRIDGE_TYPES, 1):
         count = entry.get("bridge_counts", {}).get(kind, 0)
         if count:
-            result.append((f"Мост {number}", count, {}))
+            result.append((tr("Мост {0}", "Bridge {0}").format(number), count, {}))
     return result
 
 
@@ -11852,7 +11870,7 @@ def _read_gui_build(process, updates):
             else:
                 log.append(line)
     if process.returncode or report is None:
-        raise RuntimeError("".join(log).strip() or "Нет результата сборки")
+        raise RuntimeError("".join(log).strip() or tr("Нет результата сборки", "No build output"))
     # Keep the exact files shown in the preview even if dist is rebuilt later.
     source = Path(report["path"])
     report["files"] = {name: (source / name).read_bytes() for name in report["files"]}
@@ -11861,7 +11879,7 @@ def _read_gui_build(process, updates):
 
 def _install_datapack(world: Path, files: dict[str, bytes]) -> Path:
     if not world.is_dir():
-        raise NotADirectoryError(f"Папка мира не найдена: {world}")
+        raise NotADirectoryError(tr("Папка мира не найдена: {0}", "World folder not found: {0}").format(world))
     destination = world / "datapacks" / NAMESPACE
     _write_files(destination, files)
     return destination
@@ -11878,7 +11896,7 @@ def _stats_table():
     from gi.repository import Gtk
 
     panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=8)
-    search = Gtk.SearchEntry(placeholder_text="Найти предмет")
+    search = Gtk.SearchEntry(placeholder_text=tr("Найти предмет", "Find item"))
     panel.pack_start(search, False, False, 0)
     grid = Gtk.Box()
     panel.pack_start(grid, True, True, 0)
@@ -11923,7 +11941,7 @@ def _stats_table():
             for column in view.get_columns():
                 view.remove_column(column)
         model = Gtk.ListStore(str, int, *([int] * len(names)))
-        for index, title in enumerate(["Помещение", "Шт.", *names]):
+        for index, title in enumerate([tr("Помещение", "Room"), tr("Шт.", "Qty."), *names]):
             cell = Gtk.CellRendererText(xpad=8, ypad=6, xalign=1 if index else 0)
             column = Gtk.TreeViewColumn(title, cell)
             if index < 2:
@@ -11964,9 +11982,9 @@ def _window_header(root):
         header.pack_start(Gtk.Image.new_from_pixbuf(icon))
 
     def show_help(action, parameter):
-        dialog = Gtk.Dialog(title="Справка Minotaurus", transient_for=root, modal=True)
+        dialog = Gtk.Dialog(title=tr("Справка Minotaurus", "Minotaurus help"), transient_for=root, modal=True)
         dialog.set_default_size(580, 510)
-        dialog.add_button("Закрыть", Gtk.ResponseType.CLOSE).grab_focus()
+        dialog.add_button(tr("Закрыть", "Close"), Gtk.ResponseType.CLOSE).grab_focus()
         scroll = Gtk.ScrolledWindow(vexpand=True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
@@ -11975,106 +11993,141 @@ def _window_header(root):
         if logo is not None:
             body.add(Gtk.Image.new_from_pixbuf(logo))
         sections = [
-            ("Генерация", "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, корзина удаляет план. "
-             "В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт "
-             f"(от {MAZE_MIN_ROOMS} до {gui_room_limit(GUI_MAX_FLOORS)} в зависимости от числа этажей). "
-             "На каждом этаже будет ровно одна спальня. "
-             "Ширина и длина библиотеки выбираются независимо из 5, 7, 9 и 11 блоков. "
-             "У нового плана сид копируется с панели. Изменения сида на панели действуют "
-             "на одну генерацию, в редакторе — сохраняются вместе с планом. "
-             "Для повторения планировки используйте тот же Seed "
-             "и настройки. Оставьте Seed пустым для случайного варианта. "
-             "Нажмите «Генерировать». Датапак сохранится в dist/minotaurus/. "
-             "Чтобы прервать сборку, нажмите «Остановить генерацию»."),
-            ("Тип лабиринта", "Справа от сида или названия плана выберите «Замок» (по умолчанию) "
-             "или «Подземелье». В подземелье этажи идут вниз от входа с шагом 7 блоков. "
-             "Окон нет, во дворах-лабиринтах растут грибы и капельники. "
-             "Над маяком до высоты Y=319 расчищается шахта шириной в один блок. "
-             "Выберите место без построек над подземельем."),
-            ("Настройки", "Отключите «Интерьер», чтобы убрать мебель, добычу, декор коридоров, "
-             "мелкие растения и грибы во дворах. Дверные проёмы останутся открытыми, покрытие дворов и дорожки сохранятся. "
-             "В замке ползунок «Заполнять» задаёт глубину заполнения пустот вниз от блока-якоря "
-             "под ногами игрока. При 0 заполнение отключено, при 1 кладка доходит до основания "
-             f"первого этажа. Максимальная глубина — {MAX_FILL_DEPTH} блока.\n"
-             "Кладка вниз отступает от стен на блок. Над полностью перекрытым помещением "
-             "кладка идёт вверх без отступа. По верхнему краю идут перевёрнутые ступени.\n"
-             "При закрытии окна программа запоминает настройки панели и выделение помещений. "
-             "При сохранении плана запоминаются сид и оформление."),
-            ("Монстры", "Включите «Добавить монстров», чтобы при постройке призвать монстров в комнатах, "
-             "в тупиковых коридорах, во дворах и на крышах. Внутри спален генератор монстров не призывает. "
-             "Естественное появление мобов сохраняется.\n"
-             "В плане выберите этаж и помещение, затем нажмите «+» в списке монстров. "
-             "Каждая строка — один монстр. Выберите его тип, затем в четвёртой колонке настройте характер, экипировку и атаки. "
-             "В режиме «Авто» характер зависит от помещения и типа монстра. Выберите «Обычный», чтобы оставить стандартные параметры. "
-             "Если список пуст, генератор подберёт монстров по типу помещения. "
-             "По умолчанию в кладовой появляется один зимогор с луком. В чаше фонтана появляются 1–5 утопленников. На стрельбище при автоматическом подборе появляются 3–5 скелетов с луками, "
-             "а в тренировочном зале — 2–5 скелетов с мечами. "
-             "При автоматическом подборе в каждой лаборатории появляется одна ведьма, а в лабиринте Минотавра — разоритель. Остальных участников рейда добавляют вручную.\n"
-             "У ведьмы и вызывателя можно добавить несколько атак. Для каждого броска "
-             "ведьма выбирает одно из отмеченных зелий. Удалите все атаки, чтобы "
-             "вернуть обычное поведение монстра."),
-            ("Добыча", "Если включён интерьер, справа от блока-якоря стоит сундук «Дары Минотавра». "
-             "В нём вы найдёте снаряжение и книгу «Песнь Минотавра» о вашем лабиринте.\n"
-             "По пути к выходу нужно пройти все дворы-лабиринты. "
-             "Вход в лабиринт Минотавра открывается кнопкой над дверью. Победите разорителя "
-             "в центре двора и поставьте по красному факелу на медные блоки над выходом "
-             "и над дверью сокровищницы. Без Минотавра факелы лежат в стартовом сундуке. "
-             "В одном из восьми двойных медных сундуков зала лежит звезда Незера.\n"
-             "Ищите рычаг для маяка в сундуках склада. Если складов нет, проверьте сундуки "
-             "сокровищницы. Установите рычаг снизу на алмазный блок потолка над пирамидой.\n"
-             "В каждой спальне у кровати лежит один щит, в оружейной — по одному "
-             "в каждом сундуке у стен. В библиотеке 5×5 лежит 1–3 бутылки опыта, в 11×11 — 10–12. "
-             "Чем больше площадь, тем выше обе границы. Выпейте бутылку, чтобы получить "
-             "один уровень. В центре каждой библиотеки стоит стол зачарования. "
-             "Сила стола растёт с площадью. Уровень 30 доступен только в библиотеках "
-             "9×11, 11×9 и 11×11. Призванные монстры оставляют драгоценность и свою "
-             "экипировку с чарами и остатком прочности 2–10%. Скелеты и зимогоры также оставляют 1–9 стрел. "
-             "При удалении лабиринта через <tt>demaze</tt> добыча с монстров не выпадает."),
-            ("3D-превью и статистика", "Сдвигайте модель левой кнопкой мыши, вращайте правой. Сдвиг меняет точку вращения. Меняйте "
-             "масштаб колёсиком. Двойной щелчок левой кнопкой сбрасывает вид. В меню «Выделить помещения» можно отметить несколько "
-             "типов сразу. Зелёная стрелка показывает вход, оранжевая — выход, синяя — выход на крышу. "
-             "В списке «Все этажи» выберите этаж, чтобы увидеть его вход и выход и приглушить остальные этажи. Между этажами стрелки указывают на проёмы лестниц. Подземелье открывается в режиме «Внутри». "
-             "В режиме «Внутри» включите «Освещение», чтобы увидеть свет от факелов и фонарей. "
-             "Отметьте «Монстры, ловушки и сундуки», чтобы найти ловушки и осмотреть добычу. "
-             "Наведите указатель на сундук или монстра для подробностей. Щелчок закрепляет подсказку, Esc закрывает её. "
-             "На вкладке «Статистика» нажмите заголовок столбца для сортировки."),
-            ("Установка", "Выберите папку мира кнопкой с иконкой папки. "
-             "Если в ней нет файла <tt>level.dat</tt>, программа попросит подтвердить выбор. "
-             "После генерации "
-             "нажмите «Инсталлировать». В мир будет скопирован лабиринт с превью. "
-             "Если изменили настройки, сначала повторите генерацию."),
-            ("Команды в Minecraft", "После установки выполните <tt>/reload</tt>. "
-             "Выберите свободное место и повернитесь в сторону строительства.\n"
-             f"<tt>/function {NAMESPACE}:{FUNCTION_NAME}</tt> — построить лабиринт.\n"
-             f"<tt>/function {NAMESPACE}:{DEMAZE_FUNCTION_NAME}</tt> — удалить лабиринт "
-             "с той же точки и при том же направлении взгляда. Удаление не восстанавливает "
-             "прежние блоки мира."),
-            ("Траблшутинг",
-             "<b>Не получается задать нужное число комнат</b>\n"
-             f"На 1–2 этажах можно задать до {gui_room_limit(2)} комнат на весь лабиринт. "
-             f"С третьего этажа предел растёт на 15 комнат за этаж до {GUI_BASE_ROOM_LIMIT}. "
-             "Для 33, 34 и 35 этажей предел составляет 103, 106 и 109 комнат соответственно. "
-             "В режиме «Случайно» итог может быть больше заданного минимума из-за обязательных комнат.\n"
-             f"В режиме «План» на одном этаже допускается до {gui_room_limit(1)} комнат, "
-             f"из них не более {MAX_LIBRARIES_PER_FLOOR} библиотек. Если превышен предел этажа, "
-             "перенесите часть комнат на другой этаж.\n\n"
-             "<b>Не удалось разместить комнаты или совместить этажи</b>\n"
-             "Нажмите «Продолжить», чтобы проверить новые варианты с тем же Seed "
-             "и сохранить найденные планы. Если поиск снова не удался, нажмите «Отмена», "
-             "смените Seed или уменьшите число комнат на проблемных этажах и запустите генерацию заново.\n\n"
-             "<b>Предупреждение о превышении лимита операций</b>\n"
-             f"Стандартный лимит на один вызов функции — {COMMAND_LIMIT} операций. "
-             "При запуске и изменении настроек в строке состояния появляется прогноз числа операций. "
-             "После успешной сборки прогноз скрывается. Проверьте оценки "
-             "для <tt>maze</tt> и <tt>demaze</tt>. При превышении лимита строительство "
-             "или удаление может прерваться.\n"
-             "Если Seed пуст, укажите число, чтобы генератор заранее выбрал декор. "
-             "Установите «Заполнять» на 0 и повторите генерацию. "
-             "Если превышение осталось, уменьшите число этажей или комнат.\n\n"
-             "<b>Лабиринт не помещается по высоте</b>\n"
-             f"В обычном мире при старте на Y=64 можно выбрать до {GUI_MAX_FLOORS} этажей замка. "
-             f"Каждый следующий этаж добавляет {FLOOR_HEIGHT} блоков высоты. "
-             "Для подземелья оставьте ещё 5 блоков под полом последнего этажа до нижней границы мира."),
+            (tr("Генерация", "Generation"), tr(
+                "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, "
+                "корзина удаляет план. В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт"
+                " (от {0} до {1} в зависимости от числа этажей). На каждом этаже будет ровно одна спальня. Ширина"
+                " и длина библиотеки выбираются независимо из 5, 7, 9 и 11 блоков. У нового плана сид копируется "
+                "с панели. Изменения сида на панели действуют на одну генерацию, в редакторе — сохраняются вместе"
+                " с планом. Для повторения планировки используйте тот же Seed и настройки. Оставьте Seed пустым "
+                "для случайного варианта. Нажмите «Генерировать». Датапак сохранится в dist/minotaurus/. Чтобы "
+                "прервать сборку, нажмите «Остановить генерацию».",
+                "Choose Plan to use a saved layout. Use + to add a plan, the pencil to edit it or the trash icon "
+                "to delete it. In Random mode choose the floor count and minimum number of rooms ({0}–{1}, "
+                "depending on floor count). Each floor has one bedroom. Library width and length are chosen "
+                "independently from 5, 7, 9 and 11 blocks. New plans inherit the current seed. Change it in the "
+                "editor to save it permanently or on the panel for one build. Reuse the same settings and seed to"
+                " repeat a layout, or clear the seed for a random one. Click Generate to write the pack to "
+                "dist/minotaurus/. Click Stop generation to cancel.").format(MAZE_MIN_ROOMS, gui_room_limit(GUI_MAX_FLOORS))),
+            (tr("Тип лабиринта", "Maze type"), tr(
+                "Справа от сида или названия плана выберите «Замок» (по умолчанию) или «Подземелье». В подземелье"
+                " этажи идут вниз от входа с шагом 7 блоков. Окон нет, во дворах-лабиринтах растут грибы и "
+                "капельники. Над маяком до высоты Y=319 расчищается шахта шириной в один блок. Выберите место без"
+                " построек над подземельем.",
+                "Choose Castle (default) or Dungeon next to the seed or plan name. Dungeon floors descend 7 "
+                "blocks at a time from the entrance. They have no windows and feature mushrooms and dripstone in "
+                "maze courtyards. The beacon clears a one-block shaft up to Y=319. Keep the area above it clear "
+                "of buildings.")),
+            (tr("Настройки", "Settings"), tr(
+                "Отключите «Интерьер», чтобы убрать мебель, добычу, декор коридоров, мелкие растения и грибы во "
+                "дворах. Дверные проёмы останутся открытыми, покрытие дворов и дорожки сохранятся. В замке "
+                "ползунок «Заполнять» задаёт глубину заполнения пустот вниз от блока-якоря под ногами игрока. При"
+                " 0 заполнение отключено, при 1 кладка доходит до основания первого этажа. Максимальная глубина —"
+                " {0} блока.\nКладка вниз отступает от стен на блок. Над полностью перекрытым помещением кладка "
+                "идёт вверх без отступа. По верхнему краю идут перевёрнутые ступени.\nПри закрытии окна программа "
+                "запоминает настройки панели и выделение помещений. При сохранении плана запоминаются сид и "
+                "оформление.",
+                "Turn off Interior to omit furniture, loot, corridor decorations, small plants and mushrooms. "
+                "Doorways stay open and paths remain. In castles, Fill sets the depth below the anchor under your"
+                " feet. Zero disables fill, 1 reaches the first floor base and the maximum is {0} blocks. "
+                "Downward fill is inset one block from walls. Upward fill above fully covered rooms is flush with"
+                " walls, with upside-down stairs along the top.\nPanel settings and highlights are saved on exit. "
+                "Plans store their own seed and materials.").format(MAX_FILL_DEPTH)),
+            (tr("Монстры", "Mobs"), tr(
+                "Включите «Добавить монстров», чтобы при постройке призвать монстров в комнатах, в тупиковых "
+                "коридорах, во дворах и на крышах. Внутри спален генератор монстров не призывает. Естественное "
+                "появление мобов сохраняется.\nВ плане выберите этаж и помещение, затем нажмите «+» в списке "
+                "монстров. Каждая строка — один монстр. Выберите его тип, затем в четвёртой колонке настройте "
+                "характер, экипировку и атаки. В режиме «Авто» характер зависит от помещения и типа монстра. "
+                "Выберите «Обычный», чтобы оставить стандартные параметры. Если список пуст, генератор подберёт "
+                "монстров по типу помещения. По умолчанию в кладовой появляется один зимогор с луком. В чаше "
+                "фонтана появляются 1–5 утопленников. На стрельбище при автоматическом подборе появляются 3–5 "
+                "скелетов с луками, а в тренировочном зале — 2–5 скелетов с мечами. При автоматическом подборе в "
+                "каждой лаборатории появляется одна ведьма, а в лабиринте Минотавра — разоритель. Остальных "
+                "участников рейда добавляют вручную.\nУ ведьмы и вызывателя можно добавить несколько атак. Для "
+                "каждого броска ведьма выбирает одно из отмеченных зелий. Удалите все атаки, чтобы вернуть "
+                "обычное поведение монстра.",
+                "Enable Add mobs to summon monsters when the maze is built. Natural spawning still follows "
+                "Minecraft rules. Select a room in the plan editor, then add mobs and choose their gear, attacks "
+                "and traits. Bedrooms have no summoned mobs. Select Automatic for room-specific behavior. Witches"
+                " can use several potion effects. Evokers can attack with fangs or summon vexes. Placement "
+                "depends on free space.")),
+            (tr("Добыча", "Loot"), tr(
+                "Если включён интерьер, справа от блока-якоря стоит сундук «Дары Минотавра». В нём вы найдёте "
+                "снаряжение и книгу «Песнь Минотавра» о вашем лабиринте.\nПо пути к выходу нужно пройти все дворы-"
+                "лабиринты. Вход в лабиринт Минотавра открывается кнопкой над дверью. Победите разорителя в "
+                "центре двора и поставьте по красному факелу на медные блоки над выходом и над дверью "
+                "сокровищницы. Без Минотавра факелы лежат в стартовом сундуке. В одном из восьми двойных медных "
+                "сундуков зала лежит звезда Незера.\nИщите рычаг для маяка в сундуках склада. Если складов нет, "
+                "проверьте сундуки сокровищницы. Установите рычаг снизу на алмазный блок потолка над пирамидой.\nВ"
+                " каждой спальне у кровати лежит один щит, в оружейной — по одному в каждом сундуке у стен. В "
+                "библиотеке 5×5 лежит 1–3 бутылки опыта, в 11×11 — 10–12. Чем больше площадь, тем выше обе "
+                "границы. Выпейте бутылку, чтобы получить один уровень. В центре каждой библиотеки стоит стол "
+                "зачарования. Сила стола растёт с площадью. Уровень 30 доступен только в библиотеках 9×11, 11×9 и"
+                " 11×11. Призванные монстры оставляют драгоценность и свою экипировку с чарами и остатком "
+                "прочности 2–10%. Скелеты и зимогоры также оставляют 1–9 стрел. При удалении лабиринта через "
+                "<tt>demaze</tt> добыча с монстров не выпадает.",
+                "With Interior enabled, a supply chest appears to the right of the entrance anchor. Explore rooms"
+                " for supplies and equipment. Look for the treasury on the last floor. Use the Statistics tab to "
+                "check item counts and the 3D preview to inspect individual chests and possible traps.")),
+            (tr("3D-превью и статистика", "3D preview and statistics"), tr(
+                "Сдвигайте модель левой кнопкой мыши, вращайте правой. Сдвиг меняет точку вращения. Меняйте "
+                "масштаб колёсиком. Двойной щелчок левой кнопкой сбрасывает вид. В меню «Выделить помещения» "
+                "можно отметить несколько типов сразу. Зелёная стрелка показывает вход, оранжевая — выход, синяя "
+                "— выход на крышу. В списке «Все этажи» выберите этаж, чтобы увидеть его вход и выход и "
+                "приглушить остальные этажи. Между этажами стрелки указывают на проёмы лестниц. Подземелье "
+                "открывается в режиме «Внутри». В режиме «Внутри» включите «Освещение», чтобы увидеть свет от "
+                "факелов и фонарей. Отметьте «Монстры, ловушки и сундуки», чтобы найти ловушки и осмотреть "
+                "добычу. Наведите указатель на сундук или монстра для подробностей. Щелчок закрепляет подсказку, "
+                "Esc закрывает её. На вкладке «Статистика» нажмите заголовок столбца для сортировки.",
+                "Drag with the left mouse button to pan or the right button to rotate. Scroll to zoom. Select a "
+                "floor or highlight rooms to inspect the layout. Inside hides nearby walls. Enable Mobs, traps "
+                "and chests and hover over a marker to see details. Click to pin the tooltip and press Esc to "
+                "close it. Click a column heading in Statistics to sort.")),
+            (tr("Установка", "Installation"), tr(
+                "Выберите папку мира кнопкой с иконкой папки. Если в ней нет файла <tt>level.dat</tt>, программа "
+                "попросит подтвердить выбор. После генерации нажмите «Инсталлировать». В мир будет скопирован "
+                "лабиринт с превью. Если изменили настройки, сначала повторите генерацию.",
+                "Use the folder button to choose a world. Confirm your choice if level.dat is missing. After "
+                "generation, click Install to copy the previewed maze into the world. Generate again after "
+                "changing settings.")),
+            (tr("Команды в Minecraft", "Minecraft commands"), tr(
+                "После установки выполните <tt>/reload</tt>. Выберите свободное место и повернитесь в сторону "
+                "строительства.\n<tt>/function {0}:{1}</tt> — построить лабиринт.\n<tt>/function {2}:{3}</tt> — "
+                "удалить лабиринт с той же точки и при том же направлении взгляда. Удаление не восстанавливает "
+                "прежние блоки мира.",
+                "Run <tt>/reload</tt> after installation. Stand in an open area facing the direction you want to "
+                "build.\n<tt>/function {0}:{1}</tt> builds the maze.\n<tt>/function {2}:{3}</tt> removes it from "
+                "the same position and direction. Removal does not restore overwritten blocks.").format(NAMESPACE, FUNCTION_NAME, NAMESPACE, DEMAZE_FUNCTION_NAME)),
+            (tr("Траблшутинг", "Troubleshooting"),
+             tr(
+                 "<b>Не получается задать нужное число комнат</b>\nНа 1–2 этажах можно задать до {0} комнат на весь"
+                 " лабиринт. С третьего этажа предел растёт на 15 комнат за этаж до {1}. Для 33, 34 и 35 этажей "
+                 "предел составляет 103, 106 и 109 комнат соответственно. В режиме «Случайно» итог может быть "
+                 "больше заданного минимума из-за обязательных комнат.\nВ режиме «План» на одном этаже допускается "
+                 "до {2} комнат, из них не более {3} библиотек. Если превышен предел этажа, перенесите часть "
+                 "комнат на другой этаж.\n\n<b>Не удалось разместить комнаты или совместить этажи</b>\nНажмите "
+                 "«Продолжить», чтобы проверить новые варианты с тем же Seed и сохранить найденные планы. Если "
+                 "поиск снова не удался, нажмите «Отмена», смените Seed или уменьшите число комнат на проблемных "
+                 "этажах и запустите генерацию заново.\n\n<b>Предупреждение о превышении лимита операций</b>\n"
+                 "Стандартный лимит на один вызов функции — {4} операций. При запуске и изменении настроек в "
+                 "строке состояния появляется прогноз числа операций. После успешной сборки прогноз скрывается. "
+                 "Проверьте оценки для <tt>maze</tt> и <tt>demaze</tt>. При превышении лимита строительство или "
+                 "удаление может прерваться.\nЕсли Seed пуст, укажите число, чтобы генератор заранее выбрал декор. "
+                 "Установите «Заполнять» на 0 и повторите генерацию. Если превышение осталось, уменьшите число "
+                 "этажей или комнат.\n\n<b>Лабиринт не помещается по высоте</b>\nВ обычном мире при старте на Y=64 "
+                 "можно выбрать до {5} этажей замка. Каждый следующий этаж добавляет {6} блоков высоты. Для "
+                 "подземелья оставьте ещё 5 блоков под полом последнего этажа до нижней границы мира.",
+                 "<b>Room limits</b>\nOne or two floors allow up to {0} rooms in total. Each additional floor adds "
+                 "15 up to {1}. Floors 33–35 allow 103, 106 and 109 rooms respectively. Required rooms can "
+                 "increase the total in Random mode. In Plan mode, each floor allows {2} rooms including up to {3}"
+                 " libraries. Move extra rooms to another floor.\n\n<b>Rooms or floors do not fit</b>\nClick Continue"
+                 " to keep working layouts and try more combinations with the same seed. If needed, cancel and "
+                 "change the seed or use fewer rooms.\n\n<b>Operation limit</b>\nMinecraft may interrupt maze or "
+                 "demaze above {4} operations per call. Check both estimates. Set a seed, set Fill to 0 and "
+                 "regenerate. Reduce floors or rooms if necessary.\n\n<b>Height limit</b>\nAt Y=64 a standard world "
+                 "fits up to {5} castle floors. Each extra floor adds {6} blocks. Allow five blocks below the "
+                 "lowest dungeon floor.").format(gui_room_limit(2), GUI_BASE_ROOM_LIMIT, gui_room_limit(1), MAX_LIBRARIES_PER_FLOOR, COMMAND_LIMIT, GUI_MAX_FLOORS, FLOOR_HEIGHT)),
         ]
         for title, text in sections:
             label = Gtk.Label(xalign=0, wrap=True, selectable=True, max_width_chars=66)
@@ -12087,10 +12140,9 @@ def _window_header(root):
     def show_about(action, parameter):
         dialog = Gtk.AboutDialog(
             transient_for=root, modal=True, program_name="Minotaurus", version=VERSION,
-            comments=f"Генератор лабиринтов для Minecraft Java {MC_VERSION}\n"
-                     f"Формат датапака {PACK_FORMAT}",
+            comments=tr("Генератор лабиринтов для Minecraft Java {0}\nФормат датапака {1}", "Maze generator for Minecraft Java {0}\nDatapack format {1}").format(MC_VERSION, PACK_FORMAT),
         )
-        dialog.set_title("О программе Minotaurus")
+        dialog.set_title(tr("О программе Minotaurus", "About Minotaurus"))
         if logo is not None:
             dialog.set_logo(logo)
         else:
@@ -12102,8 +12154,8 @@ def _window_header(root):
     root.insert_action_group("win", actions)
     menu = Gio.Menu()
     for name, label, callback in (
-        ("help", "Справка", show_help),
-        ("about", "О программе", show_about),
+        ("help", tr("Справка", "Help"), show_help),
+        ("about", tr("О программе", "About"), show_about),
     ):
         action = Gio.SimpleAction.new(name, None)
         action.connect("activate", callback)
@@ -12113,7 +12165,7 @@ def _window_header(root):
             entry.set_attribute_value("accel", GLib.Variant("s", "F1"))
         menu.append_item(entry)
 
-    button = Gtk.MenuButton(tooltip_text="Главное меню", use_popover=True)
+    button = Gtk.MenuButton(tooltip_text=tr("Главное меню", "Main menu"), use_popover=True)
     button.set_image(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
     button.set_menu_model(menu)
     header.pack_end(button)
@@ -12132,27 +12184,28 @@ def _window_header(root):
 def _confirm_more_passes(Gtk, root, missing, extra):
     if isinstance(missing, str):
         return _confirm_action(
-            Gtk, root, "Продолжить поиск планировки для двора «Заросший»?",
-            f"{missing}\n\nДополнительных проходов — {extra}.",
-            "Продолжить", cancel="Собрать как есть",
+            Gtk, root, tr("Продолжить поиск планировки для двора «Заросший»?", "Keep looking for an “Overgrown” courtyard layout?"),
+            tr("{0}\n\nДополнительных проходов — {1}.", "{0}\n\nExtra passes: {1}.").format(missing, extra),
+            tr("Продолжить", "Continue"), cancel=tr("Собрать как есть", "Build as is"),
         )
     if missing is None:
         return _confirm_action(
-            Gtk, root, "Не удалось разместить выход на крышу. Продолжить поиск?",
-            f"Дополнительных проходов — {extra}. Сид и состав комнат сохранятся. "
-            "Можно собрать уже найденный лабиринт без выхода на крышу.",
-            "Продолжить", cancel="Собрать без выхода",
+            Gtk, root, tr("Не удалось разместить выход на крышу. Продолжить поиск?", "No room for a roof exit. Keep searching?"),
+            tr(
+                "Дополнительных проходов — {0}. Сид и состав комнат сохранятся. Можно собрать уже найденный "
+                "лабиринт без выхода на крышу.",
+                "Extra passes: {0}. The seed and room list will stay the same.").format(extra),
+            tr("Продолжить", "Continue"), cancel=tr("Собрать без выхода", "Build without exit"),
         )
     if missing:
         levels = ", ".join(map(str, missing))
-        reason = f"Не удалось разместить комнаты. Этажи без плана — {levels}."
+        reason = tr("Не удалось разместить комнаты. Этажи без плана — {0}.", "Could not place rooms on floors {0}.").format(levels)
     else:
-        reason = "Не удалось совместить этажи лабиринта."
+        reason = tr("Не удалось совместить этажи лабиринта.", "Could not align the maze floors.")
     return _confirm_action(
-        Gtk, root, "Продолжить поиск планировки?",
-        f"{reason}\n\nДополнительных проходов — {extra}. "
-        "Настройки и уже найденные планы сохранятся.",
-        "Продолжить",
+        Gtk, root, tr("Продолжить поиск планировки?", "Keep looking for a layout?"),
+        tr("{0}\n\nДополнительных проходов — {1}. Настройки и уже найденные планы сохранятся.", "{0}\n\nExtra passes: {1}. Settings and completed layouts will be kept.").format(reason, extra),
+        tr("Продолжить", "Continue"),
     )
 
 
@@ -12160,10 +12213,13 @@ def _confirm_generation(Gtk, root, estimate):
     if estimate <= COMMAND_LIMIT:
         return True
     return _confirm_action(
-        Gtk, root, "Начать генерацию несмотря на риск превышения лимита?",
-        f"Для строительства ожидается около {estimate} операций при лимите {COMMAND_LIMIT}. "
-        "Minecraft может прервать строительство. После генерации команды будут проверены повторно.",
-        "Генерировать",
+        Gtk, root, tr("Начать генерацию несмотря на риск превышения лимита?", "Generate despite the risk of exceeding the limit?"),
+        tr(
+            "Для строительства ожидается около {0} операций при лимите {1}. Minecraft может прервать "
+            "строительство. После генерации команды будут проверены повторно.",
+            "Building will take about {0} operations. The limit is {1}. Minecraft may stop construction. "
+            "Commands will be checked again after generation.").format(estimate, COMMAND_LIMIT),
+        tr("Генерировать", "Generate"),
     )
 
 
@@ -12171,10 +12227,9 @@ def _confirm_world_folder(Gtk, root, folder):
     if (folder / "level.dat").is_file():
         return True
     return _confirm_action(
-        Gtk, root, "Папка не похожа на мир Minecraft",
-        f"В папке {folder} нет файла level.dat.\n\n"
-        "Всё равно использовать эту папку для установки датапака?",
-        "Использовать папку",
+        Gtk, root, tr("Папка не похожа на мир Minecraft", "This folder may not be a Minecraft world"),
+        tr("В папке {0} нет файла level.dat.\n\nВсё равно использовать эту папку для установки датапака?", "No level.dat found in {0}.\n\nUse this folder anyway?").format(folder),
+        tr("Использовать папку", "Use folder"),
     )
 
 
@@ -12183,12 +12238,12 @@ def _confirm_install(Gtk, root, operations, folder):
     if not warning:
         return True
     return _confirm_action(
-        Gtk, root, "Установить датапак несмотря на превышение лимита?",
-        f"{summary}\n{warning}\n\nПапка мира\n{folder}", "Установить",
+        Gtk, root, tr("Установить датапак несмотря на превышение лимита?", "Install the datapack despite exceeding the limit?"),
+        tr("{0}\n{1}\n\nПапка мира\n{2}", "{0}\n{1}\n\nWorld folder\n{2}").format(summary, warning, folder), tr("Установить", "Install"),
     )
 
 
-def _confirm_action(Gtk, root, title, message, action, *, cancel="Отмена"):
+def _confirm_action(Gtk, root, title, message, action, *, cancel=tr("Отмена", "Cancel")):
     dialog = Gtk.MessageDialog(
         transient_for=root, modal=True, destroy_with_parent=True,
         message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.NONE,
@@ -12216,12 +12271,12 @@ DEFAULT_GUI_SEED = 42
 
 
 APPEARANCE_FIELDS = {
-    "structure": ("Тип", {"castle": "Замок", "dungeon": "Подземелье"}),
-    "color": ("Цвет декора", {"random": "Случайный", **BANNER_COLOR_NAMES}),
-    "wall": ("Стены", WALL_BLOCKS),
-    "floor_block": ("Пол", FLOOR_BLOCKS),
-    "wood": ("Дерево декора", WOOD_TYPES),
-    "stairs": ("Ступени лестниц", STAIR_MATERIALS),
+    "structure": (tr("Тип", "Type"), {"castle": tr("Замок", "Castle"), "dungeon": tr("Подземелье", "Dungeon")}),
+    "color": (tr("Цвет декора", "Decor color"), {"random": tr("Случайный", "Random"), **BANNER_COLOR_NAMES}),
+    "wall": (tr("Стены", "Walls"), WALL_BLOCKS),
+    "floor_block": (tr("Пол", "Floor"), FLOOR_BLOCKS),
+    "wood": (tr("Дерево декора", "Decor wood"), WOOD_TYPES),
+    "stairs": (tr("Ступени лестниц", "Stair material"), STAIR_MATERIALS),
 }
 
 
@@ -12253,9 +12308,9 @@ def _appearance_controls(Gtk, values, seed, seed_label, *, title=None, columns=1
         else:
             attach(index, label, combo)
         selectors[option] = combo
-    selectors["wood"].set_tooltip_text("Порода дерева для дверей, мебели и других деталей декора")
+    selectors["wood"].set_tooltip_text(tr("Порода дерева для дверей, мебели и других деталей декора", "Wood for doors, furniture and decorations"))
     selectors["stairs"].set_tooltip_text(
-        "Внутри по умолчанию используется дуб. На крыше ступени всегда из материала стен."
+        tr("Внутри по умолчанию используется дуб. На крыше ступени всегда из материала стен.", "Indoor stairs use oak by default. Roof stairs always match the wall material.")
     )
     return materials, selectors, first
 
@@ -12286,7 +12341,7 @@ class SavedRoomPlan:
         for key, (label, choices) in APPEARANCE_FIELDS.items():
             value = getattr(self, key)
             if not isinstance(value, str) or value not in choices:
-                raise ValueError(f"Недопустимое значение поля «{label}»")
+                raise ValueError(tr("Недопустимое значение поля «{0}»", "Invalid value for “{0}”").format(label))
 
     @property
     def seed_text(self):
@@ -12299,13 +12354,13 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
     except FileNotFoundError:
         return {}, None
     if isinstance(data, list):  # Старый формат с одним планом.
-        data = {"plans": {"План 1": data}, "selected": "План 1"}
+        data = {"plans": {tr("План 1", "Plan 1"): data}, "selected": tr("План 1", "Plan 1")}
     if not isinstance(data, dict) or not isinstance(data.get("plans"), dict):
-        raise ValueError("Неверный формат списка планов")
+        raise ValueError(tr("Неверный формат списка планов", "Invalid plan list format"))
     plans = {}
     for name, plan in data["plans"].items():
         if not name.strip():
-            raise ValueError("Пустое название плана")
+            raise ValueError(tr("Пустое название плана", "Empty plan name"))
         seed = DEFAULT_GUI_SEED
         appearance = {}
         expansion = []
@@ -12328,7 +12383,7 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
             seed = plan.get("seed", DEFAULT_GUI_SEED)
             plan = plan.get("floors")
         if seed is not None and type(seed) is not int:
-            raise ValueError(f"Неверный сид плана «{name}»")
+            raise ValueError(tr("Неверный сид плана «{0}»", "Invalid seed in plan “{0}”").format(name))
         # В старых сохранённых планах стороны 6, 8 и 10 уменьшаем на один блок.
         if isinstance(plan, list):
             for rows in plan:
@@ -12370,7 +12425,7 @@ def _load_gui_settings(path: Path) -> dict:
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError) as error:
-        print(f"Не удалось загрузить настройки — {error}", file=sys.stderr)
+        print(tr("Не удалось загрузить настройки — {0}", "Could not load settings — {0}").format(error), file=sys.stderr)
         data = {}
     if not isinstance(data, dict):
         data = {}
@@ -12489,9 +12544,9 @@ class _PlanColumn:
         self.box.add(overlay)
         self.bar = Gtk.Box(spacing=3)
         self.box.add(self.bar)
-        self.add = self.button(Gtk, "list-add", "Добавить", action)
-        self.copy = self.button(Gtk, "edit-copy", "Скопировать", action)
-        self.remove = self.button(Gtk, "edit-delete", "Удалить", action)
+        self.add = self.button(Gtk, "list-add", tr("Добавить", "Add"), action)
+        self.copy = self.button(Gtk, "edit-copy", tr("Скопировать", "Copy"), action)
+        self.remove = self.button(Gtk, "edit-delete", tr("Удалить", "Delete"), action)
         self.details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.box.add(self.details)
 
@@ -12620,7 +12675,7 @@ def _plan_columns(Gtk, plan):
         show_floors(edit(levels, button, floors, list))
 
     def show_floors(index):
-        levels.fill([f"Этаж {i}" for i in range(1, len(floors) + 1)], index,
+        levels.fill([tr("Этаж {0}", "Floor {0}").format(i) for i in range(1, len(floors) + 1)], index,
                     minimum=1, maximum=GUI_MAX_FLOORS)
         show_rooms()
 
@@ -12651,7 +12706,7 @@ def _plan_columns(Gtk, plan):
                 monster.adapt(kind)
             show_rooms(row.get_index())
 
-        button = picker(rooms, row, "Тип помещения", kinds, room.kind, change_kind)
+        button = picker(rooms, row, tr("Тип помещения", "Room type"), kinds, room.kind, change_kind)
         line.attach(button, 0, 0, 5, 1)
         label = Gtk.Label()
         line.attach(label, 5, 0, 2, 1)
@@ -12661,7 +12716,7 @@ def _plan_columns(Gtk, plan):
         line.attach(slot, 7, 0, 3, 1)
 
         def show_size(size):
-            label.set_text(f"{size[0]} × {size[1]}" if size else "Случайный")
+            label.set_text(f"{size[0]} × {size[1]}" if size else tr("Случайный", "Random"))
 
         show_size(sizes[0] if len(sizes) == 1 else room.size)
         if len(sizes) == 1:
@@ -12669,7 +12724,7 @@ def _plan_columns(Gtk, plan):
 
         options = [None, *sizes]
         slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, len(sizes), 1)
-        slider.get_accessible().set_name(f"{name} — размер в блоках")
+        slider.get_accessible().set_name(tr("{0} — размер в блоках", "{0} — size in blocks").format(name))
         slider.set_draw_value(False)
         slider.set_round_digits(0)
         slider.set_value(options.index(room.size))
@@ -12689,7 +12744,7 @@ def _plan_columns(Gtk, plan):
 
     def show_rooms(index=0):
         rows = floors[levels.index]
-        rooms.fill([room_row(row) for row in rows], index, hint="Нет комнат")
+        rooms.fill([room_row(row) for row in rows], index, hint=tr("Нет комнат", "No rooms"))
         show_room()
 
     def current_room():
@@ -12697,7 +12752,7 @@ def _plan_columns(Gtk, plan):
 
     def show_room():
         if rooms.index < 0:
-            monsters.fill([], enabled=False, hint="Выберите комнату")
+            monsters.fill([], enabled=False, hint=tr("Выберите комнату", "Select a room"))
             show_monster()
         else:
             show_monsters()
@@ -12713,7 +12768,7 @@ def _plan_columns(Gtk, plan):
             monster.adapt(current_room().kind)
             show_monsters(row.get_index())
 
-        button = picker(monsters, row, "Тип монстра", MONSTER_LABELS, monster.kind, change_kind)
+        button = picker(monsters, row, tr("Тип монстра", "Mob type"), MONSTER_LABELS, monster.kind, change_kind)
         button.set_halign(Gtk.Align.START)
         row.add(button)
         return row
@@ -12722,7 +12777,7 @@ def _plan_columns(Gtk, plan):
         room = current_room()
         allowed = room.kind != "bedroom"
         entries = room.monsters if allowed else []
-        hint = "Случайные" if allowed else "Без монстров"
+        hint = tr("Случайные", "Random") if allowed else tr("Без монстров", "No mobs")
         monsters.fill([monster_row(m) for m in entries], index, hint=hint)
         monsters.bar.set_sensitive(allowed)
         show_monster()
@@ -12731,11 +12786,11 @@ def _plan_columns(Gtk, plan):
         gear.clear_details()
         if monsters.index < 0:
             automatic = rooms.index >= 0 and current_room().kind != "bedroom"
-            gear.fill([], enabled=False, hint="Случайное" if automatic else "Выберите монстра")
+            gear.fill([], enabled=False, hint=tr("Случайное", "Random") if automatic else tr("Выберите монстра", "Select a mob"))
             return
         show_gear()
 
-    gear_titles = {"weapon": "Оружие", "armor": "Броня", "trait": "Характер"}
+    gear_titles = {"weapon": tr("Оружие", "Weapon"), "armor": tr("Броня", "Armor"), "trait": tr("Характер", "Trait")}
 
     def gear_data():
         room = current_room()
@@ -12753,7 +12808,7 @@ def _plan_columns(Gtk, plan):
             slots["armor"] = armor
             if mob.armor != "none":
                 values["armor"] = mob.armor
-        slots["trait"] = dict(TRAITS, auto="Авто · " + TRAITS[_default_trait(room.kind, mob.kind)])
+        slots["trait"] = dict(TRAITS, auto=tr("Авто · ", "Auto · ") + TRAITS[_default_trait(room.kind, mob.kind)])
         values["trait"] = mob.trait
         return mob, slots, values
 
@@ -12773,7 +12828,7 @@ def _plan_columns(Gtk, plan):
     def show_gear(index=0):
         mob, slots, values = gear_data()
         gear.fill([gear_row(key, slots[key], value) for key, value in values.items()],
-                  index, enabled=bool(slots), hint="Без снаряжения")
+                  index, enabled=bool(slots), hint=tr("Без снаряжения", "No equipment"))
         gear.add.set_sensitive(len(values) < len(slots))
         paste.set_sensitive(clipboard is not None and clipboard[1] in slots.get(clipboard[0], {}))
         select_gear()
@@ -12782,9 +12837,9 @@ def _plan_columns(Gtk, plan):
         gear.clear_details()
         mob, slots, values = gear_data()
         if mob.kind in CASTER_ATTACKS:
-            title = "Зелья" if mob.kind == "witch" else "Заклинания"
+            title = tr("Зелья", "Potions") if mob.kind == "witch" else tr("Заклинания", "Spells")
             if mob.weapon == "none":
-                title += " · автоматически"
+                title += tr(" · автоматически", " · automatic")
             gear.details.add(Gtk.Label(label=title, xalign=0))
             gear.details.show_all()
         if gear.index < 0:
@@ -12829,11 +12884,11 @@ def _plan_columns(Gtk, plan):
             else:
                 set_gear(slot, "none")
 
-    levels = _PlanColumn(Gtk, "Этажи", 135, show_rooms, edit_floor)
-    rooms = _InlinePlanColumn(Gtk, "Комнаты и дворы", 425, show_room, edit_room)
-    monsters = _InlinePlanColumn(Gtk, "Монстры", 185, show_monster, edit_monster)
-    gear = _InlinePlanColumn(Gtk, "Снаряжение, атаки и характер", 275, select_gear, edit_gear)
-    paste = gear.button(Gtk, "edit-paste", "Вставить", edit_gear)
+    levels = _PlanColumn(Gtk, tr("Этажи", "Floors"), 135, show_rooms, edit_floor)
+    rooms = _InlinePlanColumn(Gtk, tr("Комнаты и дворы", "Rooms and courtyards"), 425, show_room, edit_room)
+    monsters = _InlinePlanColumn(Gtk, tr("Монстры", "Mobs"), 185, show_monster, edit_monster)
+    gear = _InlinePlanColumn(Gtk, tr("Снаряжение, атаки и характер", "Equipment, attacks and traits"), 275, select_gear, edit_gear)
+    paste = gear.button(Gtk, "edit-paste", tr("Вставить", "Paste"), edit_gear)
     columns = Gtk.Box(spacing=12)
     details = Gtk.SizeGroup.new(Gtk.SizeGroupMode.VERTICAL)
     for column in (levels, rooms, monsters, gear):
@@ -12846,7 +12901,7 @@ def _plan_columns(Gtk, plan):
 def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
     from gi.repository import Gdk
 
-    dialog = Gtk.Dialog(title="План комнат и дворов", transient_for=root, modal=True,
+    dialog = Gtk.Dialog(title=tr("План комнат и дворов", "Room and courtyard plan"), transient_for=root, modal=True,
                         destroy_with_parent=True)
     # Оконный менеджер может запрещать разворачивание окон типа DIALOG.
     dialog.set_type_hint(Gdk.WindowTypeHint.NORMAL)
@@ -12855,9 +12910,9 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
 
     def update_toggle(*_):
         if dialog.is_maximized():
-            icon, label = "window-restore-symbolic", "Восстановить размер"
+            icon, label = "window-restore-symbolic", tr("Восстановить размер", "Restore size")
         else:
-            icon, label = "window-maximize-symbolic", "Развернуть"
+            icon, label = "window-maximize-symbolic", tr("Развернуть", "Maximize")
         toggle.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
         toggle.set_tooltip_text(label)
         toggle.get_accessible().set_name(label)
@@ -12873,17 +12928,17 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
     update_toggle()
     header.pack_end(toggle)
     dialog.set_titlebar(header)
-    dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)
-    dialog.add_button("Сохранить", Gtk.ResponseType.ACCEPT)
+    dialog.add_button(tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL)
+    dialog.add_button(tr("Сохранить", "Save"), Gtk.ResponseType.ACCEPT)
     body = dialog.get_content_area()
     body.set_border_width(12)
     body.set_spacing(6)
-    title = Gtk.Entry(text=name, placeholder_text="Название плана")
-    title.get_accessible().set_name("Название плана")
-    plan_seed = Gtk.Entry(text=seed_text, placeholder_text="Случайный", hexpand=True)
-    plan_seed.get_accessible().set_name("Сид плана")
+    title = Gtk.Entry(text=name, placeholder_text=tr("Название плана", "Plan name"))
+    title.get_accessible().set_name(tr("Название плана", "Plan name"))
+    plan_seed = Gtk.Entry(text=seed_text, placeholder_text=tr("Случайный", "Random"), hexpand=True)
+    plan_seed.get_accessible().set_name(tr("Сид плана", "Plan seed"))
     controls, selectors, title_row = _appearance_controls(
-        Gtk, appearance, plan_seed, "Сид плана", title=title, columns=2)
+        Gtk, appearance, plan_seed, tr("Сид плана", "Plan seed"), title=title, columns=2)
     body.add(title_row)
     body.add(controls)
     columns, read_plan = _plan_columns(Gtk, plan)
@@ -12892,8 +12947,11 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
     scroll.add(columns)
     body.add(scroll)
     status = Gtk.Label(xalign=0, wrap=True,
-                       label="Кладовую добавляйте отдельной строкой на этаже с кухней. "
-                             "Если в плане нет дворов и фонтанов, генератор добавит дворы автоматически.")
+                       label=tr(
+                           "Кладовую добавляйте отдельной строкой на этаже с кухней. Если в плане нет дворов и фонтанов, "
+                           "генератор добавит дворы автоматически.",
+                           "Add a pantry as a separate row on a floor with a kitchen. If the plan has no courtyards or "
+                           "fountains, courtyards will be added automatically."))
     body.add(status)
     _fit_window(dialog, 1180, 720)
     dialog.show_all()
@@ -12906,7 +12964,7 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
                 try:
                     number = int(value) if value else None
                 except ValueError:
-                    status.set_text("Введите целое число или оставьте сид пустым.")
+                    status.set_text(tr("Введите целое число или оставьте сид пустым.", "Enter a whole number or leave the seed blank."))
                     continue
                 saved = SavedRoomPlan(result, number, **_appearance_values(selectors))
                 save(title.get_text().strip(), saved)
@@ -12929,10 +12987,10 @@ def run_gui() -> None:
         gi.require_foreign("cairo")
         from gi.repository import GLib, Gtk, Pango
     except (ImportError, ValueError):
-        sys.exit("Для окна нужны python3-gi, python3-gi-cairo и gir1.2-gtk-3.0. Для сборки без окна используйте --cli.")
+        sys.exit(tr("Для окна нужны python3-gi, python3-gi-cairo и gir1.2-gtk-3.0. Для сборки без окна используйте --cli.", "The GUI requires python3-gi, python3-gi-cairo and gir1.2-gtk-3.0. Use --cli to build without a window."))
 
     if not Gtk.init_check()[0]:
-        sys.exit("Не удалось открыть окно. Для сборки без окна используйте --cli.")
+        sys.exit(tr("Не удалось открыть окно. Для сборки без окна используйте --cli.", "Could not open a window. Use --cli to build without a window."))
 
     root = Gtk.Window(title=f"Minotaurus {VERSION} · Minecraft Java {MC_VERSION}")
     _fit_window(root, 1120, 820)
@@ -12941,7 +12999,24 @@ def run_gui() -> None:
     settings = _load_gui_settings(settings_path)
     panel = Gtk.Grid(column_spacing=12, row_spacing=5, border_width=4)
     layout = Gtk.Grid(column_spacing=16, row_spacing=10, border_width=12)
-    root.set_titlebar(_window_header(root))
+    header = _window_header(root)
+    language = Gtk.ComboBoxText()
+    language.append("ru", "Русский")
+    language.append("en", "English")
+    language.set_active_id(tr("ru", "en"))
+    language.set_tooltip_text(tr("Язык интерфейса после перезапуска", "Interface language after restart"))
+    restart_note = Gtk.Label()
+    restart_note.set_no_show_all(True)
+
+    def update_restart_note(box):
+        selected = box.get_active_id()
+        restart_note.set_text("Restart the application" if selected == "en" else "Перезапустите программу")
+        restart_note.set_visible(selected != tr("ru", "en"))
+
+    language.connect("changed", update_restart_note)
+    header.pack_end(language)
+    header.pack_end(restart_note)
+    root.set_titlebar(header)
     root.add(layout)
     panel.set_size_request(330, -1)
     panel.set_hexpand(False)
@@ -12954,32 +13029,32 @@ def run_gui() -> None:
 
     from preview.maze_preview import MazeView, add_highlight_controls
     preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=10)
-    tabs.append_page(preview, Gtk.Label(label="3D-превью"))
+    tabs.append_page(preview, Gtk.Label(label=tr("3D-превью", "3D preview")))
     canvas = Gtk.DrawingArea(hexpand=True, vexpand=True)
     view = MazeView(canvas, _monster_tooltip)
     update_types, get_highlights = add_highlight_controls(preview, view, settings["highlights"])
     overlay = Gtk.Overlay()
     view.attach(overlay)
-    hint = Gtk.Label(label="Нажмите «Генерировать», чтобы увидеть лабиринт")
+    hint = Gtk.Label(label=tr("Нажмите «Генерировать», чтобы увидеть лабиринт", "Click Generate to see the maze"))
     hint.get_style_context().add_class("dim-label")
     overlay.add_overlay(hint)
     preview.pack_start(overlay, True, True, 0)
     controls = Gtk.Box(spacing=8)
-    controls.pack_start(Gtk.Label(label="Сдвиг — ЛКМ · Вращение — ПКМ · Масштаб — колёсиком",
+    controls.pack_start(Gtk.Label(label=tr("Сдвиг — ЛКМ · Вращение — ПКМ · Масштаб — колёсиком", "Left drag to pan · Right drag to rotate · Scroll to zoom"),
                                   xalign=0, wrap=True), True, True, 0)
-    reset = Gtk.Button(label="Сбросить вид")
+    reset = Gtk.Button(label=tr("Сбросить вид", "Reset view"))
     reset.connect("clicked", view.reset)
     controls.pack_end(reset, False, False, 0)
-    inside = Gtk.CheckButton(label="Внутри")
-    inside.set_tooltip_text("Скрывать ближние стены, потолок при взгляде сверху и пол при взгляде снизу")
+    inside = Gtk.CheckButton(label=tr("Внутри", "Inside"))
+    inside.set_tooltip_text(tr("Скрывать ближние стены, потолок при взгляде сверху и пол при взгляде снизу", "Hide nearby walls, the ceiling when looking down and the floor when looking up"))
     inside.connect("toggled", lambda button: view.set_inside(button.get_active()))
-    lighting = Gtk.CheckButton(label="Освещение")
-    lighting.set_tooltip_text("Показать свет от окон, фонарей, факелов и других источников внутри помещений")
+    lighting = Gtk.CheckButton(label=tr("Освещение", "Lighting"))
+    lighting.set_tooltip_text(tr("Показать свет от окон, фонарей, факелов и других источников внутри помещений", "Show light from windows, lanterns, torches and other sources"))
     lighting.set_sensitive(False)
     inside.connect("toggled", lambda button: lighting.set_sensitive(button.get_active()))
     lighting.connect("toggled", lambda button: view.set_lighting(button.get_active()))
-    show_monsters = Gtk.CheckButton(label="Монстры, ловушки и сундуки")
-    show_monsters.set_tooltip_text("Выделить монстров, ловушки и сундуки. Без сида показаны возможные места плит")
+    show_monsters = Gtk.CheckButton(label=tr("Монстры, ловушки и сундуки", "Mobs, traps and chests"))
+    show_monsters.set_tooltip_text(tr("Выделить монстров, ловушки и сундуки. Без сида показаны возможные места плит", "Highlight mobs, traps and chests. Without a seed, trap locations are approximate."))
     show_monsters.set_sensitive(False)
     inside.connect("toggled", lambda button: show_monsters.set_sensitive(button.get_active()))
     show_monsters.connect("toggled", lambda button: view.set_monsters(button.get_active()))
@@ -12987,9 +13062,9 @@ def run_gui() -> None:
     controls.pack_end(lighting, False, False, 0)
     controls.pack_end(inside, False, False, 0)
     preview.pack_end(controls, False, False, 0)
-    panel.attach(Gtk.Label(label="<b>Настройки</b>", use_markup=True, xalign=0), 0, 0, 2, 1)
+    panel.attach(Gtk.Label(label=tr("<b>Настройки</b>", "<b>Settings</b>"), use_markup=True, xalign=0), 0, 0, 2, 1)
 
-    world = Gtk.Entry(placeholder_text="Выберите мир", hexpand=True)
+    world = Gtk.Entry(placeholder_text=tr("Выберите мир", "Select world"), hexpand=True)
     world.set_alignment(1.0)
     world.set_text(settings["world"])
     world.set_position(-1)
@@ -13012,25 +13087,25 @@ def run_gui() -> None:
         slider_marks(slider, minimum, maximum)
         return slider
 
-    floors = integer_slider("Этажей", 1, GUI_MAX_FLOORS, settings["floors"])
+    floors = integer_slider(tr("Этажей", "Floors"), 1, GUI_MAX_FLOORS, settings["floors"])
     floors.set_tooltip_text(
-        f"До {GUI_MAX_FLOORS} этажей при старте на Y=64. Выше выбирайте меньше этажей."
+        tr("До {0} этажей при старте на Y=64. Выше выбирайте меньше этажей.", "Up to {0} floors at Y=64. Choose fewer floors at higher elevations.").format(GUI_MAX_FLOORS)
     )
-    rooms = integer_slider("Минимум комнат", MAZE_MIN_ROOMS,
+    rooms = integer_slider(tr("Минимум комнат", "Minimum rooms"), MAZE_MIN_ROOMS,
                            gui_room_limit(settings["floors"]), settings["rooms"])
     rooms.set_tooltip_text(
-        "Максимум зависит от числа этажей. Обязательные комнаты могут увеличить итоговое число."
+        tr("Максимум зависит от числа этажей. Обязательные комнаты могут увеличить итоговое число.", "The maximum depends on the number of floors. Required rooms can increase the total.")
     )
     rooms_label = Gtk.Label(xalign=0)
     auto_seed = settings["seed"]
-    seed = Gtk.Entry(text=auto_seed, placeholder_text="Случайный")
+    seed = Gtk.Entry(text=auto_seed, placeholder_text=tr("Случайный", "Random"))
 
     confirmed_folder = None
 
     def choose_world(button):
         nonlocal confirmed_folder
         dialog = Gtk.FileChooserNative.new(
-            "Папка мира", root, Gtk.FileChooserAction.SELECT_FOLDER, "Выбрать", "Отмена"
+            tr("Папка мира", "World folder"), root, Gtk.FileChooserAction.SELECT_FOLDER, tr("Выбрать", "Select"), tr("Отмена", "Cancel")
         )
         saves = _minecraft_saves_dir()
         if saves.is_dir():
@@ -13044,8 +13119,8 @@ def run_gui() -> None:
 
     browse = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
     browse.set_halign(Gtk.Align.END)
-    browse.set_tooltip_text("Выбрать папку мира")
-    browse.get_accessible().set_name("Выбрать папку мира")
+    browse.set_tooltip_text(tr("Выбрать папку мира", "Select world folder"))
+    browse.get_accessible().set_name(tr("Выбрать папку мира", "Select world folder"))
     browse.connect("clicked", choose_world)
     world_picker = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     world_picker.add(world)
@@ -13053,19 +13128,19 @@ def run_gui() -> None:
 
     mode = Gtk.Box(homogeneous=True)
     mode.get_style_context().add_class("linked")
-    auto = Gtk.RadioButton.new_with_label_from_widget(None, "Случайно")
-    manual = Gtk.RadioButton.new_with_label_from_widget(auto, "План")
+    auto = Gtk.RadioButton.new_with_label_from_widget(None, tr("Случайно", "Random"))
+    manual = Gtk.RadioButton.new_with_label_from_widget(auto, tr("План", "Plan"))
     for option in (auto, manual):
         option.set_mode(False)
         mode.add(option)
     panel.attach(mode, 0, 3, 2, 1)
-    floor_label = Gtk.Label(label="Этажей", xalign=0)
+    floor_label = Gtk.Label(label=tr("Этажей", "Floors"), xalign=0)
     random_fields = (floor_label, floors, rooms_label, rooms)
     for row, widget in enumerate(random_fields, 4):
         panel.attach(widget, 0, row, 2, 1)
     plan_bar = Gtk.Box(spacing=4)
     selector = Gtk.ComboBoxText(hexpand=True)
-    selector.get_accessible().set_name("Выбор плана")
+    selector.get_accessible().set_name(tr("Выбор плана", "Select plan"))
     for cell in selector.get_cells():
         cell.set_property("ellipsize", Pango.EllipsizeMode.END)
         cell.set_property("max-width-chars", 15)
@@ -13078,27 +13153,30 @@ def run_gui() -> None:
         plan_bar.add(button)
         return button
 
-    edit = plan_button("document-edit-symbolic", "Редактировать план")
-    create = plan_button("list-add-symbolic", "Создать план")
-    delete = plan_button("user-trash-symbolic", "Удалить план")
+    edit = plan_button("document-edit-symbolic", tr("Редактировать план", "Edit plan"))
+    create = plan_button("list-add-symbolic", tr("Создать план", "Create plan"))
+    delete = plan_button("user-trash-symbolic", tr("Удалить план", "Delete plan"))
     plan_summary = Gtk.Label(xalign=0)
     panel.attach(plan_bar, 0, 4, 2, 1)
     panel.attach(plan_summary, 0, 5, 2, 1)
     plan_path = config_dir / "room-plan.json"
     room_plan = None
-    panel.attach(Gtk.Label(label="Папка мира", xalign=0), 0, 1, 2, 1)
+    panel.attach(Gtk.Label(label=tr("Папка мира", "World folder"), xalign=0), 0, 1, 2, 1)
     panel.attach(world_picker, 0, 2, 2, 1)
 
     stats_panel, populate_stats = _stats_table()
-    tabs.append_page(stats_panel, Gtk.Label(label="Статистика"))
+    tabs.append_page(stats_panel, Gtk.Label(label=tr("Статистика", "Statistics")))
     summary = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
     fill_row = Gtk.Box(spacing=12)
-    fill_under = integer_slider("Заполнять", 0, MAX_FILL_DEPTH, settings["fill_under"])
+    fill_under = integer_slider(tr("Заполнять", "Fill"), 0, MAX_FILL_DEPTH, settings["fill_under"])
     fill_under.set_tooltip_text(
-        "Глубина заполнения пустот в блоках вниз от якоря. "
-        "0 — не заполнять. Подпорки строятся и без заполнения."
+        tr(
+            "Глубина заполнения пустот в блоках вниз от якоря. 0 — не заполнять. Подпорки строятся и без "
+            "заполнения.",
+            "Fill depth in blocks below the anchor. Set to 0 to disable. Supports are built even without "
+            "fill.")
     )
-    fill_row.pack_start(Gtk.Label(label="Заполнять", xalign=0), False, False, 0)
+    fill_row.pack_start(Gtk.Label(label=tr("Заполнять", "Fill"), xalign=0), False, False, 0)
     fill_row.pack_end(fill_under, True, True, 0)
     materials, selectors, _ = _appearance_controls(Gtk, settings, seed, "Seed")
     auto_appearance = _appearance_values(selectors)
@@ -13108,9 +13186,9 @@ def run_gui() -> None:
     options.add(fill_row)
     roof_row = Gtk.Box(spacing=12)
     roof_exit = Gtk.Switch(valign=Gtk.Align.CENTER)
-    roof_exit.get_accessible().set_name("Выход на крышу")
-    roof_exit.set_tooltip_text("Добавить спуск по лестнице типа 3, если рядом с коридором есть подходящая крыша")
-    roof_row.pack_start(Gtk.Label(label="Выход на крышу", xalign=0), True, True, 0)
+    roof_exit.get_accessible().set_name(tr("Выход на крышу", "Roof exit"))
+    roof_exit.set_tooltip_text(tr("Добавить спуск по лестнице типа 3, если рядом с коридором есть подходящая крыша", "Add a type 3 staircase if there is space next to a corridor."))
+    roof_row.pack_start(Gtk.Label(label=tr("Выход на крышу", "Roof exit"), xalign=0), True, True, 0)
     roof_row.pack_end(roof_exit, False, False, 0)
     options.add(roof_row)
 
@@ -13123,17 +13201,17 @@ def run_gui() -> None:
     update_structure(selectors["structure"])
     interior_row = Gtk.Box(spacing=12)
     interior = Gtk.Switch(valign=Gtk.Align.CENTER)
-    interior.get_accessible().set_name("Интерьер")
-    interior.set_tooltip_text("Добавить обстановку комнат и декор коридоров в лабиринте")
-    interior_row.pack_start(Gtk.Label(label="Интерьер", xalign=0), True, True, 0)
+    interior.get_accessible().set_name(tr("Интерьер", "Interior"))
+    interior.set_tooltip_text(tr("Добавить обстановку комнат и декор коридоров в лабиринте", "Furnish rooms and decorate maze corridors"))
+    interior_row.pack_start(Gtk.Label(label=tr("Интерьер", "Interior"), xalign=0), True, True, 0)
     interior_row.pack_end(interior, False, False, 0)
     options.add(interior_row)
     interior.set_active(settings["interior"])
     monster_row = Gtk.Box(spacing=12)
     monsters = Gtk.Switch(valign=Gtk.Align.CENTER)
-    monsters.get_accessible().set_name("Добавить монстров")
-    monsters.set_tooltip_text("Призвать монстров при постройке лабиринта. Естественное появление мобов сохраняется")
-    monster_row.pack_start(Gtk.Label(label="Добавить монстров", xalign=0), True, True, 0)
+    monsters.get_accessible().set_name(tr("Добавить монстров", "Add mobs"))
+    monsters.set_tooltip_text(tr("Призвать монстров при постройке лабиринта. Естественное появление мобов сохраняется", "Summon mobs during construction. Natural spawning is unaffected."))
+    monster_row.pack_start(Gtk.Label(label=tr("Добавить монстров", "Add mobs"), xalign=0), True, True, 0)
     monster_row.pack_end(monsters, False, False, 0)
     options.add(monster_row)
     monsters.set_active(settings["monsters"])
@@ -13142,17 +13220,17 @@ def run_gui() -> None:
     operations_label = Gtk.Label(xalign=0, valign=Gtk.Align.END, vexpand=True, selectable=True)
     panel.attach(operations_label, 0, 10, 2, 1)
     forecast = Gtk.Label(xalign=0)
-    forecast.set_tooltip_text("Примерное число операций maze для текущих настроек")
+    forecast.set_tooltip_text(tr("Примерное число операций maze для текущих настроек", "Estimated maze operations for the current settings"))
 
     def update_forecast(*_, reveal=True):
         levels = int(floors.get_value())
         count = int(rooms.get_value())
         rooms_label.set_text(
-            f"Комнат ({MAZE_MIN_ROOMS}–{gui_room_limit(levels)}) · всего {_total_rooms(count, levels)}"
+            tr("Комнат ({0}–{1}) · всего {2}", "Rooms ({0}–{1}) · total {2}").format(MAZE_MIN_ROOMS, gui_room_limit(levels), _total_rooms(count, levels))
         )
         if manual.get_active():
             levels, count = len(room_plan), plan_count(room_plan)
-            plan_summary.set_text(f"Этажей — {levels} · Комнат — {count}")
+            plan_summary.set_text(tr("Этажей — {0} · Комнат — {1}", "Floors: {0} · Rooms: {1}").format(levels, count))
         estimate = estimate_operations(
             levels, count, seeded=bool(seed.get_text().strip()),
             fill_under=fill_row.get_sensitive() and int(fill_under.get_value()), interior=interior.get_active(),
@@ -13162,7 +13240,7 @@ def run_gui() -> None:
             estimate += sum(n * (sum(group[1] for group in extra[0]) - 1)
                             for level in room_plan for kind, _, n, *extra in level if extra and kind != "bedroom")
         icon = "⚠ " if estimate > COMMAND_LIMIT else ""
-        forecast.set_text(f"{icon}Прогноз maze ≈ {estimate} / {COMMAND_LIMIT}")
+        forecast.set_text(tr("{0}Прогноз maze ≈ {1} / {2}", "{0}Estimated maze operations ≈ {1} / {2}").format(icon, estimate, COMMAND_LIMIT))
         if reveal:
             forecast.show()
         return estimate
@@ -13197,8 +13275,7 @@ def run_gui() -> None:
                 seed.set_text(auto_seed)
                 for key, combo in selectors.items():
                     combo.set_active_id(auto_appearance[key])
-        seed.set_tooltip_text("Изменения действуют только на одну генерацию. "
-                              "Постоянный сид задаётся в редакторе плана."
+        seed.set_tooltip_text(tr("Изменения действуют только на одну генерацию. Постоянный сид задаётся в редакторе плана.", "Changes apply to one build. Set the permanent seed in the plan editor.")
                               if enabled and selected is not None else None)
         for widget in random_fields:
             widget.set_visible(not enabled)
@@ -13221,7 +13298,7 @@ def run_gui() -> None:
             for name in plans:
                 selector.append(name, name)
             if selected is None:
-                selector.append_text("Без названия")
+                selector.append_text(tr("Без названия", "Untitled"))
                 selector.set_active(0)
             else:
                 selector.set_active_id(selected)
@@ -13237,22 +13314,22 @@ def run_gui() -> None:
         try:
             save_room_plans(plan_path, plans, selected)
         except OSError as error:
-            show(f"Не удалось запомнить выбор — {error}")
+            show(tr("Не удалось запомнить выбор — {0}", "Could not save selection — {0}").format(error))
 
     def open_editor(button):
         original = selected if button is edit else None
         plan = (room_plan if button is edit else
                 initial_room_plan(int(rooms.get_value()), int(floors.get_value())))
         number = 1
-        while f"План {number}" in plans:
+        while tr("План {0}", "Plan {0}").format(number) in plans:
             number += 1
 
         def save(name, result):
             nonlocal selected, plans
             if not name:
-                raise ValueError("Введите название плана")
+                raise ValueError(tr("Введите название плана", "Enter a plan name"))
             if name != original and name in plans:
-                raise ValueError("План с таким названием уже есть")
+                raise ValueError(tr("План с таким названием уже есть", "A plan with this name already exists"))
             updated = plans.copy()
             if original is not None and original != name:
                 del updated[original]
@@ -13265,20 +13342,20 @@ def run_gui() -> None:
                 apply_plan()
             else:
                 refresh_plans()
-            show("План сохранён")
+            show(tr("План сохранён", "Plan saved"))
 
         seed_text = plans[original].seed_text if original is not None else seed.get_text()
-        edit_room_plan(Gtk, root, plan, original or f"План {number}", seed_text,
+        edit_room_plan(Gtk, root, plan, original or tr("План {0}", "Plan {0}").format(number), seed_text,
                        _appearance_values(selectors), save)
 
     def delete_plan(_):
         nonlocal plans, selected
         dialog = Gtk.MessageDialog(
             transient_for=root, modal=True, destroy_with_parent=True,
-            message_type=Gtk.MessageType.QUESTION, text=f"Удалить план «{selected}»?",
+            message_type=Gtk.MessageType.QUESTION, text=tr("Удалить план «{0}»?", "Delete plan “{0}”?").format(selected),
         )
-        dialog.add_button("Отмена", Gtk.ResponseType.CANCEL)
-        dialog.add_button("Удалить", Gtk.ResponseType.ACCEPT)
+        dialog.add_button(tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL)
+        dialog.add_button(tr("Удалить", "Delete"), Gtk.ResponseType.ACCEPT)
         dialog.set_default_response(Gtk.ResponseType.CANCEL)
         response = dialog.run()
         dialog.destroy()
@@ -13290,12 +13367,12 @@ def run_gui() -> None:
         try:
             save_room_plans(plan_path, updated, next_name)
         except OSError as error:
-            show(f"Не удалось удалить план — {error}")
+            show(tr("Не удалось удалить план — {0}", "Could not delete plan — {0}").format(error))
             return
         plan_structures.pop(selected, None)
         plans, selected = updated, next_name
         refresh_plans()
-        show("План удалён")
+        show(tr("План удалён", "Plan deleted"))
 
     selection_handler = selector.connect("changed", select_plan)
     manual.connect("toggled", change_mode)
@@ -13367,16 +13444,16 @@ def run_gui() -> None:
                 return
             target = _install_datapack(path, files)
         except (OSError, RuntimeError) as error:
-            show(f"Ошибка установки: {error}")
+            show(tr("Ошибка установки: {0}", "Installation error: {0}").format(error))
         else:
-            show(f"Датапак установлен в {target}")
+            show(tr("Датапак установлен в {0}", "Datapack installed in {0}").format(target))
             dialog = Gtk.MessageDialog(
                 transient_for=root, modal=True, destroy_with_parent=True,
                 message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK,
-                text="Датапак успешно установлен",
+                text=tr("Датапак успешно установлен", "Datapack installed successfully"),
             )
             dialog.format_secondary_text(
-                f"Папка датапака\n{target}\n\nВ Minecraft выполните команду /reload."
+                tr("Папка датапака\n{0}\n\nВ Minecraft выполните команду /reload.", "Datapack folder\n{0}\n\nRun /reload in Minecraft.").format(target)
             )
             dialog.connect("response", lambda window, response: window.destroy())
             dialog.show_all()
@@ -13391,11 +13468,11 @@ def run_gui() -> None:
         try:
             _stop_gui_build(active_process)
         except (OSError, subprocess.CalledProcessError) as error:
-            show(f"Не удалось остановить генерацию: {error}")
+            show(tr("Не удалось остановить генерацию: {0}", "Could not stop generation: {0}").format(error))
             return
         stopping = True
         stop.set_sensitive(False)
-        status.set_text("Остановка…")
+        status.set_text(tr("Остановка…", "Stopping…"))
         show("")
 
     def check_result(job, updates):
@@ -13405,7 +13482,7 @@ def run_gui() -> None:
         while not updates.empty():
             latest = updates.get()
         if isinstance(latest, dict) and not stopping and not finished:
-            status.set_text("Ожидание решения")
+            status.set_text(tr("Ожидание решения", "Waiting for a decision"))
             show("")
             more = _confirm_more_passes(Gtk, root, **latest)
             if not more and isinstance(latest["missing"], list):
@@ -13414,19 +13491,19 @@ def run_gui() -> None:
                 try:
                     active_process.stdin.write("continue\n" if more else "finish\n")
                     active_process.stdin.flush()
-                    status.set_text("Продолжаем поиск…" if more else "Сборка найденного варианта…")
-                    show("Идёт сборка датапака…")
+                    status.set_text(tr("Продолжаем поиск…", "Resuming search…") if more else tr("Сборка найденного варианта…", "Building selected layout…"))
+                    show(tr("Идёт сборка датапака…", "Building datapack…"))
                 except OSError as error:
-                    show(f"Ошибка продолжения генерации: {error}")
+                    show(tr("Ошибка продолжения генерации: {0}", "Could not resume generation: {0}").format(error))
                     stop_generation(stop)
         elif isinstance(latest, BuildStage) and not stopping:
             set_progress(latest.percent, latest.description)
-            show("Подготовка предпросмотра…" if latest.percent and latest.percent >= 93
-                 else "Идёт сборка датапака…")
+            show(tr("Подготовка предпросмотра…", "Preparing preview…") if latest.percent and latest.percent >= 93
+                 else tr("Идёт сборка датапака…", "Building datapack…"))
         elif isinstance(latest, tuple) and not stopping:
             done, total, floor, levels = latest
             set_progress(70 * done // total,
-                         f"Этаж {floor}/{levels} · Проходы {done}/{total}")
+                         tr("Этаж {0}/{1} · Проходы {2}/{3}", "Floor {0}/{1} · Passes {2}/{3}").format(floor, levels, done, total))
         elif pulsing and not stopping:
             progress.pulse()
         if not finished:
@@ -13435,16 +13512,16 @@ def run_gui() -> None:
         stop.set_sensitive(False)
         build.set_sensitive(True)
         if stopping:
-            set_progress(0, "Остановлено")
-            hint.set_text("Генерация остановлена")
+            set_progress(0, tr("Остановлено", "Stopped"))
+            hint.set_text(tr("Генерация остановлена", "Generation stopped"))
             return GLib.SOURCE_REMOVE
         try:
             report, total = job.result()
             _remove_obsolete_functions(DEFAULT_DATAPACK_DIR / "data" / NAMESPACE / "function")
             _write_files(DEFAULT_DATAPACK_DIR, report["files"])
         except (OSError, RuntimeError, ValueError) as error:
-            status.set_text("Ошибка сборки")
-            hint.set_text("Не удалось создать лабиринт")
+            status.set_text(tr("Ошибка сборки", "Build error"))
+            hint.set_text(tr("Не удалось создать лабиринт", "Could not create maze"))
             show(str(error).splitlines()[-1])
         else:
             forecast.hide()
@@ -13457,20 +13534,20 @@ def run_gui() -> None:
             populate_stats(report["rows"])
             operations.update(report["operations"])
             summary_text, warning = operation_summary(operations)
-            title = f"⚠ Команд выше {COMMAND_LIMIT}" if warning else f"Операции · лимит {COMMAND_LIMIT}"
+            title = tr("⚠ Команд выше {0}", "⚠ Commands above {0}").format(COMMAND_LIMIT) if warning else tr("Операции · лимит {0}", "Operations · limit {0}").format(COMMAND_LIMIT)
             operations_label.set_text(title + "\n" + summary_text)
-            operations_label.set_tooltip_text(warning or "Верхняя оценка по четырём направлениям")
+            operations_label.set_tooltip_text(warning or tr("Верхняя оценка по четырём направлениям", "Upper estimate across four directions"))
             files.update(report["files"])
             install.set_sensitive(True)
-            set_progress(100, "Готово · Нет места для выхода на крышу"
-                         if report.get("no_roof_exit") else f"Готово · Проходов {total}")
-            show(warning or f"Датапак готов · Функций: {report['functions']} · {DEFAULT_DATAPACK_DIR}")
+            set_progress(100, tr("Готово · Нет места для выхода на крышу", "Done · No space for a roof exit")
+                         if report.get("no_roof_exit") else tr("Готово · Проходов {0}", "Done · Passes: {0}").format(total))
+            show(warning or tr("Датапак готов · Функций: {0} · {1}", "Datapack ready · Functions: {0} · {1}").format(report['functions'], DEFAULT_DATAPACK_DIR))
         return GLib.SOURCE_REMOVE
 
     def collect_result(process, staging, updates):
         with staging:
             report, total = _read_gui_build(process, updates)
-            updates.put(BuildStage(97, "Предпросмотр · подготовка модели"))
+            updates.put(BuildStage(97, tr("Предпросмотр · подготовка модели", "Preview · preparing model")))
             inventories = {tuple(pos): data for pos, data in report.pop("inventories", [])}
             report["sections"] = {int(y): MazeView.prepare_sections(layers, inventories)
                                   for y, layers in report.pop("inside").items()}
@@ -13507,7 +13584,7 @@ def run_gui() -> None:
         try:
             active_process, staging = _start_gui_build(command)
         except OSError as error:
-            show(f"Ошибка запуска: {error}")
+            show(tr("Ошибка запуска: {0}", "Launch error: {0}").format(error))
             return
         if manual.get_active() and selected is not None:
             seed.set_text(plans[selected].seed_text)
@@ -13521,23 +13598,23 @@ def run_gui() -> None:
         operations_label.set_tooltip_text(None)
         view.set_blocks([])
         update_types({})
-        hint.set_text("Идёт генерация…")
+        hint.set_text(tr("Идёт генерация…", "Generating…"))
         hint.show()
         populate_stats([])
-        show("Идёт сборка датапака…")
-        set_progress(0, "Подготовка")
+        show(tr("Идёт сборка датапака…", "Building datapack…"))
+        set_progress(0, tr("Подготовка", "Preparing"))
         updates = SimpleQueue()
         job = executor.submit(collect_result, active_process, staging, updates)
         GLib.timeout_add(50, check_result, job, updates)
 
-    build = Gtk.Button(label="Генерировать")
+    build = Gtk.Button(label=tr("Генерировать", "Generate"))
     build.get_style_context().add_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION)
     build.connect("clicked", start)
     panel.attach(build, 0, 11, 2, 1)
-    stop = Gtk.Button(label="Остановить генерацию", sensitive=False)
+    stop = Gtk.Button(label=tr("Остановить генерацию", "Stop generation"), sensitive=False)
     stop.connect("clicked", stop_generation)
     panel.attach(stop, 0, 12, 2, 1)
-    install = Gtk.Button(label="Инсталлировать", sensitive=False)
+    install = Gtk.Button(label=tr("Инсталлировать", "Install"), sensitive=False)
     install.connect("clicked", install_world)
     panel.attach(install, 0, 13, 2, 1)
     try:
@@ -13545,11 +13622,12 @@ def run_gui() -> None:
     except (OSError, ValueError, TypeError) as error:
         plans, selected = {}, None
         plan_bar.set_sensitive(False)
-        show(f"Не удалось загрузить планы — {error}")
+        show(tr("Не удалось загрузить планы — {0}", "Could not load plans — {0}").format(error))
     def close_window(*_):
         planned = manual.get_active()
         try:
             _save_config(settings_path, {
+                "language": language.get_active_id(),
                 "world": world.get_text(),
                 "manual": planned,
                 "plan_structures": plan_structures,
@@ -13564,7 +13642,7 @@ def run_gui() -> None:
                 "highlights": get_highlights(),
             })
         except OSError as error:
-            print(f"Не удалось сохранить настройки — {error}", file=sys.stderr)
+            print(tr("Не удалось сохранить настройки — {0}", "Could not save settings — {0}").format(error), file=sys.stderr)
         finally:
             Gtk.main_quit()
 
@@ -13771,13 +13849,13 @@ def main() -> None:
         from preview.maze_preview import largest_room_diameter, surface_blocks
         report["room_diameter"] = largest_room_diameter(regions)
         east = datapack_dir / "data" / NAMESPACE / "function" / f"{FUNCTION_NAME}_east.mcfunction"
-        report_stage(93, "Предпросмотр · расстановка блоков")
+        report_stage(93, tr("Предпросмотр · расстановка блоков", "Preview · placing blocks"))
         with east.open(encoding="utf-8") as commands:
             report["blocks"] = surface_blocks(commands, "", regions, report["groups"],
                                               inside=report["inside"], floor_ys=stats["maze"]["floor_ys"],
                                               dungeon=report["dungeon"], stage=report_stage,
                                               inventories=report["inventories"])
-        report_stage(96, "Передача модели в окно генератора")
+        report_stage(96, tr("Передача модели в окно генератора", "Sending model to generator window"))
         print("MINOTAURUS_RESULT", json.dumps(report))
         return
     if args.roof_exit and not stats["maze"]["roof_exit"]:
