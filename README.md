@@ -2,7 +2,11 @@
 
 <img src="logo.svg" alt="Логотип Minotaurus" width="128" height="128" align="right">
 
-Генератор датапака `minotaurus` для Minecraft Java 26.4.1 (формат датапака 129).
+**Minotaurus — генератор лабиринтов для Minecraft Java Edition 26.4.1.** Создайте многоэтажный замок или подземелье, выберите комнаты и монстров, посмотрите результат в 3D и установите датапак в свой мир (формат 129).
+
+**Minecraft maze and dungeon generator** for Java Edition 26.4.1. Generate a random labyrinth or plan each floor of a castle or dungeon. Choose rooms and mobs, preview the result in 3D, then install it as a Minecraft datapack.
+
+[Скачать генератор / Download ZIP](https://github.com/vovka1200/minotaurus/archive/refs/heads/main.zip) · [Инструкция по запуску](#как-скачать-и-запустить)
 
 Проект распространяется на условиях [GNU General Public License версии 3](LICENSE) (`GPL-3.0-only`).
 
