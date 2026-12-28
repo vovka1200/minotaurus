@@ -5,14 +5,14 @@
 **English** · [Русский](README.ru.md)
 
 <p>
-  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.13" src="https://img.shields.io/badge/Minotaurus-0.13-9c542a"></a>
+  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.13.1" src="https://img.shields.io/badge/Minotaurus-0.13.1-9c542a"></a>
   <img alt="Minecraft Java 26.4.1" src="https://img.shields.io/badge/Minecraft_Java-26.4.1-387548">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-306998">
   <img alt="Windows &amp; Linux" src="https://img.shields.io/badge/Windows_%7C_Linux-344354">
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0--only-675489"></a>
 </p>
 
-# Minotaurus 0.13
+# Minotaurus 0.13.1
 
 **Generate a multi-floor castle or dungeon for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
 
@@ -124,6 +124,8 @@ In **Plan** mode, click **+** to create a plan, the pencil to edit it or the tra
 
 Use **Copy** to duplicate floors with their rooms or rooms with their mobs. Each copy can be edited independently.
 
+With **Interior** enabled, include a warehouse before the first **Overgrown** courtyard and between consecutive Overgrown courtyards. A warehouse on an earlier floor also works. Look for the return trapdoor in a warehouse beyond the courtyard or, if none is reachable, in the treasury.
+
 ### Castle and dungeon settings
 
 - **Castle** builds upwards. **Fill** sets the depth of masonry below the anchor. Set it to zero to keep only supports. **Roof exit** adds stairs where space permits.
@@ -189,6 +191,11 @@ python3 utils/check_mazes.py --floors 1-3 --seeds 1-2 --rooms 9
 ```
 
 ## Release notes
+
+### 0.13.1
+
+- Fixed random layouts that placed Overgrown courtyards before any warehouse was reachable. With interiors enabled, the generator moves these courtyards or replaces extras with type 4 mazes when warehouses are scarce.
+- Fixed trapdoor searches across floors in castles and dungeons. The generator now checks earlier floors on the way in and later floors for the return trip. If no warehouse is reachable beyond the courtyard, the return trapdoor goes in the treasury.
 
 ### 0.13
 

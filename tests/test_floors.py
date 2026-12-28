@@ -3978,6 +3978,57 @@ class FloorTests(unittest.TestCase):
         self.assertFalse(maze.distribute_trapdoors(plan + [local, supply(10)] + upstairs + [store]))
         self.assertEqual(store["warehouse"]["chests"][1]["items"], [("arrow", 3)])
 
+    def test_random_overgrown_yards_have_warehouses(self):
+        yard = maze.MAZE_YARD5_FUNCTION_NAME
+        for levels, seed, count in product((1, 2, 3, 5), (42, 1, 2, 3), (9, 25)):
+            with self.subTest(levels=levels, seed=seed, count=count):
+                original = maze._floor_rooms(count, levels, random.Random(seed))
+                floors = maze._place_overgrown_yards(original)
+                self.assertTrue(any(yard in f.courtyards for f in floors))
+                self.assertEqual(sum(len(f.courtyards) for f in original),
+                                 sum(len(f.courtyards) for f in floors))
+                available = False
+                for floor in map(maze._warehouse_positions, floors):
+                    sections = set(floor.warehouse_sections)
+                    if floor.entrance == "warehouse":
+                        sections.add(0)
+                    for section in range(floor.courtyards.count(yard)):
+                        self.assertTrue(available or section in sections)
+                        available = False
+                    available |= (floor.exit == "warehouse" or
+                                  floor.courtyards.count(yard) in sections or
+                                  ("warehouse" in floor.branches and yard not in floor.courtyards))
+
+    def test_warehouse_two_floors_before_yard(self):
+        def room(kind, level, *cells):
+            return dict(type=kind, floor_y=level * maze.FLOOR_HEIGHT,
+                        doors=[dict(cell=(x, 0), used=True) for x in cells])
+
+        for dungeon in (False, True):
+            entry, last = (2, 0) if dungeon else (0, 2)
+            chest = {"items": []}
+            rooms = [dict(room("warehouse", entry, 1), warehouse={"chests": [chest]}),
+                     room(maze.STAIRCASE_FUNCTION_NAME, min(entry, 1), 1),
+                     room("corridor_type2", 1, 1, 2),
+                     room(maze.STAIRCASE_FUNCTION_NAME, min(1, last), 2),
+                     room(maze.MAZE_YARD5_FUNCTION_NAME, last, 2, 3)]
+            self.assertEqual(maze.distribute_trapdoors(rooms, dungeon=dungeon), [(last + 1, "после")])
+            self.assertEqual(chest["items"], [("oak_trapdoor", 1)])
+
+    def test_return_trapdoor_in_treasury_across_stairs(self):
+        def room(kind, level, *cells):
+            return dict(type=kind, floor_y=level * maze.FLOOR_HEIGHT,
+                        doors=[dict(cell=(x, 0), used=True) for x in cells])
+
+        for dungeon in (False, True):
+            level = int(dungeon)
+            treasury = maze.roll_treasury_layout(random.Random(42))
+            rooms = [room(maze.MAZE_YARD5_FUNCTION_NAME, level, 1, 2),
+                     room(maze.STAIRCASE_FUNCTION_NAME, 0, 2),
+                     dict(room("treasury", 1 - level, 2), treasury=treasury)]
+            self.assertEqual(maze.distribute_trapdoors(rooms, dungeon=dungeon), [(level + 1, "до")])
+            self.assertTrue(any(("oak_trapdoor", 1) in c["items"] for c in treasury["chests"]))
+
     def test_warehouse_before_overgrown_yard(self):
         yard = maze.MAZE_YARD5_FUNCTION_NAME
         first, last = maze.planned_floors([

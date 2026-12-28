@@ -112,7 +112,7 @@ if __name__ == "__main__" and len(sys.argv) == 1:
     localization.configure_gui_language()
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.13"               # версия генератора (выводится в чат Minecraft)
+VERSION = "0.13.1"             # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -7046,6 +7046,34 @@ def _snake_direction(
     return direction
 
 
+def _place_overgrown_yards(floors: list[FloorRooms]) -> list[FloorRooms]:
+    """В случайном плане распределяем заросшие дворы по доступным складам."""
+    yard = MAZE_YARD5_FUNCTION_NAME
+    yards = [list(f.courtyards) for f in floors]
+    spare = []
+    missing = []
+    last_yard = 0
+    for i, floor in enumerate(floors):
+        stores = (*floor.branches, floor.entrance, floor.exit).count("warehouse")
+        count = yards[i].count(yard)
+        # Первый двор этажа может использовать склад с предыдущего участка пути.
+        if count and not stores and spare and spare[-1] >= last_yard:
+            spare.pop()
+            count -= 1
+        if yard in yards[i]:
+            last_yard = i
+        spare.extend([i] * max(0, stores - count))
+        missing.extend([i] * max(0, count - stores))
+    for source in missing:
+        if spare:
+            yards[source].remove(yard)
+            yards[spare.pop()].append(yard)
+        else:
+            # Лишний повтор заменяем лабиринтом тех же размеров без лазов.
+            yards[source][yards[source].index(yard)] = MAZE_YARD4_FUNCTION_NAME
+    return [replace(f, courtyards=tuple(kinds)) for f, kinds in zip(floors, yards)]
+
+
 def _warehouse_positions(floor):
     """Сначала резервируем по складу перед каждым заросшим двором."""
     count = floor.courtyards.count(MAZE_YARD5_FUNCTION_NAME)
@@ -8582,23 +8610,25 @@ def distribute_trapdoors(rooms, *, dungeon=False):
 
     def supply_chests(gate, returning):
         level = gate[0]
-        levels = [level]
-        if returning:
-            levels.append(level - 1 if dungeon else level + 1)
+        # До двора ищем в сторону входа, после него — к сокровищнице.
+        # В подземелье путь от входа идёт сверху вниз.
+        step = 1 if returning != dungeon else -1
         seen = {gate}
         queue = [gate]
         for door in queue:
             for neighbor in graph[door]:
-                if neighbor[0] in levels and neighbor not in seen:
+                if (neighbor[0] - level) * step >= 0 and neighbor not in seen:
                     seen.add(neighbor)
                     queue.append(neighbor)
-        for y in levels:
-            found = [chests for door in queue if door[0] == y for chests in supplies.get(door, ())]
-            if found:
-                return found if y == level else found[:1]
+        found = [chests for door in queue if door[0] == level for chests in supplies.get(door, ())]
+        if found:
+            return found
+        for door in queue:
+            if door in supplies:
+                return supplies[door][:1]
         if returning:
             for door in queue:
-                if door[0] == level and door in treasuries:
+                if door in treasuries:
                     return [treasuries[door]]
         return []
 
@@ -8662,6 +8692,8 @@ def _plan_maze_for_build(
     distribution = (_floor_rooms(rooms_count, floors, layout_rng) if room_plan is None
                     else planned_floors(room_plan, layout_rng))
     if interior:
+        if room_plan is None:
+            distribution = _place_overgrown_yards(distribution)
         distribution = [_warehouse_positions(floor) for floor in distribution]
     if dungeon:
         distribution = [replace(floor, dungeon=True) for floor in distribution]
@@ -12059,6 +12091,13 @@ def _window_header(root):
                 "editor to save it permanently or on the panel for one build. Reuse the same settings and seed to"
                 " repeat a layout, or clear the seed for a random one. Click Generate to write the pack to "
                 "dist/minotaurus/. Click Stop to cancel.").format(MAZE_MIN_ROOMS, gui_room_limit(GUI_MAX_FLOORS))),
+            (tr("Двор «Заросший»", "Overgrown courtyard"), tr(
+                "Если включён интерьер, добавьте в план склад перед первым заросшим двором и между такими дворами. "
+                "Подойдёт и склад на предыдущем этаже. Люк для возвращения ищите на складе за двором. "
+                "Если такого склада нет, проверьте сундук в сокровищнице.",
+                "With Interior enabled, add a warehouse before the first Overgrown courtyard and between such "
+                "courtyards. A warehouse on an earlier floor also works. Look for the return trapdoor in a "
+                "warehouse beyond the courtyard. If none is reachable, check the treasury chest.")),
             (tr("Тип лабиринта", "Maze type"), tr(
                 "Справа от сида или названия плана выберите «Замок» (по умолчанию) или «Подземелье». В подземелье"
                 " этажи идут вниз от входа с шагом 7 блоков. Окон нет, во дворах-лабиринтах растут грибы и "
