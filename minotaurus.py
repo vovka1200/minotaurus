@@ -112,7 +112,7 @@ if __name__ == "__main__" and len(sys.argv) == 1:
     localization.configure_gui_language()
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.12.2"               # версия генератора (выводится в чат Minecraft)
+VERSION = "0.13"               # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -6346,7 +6346,7 @@ def courtyard_ground_commands(
     return commands
 
 
-def generate_courtyard_commands(seed: int | None, face: str, kind: str, *, dungeon=False, monsters=False) -> list[str]:
+def generate_courtyard_commands(seed: int | None, face: str, kind: str, *, dungeon=False, monsters=False, difficulty="normal") -> list[str]:
     rng = random.Random(seed)
     options = rng.choice(courtyard_options(kind))
     commands = courtyard_structure_commands(face, (0, 0), *options, kind, dungeon=dungeon)
@@ -6356,7 +6356,7 @@ def generate_courtyard_commands(seed: int | None, face: str, kind: str, *, dunge
         commands.append(f"setblock {rel(face, 1, 1, 2)} minecraft:barrel[facing={face}]{{Items:[{torch}]}}")
     if monsters:
         room = _room_geometry(kind, face, (0, 0), *options)
-        commands += _monster_commands([room], commands, seed, face, interior=True)
+        commands += _monster_commands([room], commands, seed, face, interior=True, difficulty=difficulty)
     return commands
 
 
@@ -9760,13 +9760,15 @@ def _monster_loot_tables():
     return {"monster": common, "skeleton": skeleton, "minotaur": minotaur, "empty": {"type": "minecraft:entity", "pools": []}}
 
 
-def _monster_item(slot, item, rng, protect):
+def _monster_item(slot, item, rng, protect, enchanted=None):
     components = []
     if item in VASE_BREAKERS:
         components.append(BREAK_VASE)
     if protect and slot == "head":
         components.append('"minecraft:unbreakable":{}')
-    if rng.random() < 0.25:
+    if enchanted is None:
+        enchanted = rng.random() < 0.25
+    if enchanted:
         enchantment = "protection"
         if slot == "mainhand":
             enchantment = {"bow": "power", "crossbow": "quick_charge"}.get(item, "sharpness")
@@ -9778,6 +9780,13 @@ def _monster_item(slot, item, rng, protect):
 BOSS_TAG = "minotaurus_boss"
 ARENA_TAG = "minotaurus_arena"
 BOSS_HEALTH = 200
+DIFFICULTIES = {"easy": tr("Легко", "Easy"), "normal": tr("Нормально", "Normal"),
+                "hard": tr("Сложно", "Hard")}
+
+
+def _boss_health(difficulty):
+    return BOSS_HEALTH * (2 if difficulty == "hard" else 1)
+
 
 
 def _arena_center(room):
@@ -9792,9 +9801,10 @@ def _remove_arena(room):
             f"run function {NAMESPACE}:boss_remove with entity @s data")
 
 
-def _boss_functions(dungeon):
+def _boss_functions(dungeon, difficulty="normal"):
     """ID хранится в счёте разорителя и в данных неподвижного маркера в центре."""
     ns = NAMESPACE
+    health = _boss_health(difficulty)
     bar = f"{ns}:minotaur_$(id)"
     marker = f"@e[type=minecraft:marker,tag={ARENA_TAG}]"
     boss = f"@e[type=minecraft:ravager,tag={BOSS_TAG},scores={{mino_id=$(id)}},limit=1]"
@@ -9828,7 +9838,7 @@ def _boss_functions(dungeon):
             f"$tag {boss} remove minotaurus_new",
             f'$bossbar add {bar} "Минотавр"',
             f"$bossbar set {bar} color red",
-            f"$bossbar set {bar} max {BOSS_HEALTH}",
+            f"$bossbar set {bar} max {health}",
         ],
         "boss_tick": [
             # При телепортации маркер может выгрузиться раньше, чем обновится список зрителей.
@@ -9846,9 +9856,11 @@ def _boss_functions(dungeon):
             f"$execute store result bossbar {bar} value run data get entity {boss} Health",
             f"$bossbar set {bar} players {players}",
             f"$execute if entity {players} run data modify storage {store} active append from entity @s data",
-            f"$execute store result score #health mino_id run data get entity {boss} Health 1000",
-            f"$execute if score #health mino_id matches ..{BOSS_HEALTH*500} as {boss} "
-            f"unless entity @s[tag=minotaurus_enraged] at @s run function {ns}:boss_rage",
+            *([] if difficulty == "easy" else [
+                f"$execute store result score #health mino_id run data get entity {boss} Health 1000",
+                f"$execute if score #health mino_id matches ..{health*500} as {boss} "
+                f"unless entity @s[tag=minotaurus_enraged] at @s run function {ns}:boss_rage",
+            ]),
             # Позиция остаётся в углу двора для отбора игроков. Таймеры принадлежат боссу.
             f"$execute store result score #fighters mino_id if entity {fighters}",
             f"$execute if score #fighters mino_id matches 1.. as {boss} run function {ns}:boss_combat",
@@ -9915,10 +9927,12 @@ def _boss_functions(dungeon):
             "kill @s",
         ],
     }
+    if difficulty == "easy":
+        del functions["boss_rage"]
     return {name: (lines, {}) for name, lines in functions.items()}
 
 
-def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=False, minotaur=False, trait="normal"):
+def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=False, minotaur=False, trait="normal", difficulty="normal"):
     tags = [MAZE_ENTITY_TAG, MONSTER_TAG]
     if trait != "normal":
         tags.append(TRAIT_TAG + trait)
@@ -9941,8 +9955,9 @@ def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=Fa
         attributes["movement_speed"] = 0
     if minotaur:
         table = "minotaur"
-        attributes["max_health"] = BOSS_HEALTH
-        fields.extend((f"Health:{BOSS_HEALTH}.0f", 'CustomName:"Минотавр"'))
+        health = _boss_health(difficulty)
+        attributes["max_health"] = health
+        fields.extend((f"Health:{health}.0f", 'CustomName:"Минотавр"'))
     if attributes:
         fields.append("attributes:[" + ",".join(
             f'{{id:"minecraft:{key}",base:{value}.0d}}' for key, value in attributes.items()) + "]")
@@ -9951,6 +9966,13 @@ def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=Fa
         fields.extend(("PatrolLeader:0b", "CanJoinRaid:0b"))
     if mob not in UNARMED_MONSTERS:
         gear = {}
+        if difficulty == "hard":
+            armor_type = rng.choice(("iron", "diamond"))
+            if mob == "pillager":
+                weapon = "crossbow"
+            elif mob not in CASTER_ATTACKS:
+                kind = "axe" if mob == "vindicator" else rng.choice(("sword", "axe"))
+                weapon = rng.choice(("iron", "diamond")) + "_" + kind
         if weapon == "random":
             weapon = RAIDER_WEAPONS.get(mob, weapon)
         if weapon == "random":
@@ -9970,7 +9992,9 @@ def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=Fa
         for i, slot in enumerate(("head", "chest", "legs", "feet")):
             if mask & (1 << i):
                 gear[slot] = armor[i]
-        items = [_monster_item(slot, item, rng, protect) for slot, item in gear.items()]
+        enchanted = rng.sample(list(gear), rng.randint(2, 3)) if difficulty == "hard" else None
+        items = [_monster_item(slot, item, rng, protect, None if enchanted is None else slot in enchanted)
+                 for slot, item in gear.items()]
         fields.append("equipment:{" + ",".join(items) + "}")
         # Вся экипировка уже выпадает через таблицу добычи.
         fields.append("drop_chances:{" + ",".join(f"{slot}:0.0f" for slot in gear) + "}")
@@ -10133,7 +10157,7 @@ def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=
         amount -= 1
 
 
-def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs=None):
+def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs=None, difficulty="normal"):
     """Ищем свободные места после установки мебели и постройки верхних этажей."""
     from preview.maze_preview import block_map
 
@@ -10239,9 +10263,11 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
 
                 for index, (x, height, z, occupied) in enumerate(spots, 1):
                     actual = "swift" if yard_spiders and index % 3 == 0 else trait
+                    if difficulty == "easy":
+                        actual = "lazy"
                     is_boss = boss and mob == "ravager"
                     nbt = _monster_nbt(mob, rng, *equipment, courtyard=kind in MAZE_COURTYARD_TYPES,
-                                       minotaur=is_boss, trait=actual)
+                                       minotaur=is_boss, trait=actual, difficulty=difficulty)
                     boss = False
                     summon = f"summon minecraft:{mob} ~{x} ~{height} ~{z} {nbt}"
                     if y == roof:
@@ -10373,6 +10399,7 @@ def _maze_variant_commands(
     fill_under: int = 0,
     interior: bool = True,
     monsters: bool = False,
+    difficulty: str = "normal",
 ) -> list[str]:
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}_{target_face}, "
@@ -10400,7 +10427,7 @@ def _maze_variant_commands(
     mobs = {}
     if monsters:
         commands += _monster_commands(placements, commands, seed, target_face,
-                                      interior=interior, placed_mobs=mobs)
+                                      interior=interior, placed_mobs=mobs, difficulty=difficulty)
     if interior and any(d["role"] == "entrance" for room in placements for d in room["doors"]):
         traps = any(" minecraft:dispenser[facing=up]" in command for command in commands)
         commands += _start_chest_commands(target_face, placements, mobs, traps=traps)
@@ -10512,10 +10539,10 @@ def _optimize_functions(functions, stage=_ignore_stage, materials=None, *, dunge
             bodies[face] = _merge_blocks(_function_text(lines, materials, dungeon=dungeon).splitlines())
 
 
-def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, monsters=False):
+def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, monsters=False, difficulty="normal"):
     build, remove = {}, {}
     maze, _ = _maze_commands(
-        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior, monsters=monsters,
+        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior, monsters=monsters, difficulty=difficulty,
     )
     demaze, _ = _demaze_commands(
         seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage, monsters=monsters,
@@ -10523,9 +10550,9 @@ def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, in
     return {FUNCTION_NAME: (maze, build), DEMAZE_FUNCTION_NAME: (demaze, remove)}
 
 
-def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage, *, interior=True, monsters=False):
+def maze_functions(seed, rooms, built, fill_under, stats=None, stage=_ignore_stage, *, interior=True, monsters=False, difficulty="normal"):
     """Для проверки лабиринта без сборки остальных функций датапака."""
-    functions = _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, interior=interior, monsters=monsters)
+    functions = _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, interior=interior, monsters=monsters, difficulty=difficulty)
     _optimize_functions(functions, stage)
     return functions
 
@@ -11064,6 +11091,7 @@ def _maze_commands(
     stage: StageReporter = _ignore_stage,
     interior: bool = True,
     monsters: bool = False,
+    difficulty: str = "normal",
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
@@ -11156,7 +11184,7 @@ def _maze_commands(
     for i, direction in enumerate(DIR_ORDER):
         stage(73 + i, tr("Команды строительства · направление {0}/4", "Build commands · direction {0}/4").format(i + 1))
         variant_commands[direction] = _maze_variant_commands(
-            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters
+            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters, difficulty=difficulty
         )
     commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies)
     return commands, planned_rooms
@@ -11500,6 +11528,7 @@ def write_datapack(
     interior: bool = True,
     monsters: bool = False,
     structure: str = "castle",
+    difficulty: str = "normal",
 ) -> list[Path]:
     """Создаёт готовый к установке датапак и возвращает пути к его файлам.
 
@@ -11530,7 +11559,7 @@ def write_datapack(
         dungeon=dungeon, monsters=monsters,
     )
     functions = _generate_maze_functions(
-        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters,
+        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters, difficulty=difficulty,
     )
     # Одно зерно для всех поворотов. Для декора, который выбирает сама
     # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
@@ -11565,7 +11594,7 @@ def write_datapack(
                 seed, face, build_seed=build_seed
             ),
             **{kind: generate_courtyard_commands(yard_seeds.get(kind, build_seed), face, kind,
-                                                  dungeon=dungeon, monsters=monsters)
+                                                  dungeon=dungeon, monsters=monsters, difficulty=difficulty)
                for kind in MAZE_COURTYARD_TYPES},
             STAIRCASE_FUNCTION_NAME: generate_staircase_type1_commands(face),
             STAIRCASE2_FUNCTION_NAME: generate_staircase_type2_commands(face),
@@ -11600,7 +11629,7 @@ def write_datapack(
     tick_functions = [f"{NAMESPACE}:copper_locks"]
     load_functions = [f"{NAMESPACE}:pantry_snow"]
     if monsters:
-        standalone.update(_boss_functions(dungeon))
+        standalone.update(_boss_functions(dungeon, difficulty))
         # home_pos хранит абсолютные целые координаты, известные лишь при постройке.
         standalone["guard_init"] = ([
             f"execute store result entity @s home_pos[{i}] int 1 run data get entity @s Pos[{i}] 1"
@@ -11609,7 +11638,8 @@ def write_datapack(
         load_functions.append(f"{NAMESPACE}:boss_load")
         tick_functions.append(f"{NAMESPACE}:boss_tick")
         # Нулевой урон от игрока вызывает ответную атаку даже при ярком свете.
-        players = "@p[gamemode=!creative,gamemode=!spectator,distance=..16]"
+        radius = TRAIT_RANGE["lazy"] if difficulty == "easy" else 16
+        players = f"@p[gamemode=!creative,gamemode=!spectator,distance=..{radius}]"
         standalone["spiders"] = ([
             f"execute as @e[type=minecraft:{mob},tag={MONSTER_TAG}] at @s "
             f"if entity {players} run function {NAMESPACE}:spider_target"
@@ -11885,6 +11915,21 @@ def _install_datapack(world: Path, files: dict[str, bytes]) -> Path:
     return destination
 
 
+def _export_datapack_zip(target: Path, files: dict[str, bytes]) -> None:
+    from tempfile import NamedTemporaryFile
+    from zipfile import ZIP_DEFLATED, ZipFile
+
+    file = NamedTemporaryFile(dir=target.parent, delete=False)
+    temporary = Path(file.name)
+    try:
+        with file, ZipFile(file, "w", compression=ZIP_DEFLATED) as archive:
+            for name, data in files.items():
+                archive.writestr(Path(name).as_posix(), data)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def _write_files(destination, files):
     for name, data in files.items():
         path = destination / name
@@ -12006,14 +12051,14 @@ def _window_header(root):
                 "с панели. Изменения сида на панели действуют на одну генерацию, в редакторе — сохраняются вместе"
                 " с планом. Для повторения планировки используйте тот же Seed и настройки. Оставьте Seed пустым "
                 "для случайного варианта. Нажмите «Генерировать». Датапак сохранится в dist/minotaurus/. Чтобы "
-                "прервать сборку, нажмите «Остановить генерацию».",
+                "прервать сборку, нажмите «Остановить».",
                 "Choose Plan to use a saved layout. Use + to add a plan, the pencil to edit it or the trash icon "
                 "to delete it. In Random mode choose the floor count and minimum number of rooms ({0}–{1}, "
                 "depending on floor count). Each floor has one bedroom. Library width and length are chosen "
                 "independently from 5, 7, 9 and 11 blocks. New plans inherit the current seed. Change it in the "
                 "editor to save it permanently or on the panel for one build. Reuse the same settings and seed to"
                 " repeat a layout, or clear the seed for a random one. Click Generate to write the pack to "
-                "dist/minotaurus/. Click Stop generation to cancel.").format(MAZE_MIN_ROOMS, gui_room_limit(GUI_MAX_FLOORS))),
+                "dist/minotaurus/. Click Stop to cancel.").format(MAZE_MIN_ROOMS, gui_room_limit(GUI_MAX_FLOORS))),
             (tr("Тип лабиринта", "Maze type"), tr(
                 "Справа от сида или названия плана выберите «Замок» (по умолчанию) или «Подземелье». В подземелье"
                 " этажи идут вниз от входа с шагом 7 блоков. Окон нет, во дворах-лабиринтах растут грибы и "
@@ -12041,7 +12086,10 @@ def _window_header(root):
             (tr("Монстры", "Mobs"), tr(
                 "Включите «Добавить монстров», чтобы при постройке призвать монстров в комнатах, в тупиковых "
                 "коридорах, во дворах и на крышах. Внутри спален генератор монстров не призывает. Естественное "
-                "появление мобов сохраняется.\nВ плане выберите этаж и помещение, затем нажмите «+» в списке "
+                "появление мобов сохраняется.\nНа уровне «Легко» все монстры ленивые, а у Минотавра одна фаза. "
+                "«Нормально» сохраняет настройки плана. На уровне «Сложно» у Минотавра 400 здоровья, "
+                "монстры с экипировкой получают полную железную или алмазную броню и 2–3 зачарованных "
+                "предмета. Разбойники сохраняют арбалеты, заклинатели — свои атаки.\nВ плане выберите этаж и помещение, затем нажмите «+» в списке "
                 "монстров. Каждая строка — один монстр. Выберите его тип, затем в четвёртой колонке настройте "
                 "характер, экипировку и атаки. В режиме «Авто» характер зависит от помещения и типа монстра. "
                 "Выберите «Обычный», чтобы оставить стандартные параметры. Если список пуст, генератор подберёт "
@@ -12053,7 +12101,9 @@ def _window_header(root):
                 "каждого броска ведьма выбирает одно из отмеченных зелий. Удалите все атаки, чтобы вернуть "
                 "обычное поведение монстра.",
                 "Enable Add mobs to summon monsters when the maze is built. Natural spawning still follows "
-                "Minecraft rules. Select a room in the plan editor, then add mobs and choose their gear, attacks "
+                "Minecraft rules. On Easy all mobs are lazy and the Minotaur has one phase. Normal follows "
+                "the plan. On Hard the Minotaur has 400 HP and equipped mobs get full iron or diamond armor "
+                "with 2–3 enchanted items. Pillagers keep crossbows and casters keep their attacks.\nSelect a room in the plan editor, then add mobs and choose their gear, attacks "
                 "and traits. Bedrooms have no summoned mobs. Select Automatic for room-specific behavior. Witches"
                 " can use several potion effects. Evokers can attack with fangs or summon vexes. Placement "
                 "depends on free space.")),
@@ -12080,13 +12130,13 @@ def _window_header(root):
                 "масштаб колёсиком. Двойной щелчок левой кнопкой сбрасывает вид. В меню «Выделить помещения» "
                 "можно отметить несколько типов сразу. Зелёная стрелка показывает вход, оранжевая — выход, синяя "
                 "— выход на крышу. В списке «Все этажи» выберите этаж, чтобы увидеть его вход и выход и "
-                "приглушить остальные этажи. Между этажами стрелки указывают на проёмы лестниц. Подземелье "
+                "приглушить остальные этажи. «Путь решения» показывает маршрут от входа до выхода. Между этажами стрелки указывают на проёмы лестниц. Подземелье "
                 "открывается в режиме «Внутри». В режиме «Внутри» включите «Освещение», чтобы увидеть свет от "
                 "факелов и фонарей. Отметьте «Монстры, ловушки и сундуки», чтобы найти ловушки и осмотреть "
                 "добычу. Наведите указатель на сундук или монстра для подробностей. Щелчок закрепляет подсказку, "
                 "Esc закрывает её. На вкладке «Статистика» нажмите заголовок столбца для сортировки.",
                 "Drag with the left mouse button to pan or the right button to rotate. Scroll to zoom. Select a "
-                "floor or highlight rooms to inspect the layout. Inside hides nearby walls. Enable Mobs, traps "
+                "floor or highlight rooms to inspect the layout. Solution path shows the route from entrance to exit. Inside hides nearby walls. Enable Mobs, traps "
                 "and chests and hover over a marker to see details. Click to pin the tooltip and press Esc to "
                 "close it. Click a column heading in Statistics to sort.")),
             (tr("Установка", "Installation"), tr(
@@ -12096,6 +12146,11 @@ def _window_header(root):
                 "Use the folder button to choose a world. Confirm your choice if level.dat is missing. After "
                 "generation, click Install to copy the previewed maze into the world. Generate again after "
                 "changing settings.")),
+            (tr("Экспорт в ZIP", "ZIP export"), tr(
+                "После генерации нажмите «Экспортировать в ZIP» и выберите, куда сохранить архив. "
+                "Для установки поместите архив в папку <tt>datapacks</tt> мира без распаковки.",
+                "After generation, click Export to ZIP and choose where to save the archive. "
+                "To install it, place the ZIP file in the world's <tt>datapacks</tt> folder without extracting it.")),
             (tr("Команды в Minecraft", "Minecraft commands"), tr(
                 "После установки выполните <tt>/reload</tt>. Выберите свободное место и повернитесь в сторону "
                 "строительства.\n<tt>/function {0}:{1}</tt> — построить лабиринт.\n<tt>/function {2}:{3}</tt> — "
@@ -12455,6 +12510,7 @@ def _load_gui_settings(path: Path) -> dict:
                 else str(DEFAULT_GUI_SEED),
         "world": world if isinstance(world, str) and "\0" not in world else "",
         "highlights": [k for k in highlights if isinstance(k, str)] if isinstance(highlights, list) else [],
+        "difficulty": data.get("difficulty") if data.get("difficulty") in tuple(DIFFICULTIES) else "normal",
         "interior": data.get("interior") is not False,
         "fill_under": number("fill_under", int(data.get("fill_under") is True), MAX_FILL_DEPTH),
         **{key: data.get(key) is True for key in ("manual", "roof_exit", "monsters")},
@@ -12981,22 +13037,38 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save):
         dialog.destroy()
 
 
+def _configure_wine_fonts() -> bool:
+    # Wine can clip glyphs in Pango's Win32 backend. Select FreeType before GTK loads.
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    config = PROJECT_DIR / "runtime/etc/fonts/wine-fonts.conf"
+    if not config.is_file() or not hasattr(ctypes.windll.ntdll, "wine_get_version"):
+        return False
+    os.environ["PANGOCAIRO_BACKEND"] = "fontconfig"
+    os.environ["FONTCONFIG_FILE"] = str(config)
+    return True
+
+
 def run_gui() -> None:
     import subprocess
     from queue import SimpleQueue
     from concurrent.futures import ThreadPoolExecutor
 
+    wine_fonts = _configure_wine_fonts()
     try:
         import gi
         gi.require_version("Gtk", "3.0")
         gi.require_foreign("cairo")
-        from gi.repository import GLib, Gtk, Pango
+        from gi.repository import GLib, GObject, Gtk, Pango
     except (ImportError, ValueError):
         sys.exit(tr("Для окна нужны python3-gi, python3-gi-cairo и gir1.2-gtk-3.0. Для сборки без окна используйте --cli.", "The GUI requires python3-gi, python3-gi-cairo and gir1.2-gtk-3.0. Use --cli to build without a window."))
 
     if not Gtk.init_check()[0]:
         sys.exit(tr("Не удалось открыть окно. Для сборки без окна используйте --cli.", "Could not open a window. Use --cli to build without a window."))
 
+    if wine_fonts:
+        Gtk.Settings.get_default().set_property("gtk-font-name", "DejaVu Sans 10")
     root = Gtk.Window(title=f"Minotaurus {VERSION} · Minecraft Java {MC_VERSION}")
     _fit_window(root, 1120, 820)
     config_dir = Path(GLib.get_user_config_dir()) / "minotaurus"
@@ -13098,9 +13170,7 @@ def run_gui() -> None:
     )
     rooms = integer_slider(tr("Минимум комнат", "Minimum rooms"), MAZE_MIN_ROOMS,
                            gui_room_limit(settings["floors"]), settings["rooms"])
-    rooms.set_tooltip_text(
-        tr("Максимум зависит от числа этажей. Обязательные комнаты могут увеличить итоговое число.", "The maximum depends on the number of floors. Required rooms can increase the total.")
-    )
+    rooms_hint = tr("Максимум зависит от числа этажей. Обязательные комнаты могут увеличить итоговое число.", "The maximum depends on the number of floors. Required rooms can increase the total.")
     rooms_label = Gtk.Label(xalign=0)
     auto_seed = settings["seed"]
     seed = Gtk.Entry(text=auto_seed, placeholder_text=tr("Случайный", "Random"))
@@ -13140,9 +13210,12 @@ def run_gui() -> None:
         mode.add(option)
     panel.attach(mode, 0, 3, 2, 1)
     floor_label = Gtk.Label(label=tr("Этажей", "Floors"), xalign=0)
-    random_fields = (floor_label, floors, rooms_label, rooms)
-    for row, widget in enumerate(random_fields, 4):
-        panel.attach(widget, 0, row, 2, 1)
+    dimensions = Gtk.Grid(column_homogeneous=True, column_spacing=12)
+    for column, (label, slider) in enumerate(((floor_label, floors), (rooms_label, rooms))):
+        slider.set_hexpand(True)
+        dimensions.attach(label, column, 0, 1, 1)
+        dimensions.attach(slider, column, 1, 1, 1)
+    panel.attach(dimensions, 0, 4, 2, 1)
     plan_bar = Gtk.Box(spacing=4)
     selector = Gtk.ComboBoxText(hexpand=True)
     selector.get_accessible().set_name(tr("Выбор плана", "Select plan"))
@@ -13220,6 +13293,16 @@ def run_gui() -> None:
     monster_row.pack_end(monsters, False, False, 0)
     options.add(monster_row)
     monsters.set_active(settings["monsters"])
+    difficulty_row = Gtk.Box(spacing=12)
+    modes = tuple(DIFFICULTIES)
+    title = tr("Сложность", "Difficulty")
+    difficulty = integer_slider(title, 0, len(modes) - 1, modes.index(settings["difficulty"]))
+    difficulty.add_mark(1, Gtk.PositionType.BOTTOM, None)
+    difficulty.connect("format-value", lambda _, value: DIFFICULTIES[modes[round(value)]])
+    difficulty_row.pack_start(Gtk.Label(label=title), False, False, 0)
+    difficulty_row.pack_end(difficulty, True, True, 0)
+    monsters.bind_property("active", difficulty_row, "sensitive", GObject.BindingFlags.SYNC_CREATE)
+    options.add(difficulty_row)
     roof_exit.set_active(settings["roof_exit"])
     panel.attach(options, 0, 9, 2, 1)
     operations_label = Gtk.Label(xalign=0, valign=Gtk.Align.END, vexpand=True, selectable=True)
@@ -13231,7 +13314,10 @@ def run_gui() -> None:
         levels = int(floors.get_value())
         count = int(rooms.get_value())
         rooms_label.set_text(
-            tr("Комнат ({0}–{1}) · всего {2}", "Rooms ({0}–{1}) · total {2}").format(MAZE_MIN_ROOMS, gui_room_limit(levels), _total_rooms(count, levels))
+            tr("Комнат · всего {0}", "Rooms · total {0}").format(_total_rooms(count, levels))
+        )
+        rooms.set_tooltip_text(
+            f"{MAZE_MIN_ROOMS}–{gui_room_limit(levels)}. {rooms_hint}"
         )
         if manual.get_active():
             levels, count = len(room_plan), plan_count(room_plan)
@@ -13282,8 +13368,7 @@ def run_gui() -> None:
                     combo.set_active_id(auto_appearance[key])
         seed.set_tooltip_text(tr("Изменения действуют только на одну генерацию. Постоянный сид задаётся в редакторе плана.", "Changes apply to one build. Set the permanent seed in the plan editor.")
                               if enabled and selected is not None else None)
-        for widget in random_fields:
-            widget.set_visible(not enabled)
+        dimensions.set_visible(not enabled)
         plan_bar.set_visible(enabled)
         plan_summary.set_visible(enabled)
         if enabled and selected is not None:
@@ -13435,6 +13520,28 @@ def run_gui() -> None:
     files = {}
     operations = {}
 
+    def export_zip(button):
+        dialog = Gtk.FileChooserNative.new(
+            tr("Экспортировать в ZIP", "Export to ZIP"), root, Gtk.FileChooserAction.SAVE,
+            tr("Сохранить", "Save"), tr("Отмена", "Cancel"),
+        )
+        dialog.set_current_name(f"{NAMESPACE}.zip")
+        filename = dialog.get_filename() if dialog.run() == Gtk.ResponseType.ACCEPT else None
+        dialog.destroy()
+        if not filename:
+            return
+        target = Path(filename if filename.lower().endswith(".zip") else filename + ".zip")
+        try:
+            if target.exists() and not _confirm_action(
+                Gtk, root, tr("Заменить файл?", "Replace file?"), str(target), tr("Заменить", "Replace")
+            ):
+                return
+            _export_datapack_zip(target, files)
+        except (OSError, RuntimeError, ValueError) as error:
+            show(tr("Ошибка экспорта: {0}", "Export error: {0}").format(error))
+        else:
+            show(tr("Датапак сохранён в {0}", "Datapack saved to {0}").format(target))
+
     def install_world(button):
         if not world.get_text().strip():
             choose_world(button)
@@ -13532,7 +13639,8 @@ def run_gui() -> None:
             forecast.hide()
             inside.set_active(report["dungeon"])
             view.set_prepared(report["preview"], report["markers"], report["room_diameter"],
-                              floors=report["sections"], stair_markers=report["stair_markers"])
+                              floors=report["sections"], stair_markers=report["stair_markers"],
+                              solution=report["solution"])
             update_types(report["counts"])
             view.fit_highlight()
             hint.hide()
@@ -13544,6 +13652,7 @@ def run_gui() -> None:
             operations_label.set_tooltip_text(warning or tr("Верхняя оценка по четырём направлениям", "Upper estimate across four directions"))
             files.update(report["files"])
             install.set_sensitive(True)
+            export.set_sensitive(True)
             set_progress(100, tr("Готово · Нет места для выхода на крышу", "Done · No space for a roof exit")
                          if report.get("no_roof_exit") else tr("Готово · Проходов {0}", "Done · Passes: {0}").format(total))
             show(warning or tr("Датапак готов · Функций: {0} · {1}", "Datapack ready · Functions: {0} · {1}").format(report['functions'], DEFAULT_DATAPACK_DIR))
@@ -13576,7 +13685,7 @@ def run_gui() -> None:
         if fill_row.get_sensitive() and int(fill_under.get_value()):
             command.extend(["--fill-under", str(int(fill_under.get_value()))])
         if monsters.get_active():
-            command.append("--monsters")
+            command.extend(["--monsters", "--difficulty", modes[int(difficulty.get_value())]])
         if not interior.get_active():
             command.append("--no-interior")
         if roof_row.get_sensitive() and roof_exit.get_active():
@@ -13597,6 +13706,7 @@ def run_gui() -> None:
         stop.set_sensitive(True)
         build.set_sensitive(False)
         install.set_sensitive(False)
+        export.set_sensitive(False)
         files.clear()
         operations.clear()
         operations_label.set_text("")
@@ -13615,13 +13725,18 @@ def run_gui() -> None:
     build = Gtk.Button(label=tr("Генерировать", "Generate"))
     build.get_style_context().add_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION)
     build.connect("clicked", start)
-    panel.attach(build, 0, 11, 2, 1)
-    stop = Gtk.Button(label=tr("Остановить генерацию", "Stop generation"), sensitive=False)
+    stop = Gtk.Button(label=tr("Остановить", "Stop"), sensitive=False)
     stop.connect("clicked", stop_generation)
-    panel.attach(stop, 0, 12, 2, 1)
     install = Gtk.Button(label=tr("Инсталлировать", "Install"), sensitive=False)
     install.connect("clicked", install_world)
-    panel.attach(install, 0, 13, 2, 1)
+    export = Gtk.Button(label=tr("Экспортировать в ZIP", "Export to ZIP"), sensitive=False)
+    export.connect("clicked", export_zip)
+    actions = Gtk.Grid(column_spacing=6, row_spacing=5, column_homogeneous=True, row_homogeneous=True)
+    actions.attach(build, 0, 0, 1, 1)
+    actions.attach(stop, 1, 0, 1, 1)
+    actions.attach(install, 0, 1, 1, 1)
+    actions.attach(export, 1, 1, 1, 1)
+    panel.attach(actions, 0, 11, 2, 1)
     try:
         plans, selected = load_room_plans(plan_path)
     except (OSError, ValueError, TypeError) as error:
@@ -13643,6 +13758,7 @@ def run_gui() -> None:
                 "fill_under": int(fill_under.get_value()),
                 "interior": interior.get_active(),
                 "monsters": monsters.get_active(),
+                "difficulty": modes[int(difficulty.get_value())],
                 "roof_exit": roof_exit.get_active(),
                 "highlights": get_highlights(),
             })
@@ -13708,6 +13824,8 @@ def main() -> None:
             "по умолчанию случайный)"
         ),
     )
+    parser.add_argument("--difficulty", choices=DIFFICULTIES, default="normal",
+                        help="сложность для --monsters (по умолчанию normal)")
     parser.add_argument(
         "--monsters", action="store_true",
         help="при строительстве призвать монстров в комнатах (кроме спален), тупиковых коридорах, дворах и на крышах. По умолчанию выключено",
@@ -13831,7 +13949,7 @@ def main() -> None:
             stage=report_stage if args.gui_progress else _ignore_stage,
             floors=args.floors, room_plan=args.room_plan,
             interior=args.interior,
-            monsters=args.monsters, structure=args.structure,
+            monsters=args.monsters, structure=args.structure, difficulty=args.difficulty,
             roof_exit=args.roof_exit, fill_under=args.fill_under, wall=args.wall, floor=args.floor_block,
             wood=args.wood, stairs=args.stairs,
         )
@@ -13851,6 +13969,7 @@ def main() -> None:
         report["dungeon"] = args.structure == "dungeon"
         report["inside"] = {}
         report["inventories"] = []
+        report["solution"] = []
         from preview.maze_preview import largest_room_diameter, surface_blocks
         report["room_diameter"] = largest_room_diameter(regions)
         east = datapack_dir / "data" / NAMESPACE / "function" / f"{FUNCTION_NAME}_east.mcfunction"
@@ -13859,7 +13978,8 @@ def main() -> None:
             report["blocks"] = surface_blocks(commands, "", regions, report["groups"],
                                               inside=report["inside"], floor_ys=stats["maze"]["floor_ys"],
                                               dungeon=report["dungeon"], stage=report_stage,
-                                              inventories=report["inventories"])
+                                              inventories=report["inventories"], markers=report["markers"],
+                                              solution=report["solution"])
         report_stage(96, tr("Передача модели в окно генератора", "Sending model to generator window"))
         print("MINOTAURUS_RESULT", json.dumps(report))
         return

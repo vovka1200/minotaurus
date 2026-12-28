@@ -5,14 +5,14 @@
 **English** · [Русский](README.ru.md)
 
 <p>
-  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.12.2" src="https://img.shields.io/badge/Minotaurus-0.12.2-9c542a"></a>
+  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.13" src="https://img.shields.io/badge/Minotaurus-0.13-9c542a"></a>
   <img alt="Minecraft Java 26.4.1" src="https://img.shields.io/badge/Minecraft_Java-26.4.1-387548">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-306998">
   <img alt="Windows &amp; Linux" src="https://img.shields.io/badge/Windows_%7C_Linux-344354">
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0--only-675489"></a>
 </p>
 
-# Minotaurus 0.12.2
+# Minotaurus 0.13
 
 **Generate a multi-floor castle or dungeon for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
 
@@ -46,6 +46,12 @@ cd minotaurus
 
 ### Windows x64
 
+**Portable build** — sign in to GitHub, open [Windows portable](https://github.com/vovka1200/minotaurus/actions/workflows/windows.yml) and select a successful run. Under **Artifacts**, download `Minotaurus-Windows-x64`. Extract the entire archive to a writable folder and double-click `Minotaurus.exe`. Python and GTK are included. No MSYS2 installation is needed. Use `run.bat` for diagnostics or command-line options.
+
+To build it yourself, select **Run workflow** in GitHub Actions if you have write access. The source ZIP linked above does not include the portable runtime.
+
+**Running from source**
+
 1. Install [MSYS2 x86_64](https://www.msys2.org/) in `C:\msys64`. If you choose another folder, set the `MSYS2_ROOT` environment variable to that folder.
 2. Double-click `run.bat`. On the first run, press **Y** and confirm the package manager prompt to download dependencies.
 3. For subsequent launches, double-click `run.js` to open the app without a console. If Windows Script Host is disabled or you need diagnostics, use `run.bat`.
@@ -74,7 +80,7 @@ On first launch the app selects Russian for a Russian system locale and English 
 
 1. Choose **Random** and **Castle**. Keep the default floor and room counts. Enter `42` as the seed to reproduce the same layout with the same settings.
 2. Click **Generate**. Inspect the result in **3D preview** and **Statistics**. Generation writes the datapack to `dist/minotaurus/`.
-3. Click **Install** and select the world folder containing `level.dat`. The app installs the maze shown in the preview. If you change settings, generate again before installing.
+3. Click **Install** and select the world folder containing `level.dat`. The app installs the maze shown in the preview. If you change settings, generate again before installing. To save the previewed datapack without selecting a world, click **Export to ZIP**. Place the ZIP file in the world's `datapacks` folder without extracting it.
 4. Open the world and run `/reload`. Stand in a clear area, face the direction you want the maze to extend and run the build command.
 
 ```mcfunction
@@ -98,6 +104,7 @@ For manual installation, copy the entire `dist/minotaurus` folder into your worl
 | **Reset view** | Return to the initial view |
 | **Inside** | Hide nearby walls and look through the ceiling or floor |
 | **Lighting** | Show light from windows, torches and lanterns |
+| **Solution path** | Follow the cyan dots from entrance to exit. Select a floor to see just its part of the route. Doors are assumed open. |
 | **Highlight rooms** | Locate specific room types |
 | **Mobs, traps and chests** | Inspect spawns, trap positions and chest contents |
 
@@ -121,12 +128,13 @@ Use **Copy** to duplicate floors with their rooms or rooms with their mobs. Each
 
 - **Castle** builds upwards. **Fill** sets the depth of masonry below the anchor. Set it to zero to keep only supports. **Roof exit** adds stairs where space permits.
 - **Dungeon** places the first floor at the entrance and each subsequent floor seven blocks lower. Leave five blocks below the lowest floor. **The beacon clears a one-block shaft up to Y=319.** Choose a site without buildings above it.
+- With **Add mobs** enabled, set **Difficulty** for the whole build with the slider or `--difficulty easy|normal|hard`. **Easy** makes every summoned mob lazy and gives the Minotaur one phase. **Normal** (default) keeps the usual traits and equipment. **Hard** doubles the Minotaur’s health to 400 HP. Equipped mobs get full iron or diamond armor and 2–3 enchanted items. Weapons are iron or diamond swords or axes. Pillagers keep crossbows and casters keep their attacks.
 - **Interior** controls furniture, loot, corridor details and courtyard plants. Turn it off to leave doorways open and keep the paths.
 - **Walls**, **Floor**, **Decor wood**, **Stair material** and **Decor color** customize building materials and furnishings. Plans retain their own appearance settings.
 
 ## Command line
 
-For a standalone build, Python 3.10 or later is sufficient. On Windows, install [Python](https://www.python.org/downloads/windows/) and run `.\run.bat --seed 42` in PowerShell. On Linux, run `bash run.sh --seed 42`. You can also call the script directly.
+For a standalone build, Python 3.10 or later is sufficient. On Windows, the portable build includes Python. For a source checkout, install [Python](https://www.python.org/downloads/windows/) and run `.\run.bat --seed 42` in PowerShell. On Linux, run `bash run.sh --seed 42`. You can also call the script directly.
 
 ```bash
 # Build the default pack without opening the GUI
@@ -181,6 +189,14 @@ python3 utils/check_mazes.py --floors 1-3 --seeds 1-2 --rooms 9
 ```
 
 ## Release notes
+
+### 0.13
+
+- Added Easy, Normal and Hard difficulty settings for summoned mobs and the Minotaur. Use the slider or `--difficulty` with `--monsters`.
+- Added **Solution path** to the 3D preview. Follow the route from entrance to exit or inspect one floor at a time.
+- Added **Export to ZIP** to save the previewed datapack without selecting a world.
+- Added a GitHub Actions workflow to build and test a portable Windows x64 edition with Python and GTK included.
+- Fixed clipped text when running the portable edition under Wine.
 
 ### 0.12.2
 

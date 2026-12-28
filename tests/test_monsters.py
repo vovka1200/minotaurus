@@ -22,6 +22,54 @@ class MonsterTests(unittest.TestCase):
             maze._save_config(path, dict(settings, monsters=True))
             self.assertTrue(maze._load_gui_settings(path)["monsters"])
 
+    def test_difficulty_settings(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.json"
+            for value in ("easy", "normal", "hard", "unknown", []):
+                maze._save_config(path, {"difficulty": value})
+                expected = value if isinstance(value, str) and value in maze.DIFFICULTIES else "normal"
+                self.assertEqual(maze._load_gui_settings(path)["difficulty"], expected)
+
+    def test_easy_overrides_manual_traits(self):
+        room = {"type": "library", "y": 7, "interior": {(0, 0)},
+                "monsters": [("zombie", 1, "none", "none", "guard")]}
+        lines = maze._monster_commands([room], ["setblock ~0 ~6 ~0 minecraft:stone"], 42,
+                                      "east", interior=False, difficulty="easy")
+        self.assertIn("minotaurus_trait_lazy", lines[0])
+        self.assertIn('follow_range",base:8.0d', lines[0])
+        self.assertIn("-0.4 add_multiplied_base", lines[1])
+
+    def test_hard_gear(self):
+        for mob in maze.MONSTER_LABELS.keys() - maze.UNARMED_MONSTERS:
+            counts = set()
+            for seed in range(20):
+                nbt = maze._monster_nbt(mob, random.Random(seed), "none", "none", difficulty="hard")
+                self.assertTrue(any(all(item in nbt for item in maze.MONSTER_ARMOR[material])
+                                    for material in ("iron", "diamond")))
+                counts.add(nbt.count("minecraft:enchantments"))
+                if mob == "pillager":
+                    self.assertIn("minecraft:crossbow", nbt)
+                elif mob not in maze.CASTER_ATTACKS:
+                    self.assertRegex(nbt, r"minecraft:(iron|diamond)_(axe|sword)")
+            self.assertEqual(counts, {2, 3})
+
+    def test_boss_difficulty(self):
+        for mode, hp in (("easy", 200), ("normal", 200), ("hard", 400)):
+            lines = maze.generate_courtyard_commands(42, "east", maze.MINOTAUR_YARD,
+                                                     monsters=True, difficulty=mode)
+            boss = next(line for line in lines if "minotaurus_boss" in line)
+            self.assertIn(f"Health:{hp}.0f", boss)
+            self.assertIn(f'max_health",base:{hp}.0d', boss)
+            functions = maze._boss_functions(False, mode)
+            self.assertIn(f"max {hp}", " ".join(functions["boss_create"][0]))
+            update = " ".join(functions["boss_update"][0])
+            if mode == "easy":
+                self.assertIn("minotaurus_trait_lazy", boss)
+                self.assertNotIn("boss_rage", update)
+                self.assertNotIn("boss_rage", functions)
+            else:
+                self.assertIn(f"matches ..{hp * 500}", update)
+
     def test_shooting_range_archers(self):
         counts = set()
         for seed in range(20):

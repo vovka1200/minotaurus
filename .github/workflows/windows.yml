@@ -1,0 +1,70 @@
+name: Windows portable
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-cairo
+            mingw-w64-ucrt-x86_64-python-gobject
+            mingw-w64-ucrt-x86_64-gtk3
+            mingw-w64-ucrt-x86_64-ttf-dejavu
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme-legacy
+      - name: Build portable folder
+        shell: msys2 {0}
+        run: bash utils/windows/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Minotaurus-Windows-x64
+          path: dist/Minotaurus-Windows-x64/
+          if-no-files-found: error
+
+  check:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Minotaurus-Windows-x64
+          path: '${{ runner.temp }}/Проверка Minotaurus'
+      - name: Test relocated application without system Python or MSYS2 on PATH
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:PYTHONUTF8 = '1'
+          $env:PYTHONNOUSERSITE = '1'
+          $app = Join-Path $env:RUNNER_TEMP 'Проверка Minotaurus'
+          $launcher = Start-Process "$app\Minotaurus.exe" -PassThru
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              $window = Get-Process pythonw -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq "$app\runtime\bin\pythonw.exe" -and $_.MainWindowTitle -like 'Minotaurus*' }
+              if ($window) { break }
+              Start-Sleep -Seconds 1
+            }
+            if (!$window) { throw 'Minotaurus window did not appear' }
+            $window.CloseMainWindow() | Out-Null
+            if (!$launcher.WaitForExit(15000) -or $launcher.ExitCode -ne 0) { throw 'Launcher failed' }
+          } finally {
+            if (!$launcher.HasExited) { $launcher.Kill($true) }
+          }
+          Set-Location $app
+          .\run.bat --help
+          if ($LASTEXITCODE) { throw 'CLI failed' }
+          .\runtime\bin\python.exe "$env:GITHUB_WORKSPACE\utils\windows\check.py"

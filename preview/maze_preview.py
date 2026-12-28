@@ -2,7 +2,7 @@
 
 import math
 from array import array
-from collections import defaultdict
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from itertools import groupby
@@ -73,6 +73,14 @@ def add_highlight_controls(preview, view, selected=()):
     bar.pack_start(floor, False, False, 0)
     menu = Gtk.MenuButton(label=tr("Выделить помещения ▾", "Highlight rooms ▾"))
     bar.pack_start(menu, False, False, 0)
+    solution = Gtk.CheckButton(label=tr("Путь решения", "Solution path"))
+    bar.pack_start(solution, False, False, 0)
+
+    def toggle_solution(check):
+        view.show_solution = check.get_active()
+        view.redraw()
+
+    solution.connect("toggled", toggle_solution)
     legend = Gtk.Label(xalign=0, wrap=True)
     bar.pack_start(legend, True, True, 0)
     clear = Gtk.Button(label=tr("Снять выделение", "Clear highlights"))
@@ -121,6 +129,12 @@ def add_highlight_controls(preview, view, selected=()):
             floor.append(str(y), tr("Этаж {0}", "Floor {0}").format(number))
         floor.set_active(0)
         floor.set_sensitive(len(heights) > 1)
+        solution.set_sensitive(bool(view.solution))
+        if view.solution:
+            solution.set_tooltip_text(tr("Показать путь от входа до выхода", "Show the route from entrance to exit"))
+        else:
+            solution.set_active(False)
+            solution.set_tooltip_text(tr("Путь не найден", "No route found") if counts else None)
         menu.set_sensitive(bool(counts))
         for kind, check in checks.items():
             check.set_sensitive(bool(counts.get(kind, 0)))
@@ -445,8 +459,65 @@ def chest_contents(chests):
     return contents
 
 
+def solution_path(blocks, regions, markers):
+    """Find a route through open doors and over steps within the generated rooms."""
+    if not markers or not {"entrance", "exit"} <= markers.keys():
+        return []
+
+    def cell(role):
+        x, y, z = markers[role]
+        return x, int(y - 0.5), z
+
+    def clear(material):
+        return (material is None or material in SPRITE_MATERIALS
+                or material.endswith(("_door", "_button", "_pressure_plate", "torch", "_banner")))
+
+    walkable = set()
+    for kind, bottom, top, cells in regions:
+        for x, z in cells:
+            for y in range(bottom + 1, top - 1):
+                if not clear(blocks.get((x, y, z))):
+                    continue
+                # Overgrown yards have one-block crawl tunnels under the hedge.
+                overhead = blocks.get((x, y + 1, z))
+                crawl = (kind == "courtyard_maze_type5" and y == bottom + 2
+                         and (overhead == "mushroom_stem" or (overhead or "").endswith("_leaves")))
+                if not crawl and not clear(overhead):
+                    continue
+                support = blocks.get((x, y - 1, z))
+                if not clear(support) and not support.endswith(("_wall", "_fence", "iron_bars")):
+                    walkable.add((x, y, z))
+
+    start, end = cell("entrance"), cell("exit")
+    if start not in walkable or end not in walkable:
+        return []
+    queue = deque([start])
+    previous = {start: None}
+    while queue:
+        current = x, y, z = queue.popleft()
+        if current == end:
+            path = []
+            while current is not None:
+                path.append(current)
+                current = previous[current]
+            return path[::-1]
+        for dx, dz in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            for dy in (0, 1, -1):
+                step = x + dx, y + dy, z + dz
+                if step not in walkable or step in previous:
+                    continue
+                # A step needs headroom above the lower of the two cells.
+                if dy:
+                    a, b, c = current if dy > 0 else step
+                    if not clear(blocks.get((a, b + 2, c))):
+                        continue
+                previous[step] = current
+                queue.append(step)
+    return []
+
+
 def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, floor_ys=None,
-                   dungeon=None, stage=None, inventories=None):
+                   dungeon=None, stage=None, inventories=None, markers=None, solution=None):
     shapes, models, entities, mounts = {}, {}, [], {}
     monsters = defaultdict(list) if inside is not None else None
     chests = {}
@@ -454,6 +525,8 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
     blocks = block_map(commands, prefix, shapes=shapes, models=models, entities=entities, monsters=monsters,
                        mounts=mounts if inside is not None else None, sources=sources,
                        chests=chests if inventories is not None else None)
+    if solution is not None:
+        solution.extend(solution_path(blocks, regions, markers))
     if inventories is not None:
         inventories.extend(chest_contents(chests).items())
     # Small furnishings carry a list of parts instead of a voxel mask.
@@ -880,6 +953,8 @@ class MazeView:
     inside = False
     lighting = False
     monsters = False
+    solution = ()
+    show_solution = False
     floors = None
     floor_y = None
     cut = None
@@ -1248,7 +1323,7 @@ class MazeView:
             sections[int(direction)] = Section(model, ranges, levels, tuple(targets))
         return sections
 
-    def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None, stair_markers=None):
+    def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None, stair_markers=None, solution=()):
         self.blocks, self.groups, self.center, self.diameter = prepared
         self.exterior = self.blocks, self.groups
         self.floors = floors or ({0: sections} if sections else {})
@@ -1260,6 +1335,7 @@ class MazeView:
         self.selected = []
         room_zoom = max(1, self.diameter / room_diameter) if room_diameter else 16
         self.max_zoom = room_zoom * self.zoom_step**6
+        self.solution = solution
         self.markers = markers or {}
         self.stair_markers = {int(y): points for y, points in (stair_markers or {}).items()}
         self.default_angles = self.entrance_angles()
@@ -1604,6 +1680,31 @@ class MazeView:
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         cx, cy, cz = self.pivot
+        if self.show_solution and self.solution:
+            cr.save()
+            cr.new_path()
+            radius = max(1, min(3, scale * 0.15))
+            spacing = 2 * radius + 2
+            last = None
+            for x, y, z in self.solution:
+                if self.floor_y is not None and min(self.floors, key=lambda h: abs(h-y)) != self.floor_y:
+                    last = None
+                    continue
+                x, y, z = x - cx, y + 0.5 - cy, z - cz
+                u = width/2 + scale * (x*c - z*s)
+                v = height/2 + scale * ((x*s + z*c)*sp - y*cp)
+                # Skip crowded steps when zoomed out or looking along a corridor.
+                if last is not None and math.hypot(u - last[0], v - last[1]) < spacing:
+                    continue
+                cr.new_sub_path()
+                cr.arc(u, v, radius, 0, math.tau)
+                last = u, v
+            cr.set_line_width(1.5)
+            cr.set_source_rgba(0.02, 0.10, 0.15, 0.9)
+            cr.stroke_preserve()
+            cr.set_source_rgb(0.1, 0.95, 1)
+            cr.fill()
+            cr.restore()
         if self.inside and self.monsters and self.floors:
             self.draw_monsters(cr, (c, s, cp, sp), scale, width, height)
         labels = []

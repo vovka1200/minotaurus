@@ -7,6 +7,15 @@ if not exist "%APP%" (
     goto failed
 )
 
+if exist "%~dp0runtime\bin\python.exe" (
+    set "BIN=%~dp0runtime\bin"
+    set "PYTHONHOME="
+    set "PYTHONPATH="
+    set "PYTHONNOUSERSITE=1"
+    set "MINOTAURUS_SOFTWARE=1"
+    goto launch
+)
+
 if not defined MSYS2_ROOT set "MSYS2_ROOT=C:\msys64"
 set "BIN=%MSYS2_ROOT%\ucrt64\bin"
 set "PATH=%BIN%;%PATH%"
