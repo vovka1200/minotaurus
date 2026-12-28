@@ -10579,8 +10579,24 @@ def estimate_operations(
     upper = floors - 1
     # В базовую сборку входят дворы с изгородями даже без интерьера.
     structure = 2_850 + 600 * upper + 75 * additional + 220 * yards
-    if fill_under and (floors > 1 or fill_under > 1):
-        structure += structure // 10
+    if fill_under:
+        # По пробным замкам основную стоимость дают контуры оснований и ступени.
+        # На глубине 1 заполняются просветы под верхними этажами. На глубине
+        # 2 добавляется первый этаж, до 4 — пониженные помещения.
+        masonry = 1_550 + 45 * additional + 110 * yards
+        first_floor = masonry // floors
+        depth = min(fill_under, MAX_FILL_DEPTH)
+        structure += masonry - first_floor
+        if depth >= 2:
+            structure += first_floor * min(10, 6 + depth) // 10
+        # Высота fill почти не влияет на число операций. Оставляем небольшой
+        # запас на разбиение крупных объёмов при ограничении 32 768 блоков.
+        structure += depth * (1 + yards // 4)
+        if fill_under == FILL_TO_GROUND:
+            # В maze входят запуск столбцов и проверка ступеней у земли.
+            # Последующие такты не расходуют лимит вызова maze.
+            # При наложении этажей часть оснований упирается в крыши.
+            structure += 3_500 + 3_300 // floors + (50 * additional + 400 * yards) // floors
     decor = 850 + 95 * upper + 55 * additional + 30 * yards
     if not seeded:
         # Игра выбирает факелы в коридорах независимо от интерьера.
@@ -13451,7 +13467,11 @@ def run_gui() -> None:
     operations_label = Gtk.Label(xalign=0, valign=Gtk.Align.END, vexpand=True, selectable=True)
     panel.attach(operations_label, 0, 10, 2, 1)
     forecast = Gtk.Label(xalign=0)
-    forecast.set_tooltip_text(tr("Примерное число операций maze для текущих настроек", "Estimated maze operations for the current settings"))
+    forecast.set_tooltip_text(tr(
+        "Примерное число операций maze. Для режима «до земли» учтён запуск опор. "
+        "Дальнейшая кладка выполняется отдельно по тактам.",
+        "Estimated maze operations. To ground includes starting the supports. "
+        "Construction below the anchor runs separately over subsequent ticks."))
 
     def update_forecast(*_, reveal=True):
         levels = int(floors.get_value())

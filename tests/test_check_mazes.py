@@ -165,6 +165,15 @@ class CommandChecks(unittest.TestCase):
         self.assertGreater(estimate(3, 8, seeded=False), estimate(3, 8))
         self.assertGreater(estimate(3, 8, fill_under=True), estimate(3, 8))
 
+    def test_fill_depth_forecast(self):
+        maze = check.maze
+        for floors, rooms in ((1, maze.MAZE_MIN_ROOMS), (3, 20), (10, 70)):
+            costs = [maze.estimate_operations(floors, rooms, seeded=True, fill_under=depth)
+                     for depth in range(maze.FILL_TO_GROUND + 1)]
+            self.assertTrue(all(a < b for a, b in zip(costs, costs[1:])))
+            self.assertGreater(costs[-1] - costs[-2], costs[-2] - costs[4])
+            self.assertEqual(costs[0], maze.estimate_operations(floors, rooms, seeded=True, fill_under=False))
+
     def test_interior_forecast(self):
         estimate = check.maze.estimate_operations
         for seeded in (True, False):
