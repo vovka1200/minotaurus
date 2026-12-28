@@ -178,7 +178,12 @@ def block_shape(state):
     return occupied
 
 
-def block_map(commands, prefix="", *, shapes=None, models=None, entities=None, monsters=None, mounts=None, sources=None, chests=None):
+ANCHOR_Y = -1
+FOUNDATION_FADE = 5
+
+
+def block_map(commands, prefix="", *, shapes=None, models=None, entities=None, monsters=None,
+              mounts=None, sources=None, chests=None, wall="stone_bricks", foundation=None):
     blocks = {}
     trap_target = None
     for line in commands:
@@ -186,6 +191,19 @@ def block_map(commands, prefix="", *, shapes=None, models=None, entities=None, m
             continue
         command = line[len(prefix):]
         height = 0
+        # Terrain is only known in-game. Show the open columns below the
+        # entrance anchor for a few more blocks, including the stair trim.
+        ground = False
+        if command.startswith("summon minecraft:marker ") and '"minotaurus_foundation"' in command:
+            x, y, z = (int(token[1:] or 0) for token in command.split()[2:5])
+            bottom = ANCHOR_Y - FOUNDATION_FADE
+            if y < bottom:
+                continue
+            command = f"fill ~{x} ~{y} ~{z} ~{x} ~{bottom} ~{z} minecraft:{wall}"
+            ground = True
+        elif " #minotaurus:foundation_replaceable run setblock " in command:
+            command = command.partition(" run ")[2]
+            ground = True
         if command.startswith("execute positioned ~ ~"):
             position, _, command = command.partition(" run ")
             height = int(position.split()[3][1:] or 0)
@@ -267,6 +285,11 @@ def block_map(commands, prefix="", *, shapes=None, models=None, entities=None, m
                             shapes[key] = shape
                         else:
                             shapes.pop(key, None)
+                    if foundation is not None and ANCHOR_Y - FOUNDATION_FADE <= j < ANCHOR_Y:
+                        if ground:
+                            foundation.add(key)
+                        else:
+                            foundation.discard(key)
                     if material == "air":
                         blocks.pop(key, None)
                     else:
@@ -517,12 +540,14 @@ def solution_path(blocks, regions, markers):
 
 
 def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, floor_ys=None,
-                   dungeon=None, stage=None, inventories=None, markers=None, solution=None):
+                   dungeon=None, stage=None, inventories=None, markers=None, solution=None, wall="stone_bricks"):
     shapes, models, entities, mounts = {}, {}, [], {}
     monsters = defaultdict(list) if inside is not None else None
     chests = {}
     sources = {} if inside is not None else None
-    blocks = block_map(commands, prefix, shapes=shapes, models=models, entities=entities, monsters=monsters,
+    foundation = set()
+    blocks = block_map(commands, prefix, wall=wall, foundation=foundation, shapes=shapes, models=models,
+                       entities=entities, monsters=monsters,
                        mounts=mounts if inside is not None else None, sources=sources,
                        chests=chests if inventories is not None else None)
     if solution is not None:
@@ -615,13 +640,25 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
     if stage:
         stage(95, tr("Предпросмотр · видимые грани", "Preview · visible faces"))
     surface = [(*pos, mask, blocks.pop(pos)) for pos, mask in partial.items()]
+    if foundation:
+        # Cull internal faces within the translucent shell, but keep the
+        # opaque walls and floor visible through it, including from below.
+        shell = [pos for pos in foundation if pos in blocks]
+        surface.extend((*face, blocks[face[:3]]) for face in visible_faces(blocks, shell))
+        for pos in shell:
+            del blocks[pos]
+        # Only fading exterior blocks carry a sixth field in the GUI report.
+        for i, face in enumerate(surface):
+            if face[:3] in foundation:
+                t = (ANCHOR_Y - face[1]) / (FOUNDATION_FADE + 1)
+                surface[i] = (*face, 1 - t*t*(3 - 2*t))
     surface.extend((*face, blocks[face[:3]]) for face in visible_faces(blocks))
     surface.extend((*pos, parts, kind) for pos, parts, kind, _ in entities)
     return surface
 
 
-def visible_faces(blocks):
-    for x, y, z in blocks:
+def visible_faces(blocks, cells=None):
+    for x, y, z in (blocks if cells is None else cells):
         mask = ((x + 1, y, z) not in blocks) | (((x - 1, y, z) not in blocks) << 1)
         mask |= (((x, y, z + 1) not in blocks) << 2) | (((x, y, z - 1) not in blocks) << 3)
         mask |= ((x, y + 1, z) not in blocks) << 4
@@ -1203,7 +1240,7 @@ class MazeView:
     @staticmethod
     def prepare_blocks(blocks, groups=None, *, stage=None):
         """Подготовка модели без обращения к GTK из фонового потока."""
-        def shaded(x, y, z, mask, rgb, texture):
+        def shaded(x, y, z, mask, rgb, texture, alpha):
             if isinstance(mask, list):
                 # Named materials allow separate textures per face on furniture.
                 for dx, dy, dz, faces, tint in mask:
@@ -1216,6 +1253,8 @@ class MazeView:
             variation = (x * 37 ^ y * 17 ^ z * 73) % 13 - 6
             light = (1 + variation / (500 if texture in LOW_VARIATION else 100)) / 255
             color = tuple(c * light for c in rgb)
+            if alpha < 1:
+                color = (*color, alpha)
             if mask >> FACE_BITS:
                 for dx, dy, dz, faces in shape_parts(mask >> FACE_BITS):
                     yield x+dx, y+dy, z+dz, faces, color, texture
@@ -1224,7 +1263,8 @@ class MazeView:
 
         highlights = defaultdict(list)
         center, diameter = (0, 0, 0), 1
-        plants = {(x, y, z): material for x, y, z, _, material in blocks if material in SPRITE_MATERIALS}
+        plants = {tuple(block[:3]): block[4]
+                  for block in blocks if block[4] in SPRITE_MATERIALS}
 
         def plant(x, y, z):
             material = plants[x, y, z]
@@ -1238,11 +1278,13 @@ class MazeView:
             return x+dx, y, z+dz, 31, (1, 1, 1), PLANT_IDS[material]
 
         def render(faces):
-            for x, y, z, mask, material in faces:
+            for face in faces:
+                x, y, z, mask, material = face[:5]
                 if material in SPRITE_MATERIALS:
                     yield plant(x, y, z)
                 else:
-                    yield from shaded(x, y, z, mask, block_color(material), block_texture(material))
+                    alpha = face[5] if len(face) > 5 else 1
+                    yield from shaded(x, y, z, mask, block_color(material), block_texture(material), alpha)
 
         model = list(render(blocks))
         if stage:
@@ -1581,6 +1623,15 @@ class MazeView:
                 if texture in SPRITES:
                     draw_plant(u, v, texture, rgb)
                     continue
+                alpha = rgb[3] if len(rgb) == 4 else 1
+                if alpha < 1:
+                    # Composite all faces of this voxel once, including its texture.
+                    cr.save()
+                    pad = 1 + 1 / scale
+                    cr.rectangle(u-pad, v-pad, 2*pad, 2*pad)
+                    cr.clip()
+                    cr.push_group()
+                    rgb = rgb[:3]
                 r, g, b = rgb
                 custom = mask & BOX
                 part = 0 if custom else mask >> FACE_BITS
@@ -1621,6 +1672,10 @@ class MazeView:
                         cr.fill_preserve()
                         cr.stroke()
                 if part:
+                    cr.restore()
+                if alpha < 1:
+                    cr.pop_group_to_source()
+                    cr.paint_with_alpha(alpha)
                     cr.restore()
 
         # Apply opacity once where the dimmed floor overlaps the rest of the maze.

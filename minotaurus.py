@@ -183,6 +183,18 @@ STAIRCASE3_MIN_LENGTH = 4  # две ступени и по площадке с �
 SPIRAL_STAIRCASE_TYPES = (STAIRCASE_FUNCTION_NAME, STAIRCASE2_FUNCTION_NAME)
 STAIRCASE_TYPES = (*SPIRAL_STAIRCASE_TYPES, STAIRCASE3_FUNCTION_NAME)
 MAX_FILL_DEPTH = 32
+FILL_TO_GROUND = MAX_FILL_DEPTH + 1
+ANCHOR_Y = -1  # Блок тропинки под ногами игрока
+GROUND_BLOCKS = (
+    "air", "cave_air", "short_grass", "tall_grass", "fern", "large_fern",
+    "short_dry_grass", "tall_dry_grass", "snow", "powder_snow", "leaf_litter",
+    "water", "bubble_column", "seagrass", "tall_seagrass", "kelp", "kelp_plant", "lily_pad",
+)
+FOUNDATION_SOIL = (
+    "grass_block", "dirt", "coarse_dirt", "rooted_dirt", "podzol", "mycelium",
+    "mud", "clay", "sand", "red_sand", "gravel", "stone", "andesite", "granite",
+    "diorite", "deepslate", "tuff", "sandstone", "red_sandstone", "snow_block",
+)
 MAZE_DEFAULT_FLOORS = len(SPIRAL_STAIRCASE_TYPES) + 1
 GUI_BASE_ROOM_LIMIT = 100
 # Для старта на Y=64 оставляем место под расчистку над верхним двором.
@@ -9301,7 +9313,11 @@ def _diagonal_supports(placements, gaps, directions, anchors, remove):
 
 def _fill_bottom(fill_under: int) -> int:
     # Якорь на Y=-1. Без заполнения подпорки по-прежнему ограничены подполом.
-    return -1 - max(1, fill_under)
+    # Нижняя граница расчёта геометрии за пределами высоты мира.
+    # Фактическую глубину открытых столбцов определяет игра.
+    if fill_under == FILL_TO_GROUND:
+        return -385
+    return ANCHOR_Y - max(1, fill_under)
 
 
 def _wide_base(cells):
@@ -9559,17 +9575,82 @@ def _under_layout(placements, fill_under, remove, *, reserve_entrance=True, cove
     return rows, gaps, directions, anchors, commands
 
 
+def _ground_functions(wall):
+    # Двойная плита выглядит как блок стены, но при сносе отличима от породы.
+    stem = wall.removesuffix("_planks") if wall in PLANKS else wall.removesuffix("s")
+    slab = f"minecraft:{stem}_slab[type=double]"
+    # До двух блоков на столбец за такт. Даже две очереди по 1024 маркера
+    # не расходуют лимит команд maze и не зависят от глубины водоёма.
+    functions = {"foundation_tick": []}
+    for name, condition, block in (
+        ("foundation", f"#{NAMESPACE}:foundation_replaceable", slab),
+        ("remove_foundation", slab, "minecraft:air"),
+    ):
+        functions["foundation_tick"].append(
+            f"execute as @e[type=minecraft:marker,tag={NAMESPACE}_{name},limit=1024] "
+            f"at @s run function {NAMESPACE}:{name}"
+        )
+        # Последняя пара может захватить один блок грунта. Не переносим
+        # маркер за эту пару, даже если под ней сразу начинается пещера.
+        pair = f"fill ~ ~ ~ ~ ~-1 ~ {block}"
+        last = (f"{pair} replace #{NAMESPACE}:foundation_base" if name == "foundation"
+                else f"setblock ~ ~ ~ {block}")
+        functions[name] = [
+            f"execute unless entity @s[type=minecraft:marker,tag={NAMESPACE}_{name}] run return 0",
+            f"execute unless block ~ ~ ~ {condition} run return run kill @s",
+            f"execute unless block ~ ~-1 ~ {condition} run return run {last}",
+            pair,
+            "tp @s ~ ~-2 ~",
+        ]
+    return functions
+
+
+def _foundation_queue(columns, remove):
+    queue = []
+    # При повторном maze или немедленном demaze остановить ещё идущие
+    # работы в пределах этого замка, не затрагивая другие постройки.
+    xs, ys, zs = zip(*columns)
+    for task in ("foundation", "remove_foundation"):
+        queue.append(
+            f"execute positioned ~{min(xs)-1} ~{max(ys)} ~{min(zs)-1} run kill "
+            f"@e[type=minecraft:marker,tag={NAMESPACE}_{task},"
+            f"dx={max(xs)-min(xs)+1},dy=-384,dz={max(zs)-min(zs)+1}]"
+        )
+    name = "remove_foundation" if remove else "foundation"
+    queue.extend(
+        f'summon minecraft:marker ~{x} ~{y} ~{z} {{Tags:["{NAMESPACE}_{name}"]}}'
+        for x, y, z in columns
+    )
+    return queue
+
+
 def _fill_under_commands(
-    placements: list[dict], material: str, *, fill_under: int = 1, covered=None
+    placements: list[dict], material: str, *, fill_under: int = 1, covered=None, deferred=None
 ) -> list[str]:
     """Строит подпорки и, по запросу, заполнение под помещениями."""
     if all(_vertical_bounds(room)[0] <= _fill_bottom(fill_under) for room in placements):
         return []
     remove = material in ("air", "minecraft:air")
     rows, gaps, directions, anchors, commands = _under_layout(placements, fill_under, remove, covered=covered)
+    if fill_under == FILL_TO_GROUND:
+        # Ступени по краю подпола тоже могут оказаться внутри склона.
+        condition = "#minecraft:stairs[half=top]" if remove else f"#{NAMESPACE}:foundation_replaceable"
+        commands = [
+            f"execute if block {' '.join(cmd.split()[1:4])} {condition} run {cmd}"
+            if int(cmd.split()[2][1:]) < ANCHOR_Y else cmd
+            for cmd in commands
+        ]
+    columns = []
     # Соседние столбцы одинаковой высоты объединяем в одну команду fill.
     for (bottom, top, z), xs in sorted(rows.items()):
         xs.sort()
+        if fill_under == FILL_TO_GROUND and bottom == _fill_bottom(fill_under):
+            # До якоря включительно строим сразу обычной кладкой.
+            # У низких помещений начало столбца уже ниже якоря.
+            columns.extend((x, min(top, ANCHOR_Y - 1), z) for x in xs)
+            if top < ANCHOR_Y:
+                continue
+            bottom = ANCHOR_Y
         left = xs[0]
         for i, x in enumerate(xs):
             if i + 1 == len(xs) or xs[i + 1] != x + 1:
@@ -9577,6 +9658,9 @@ def _fill_under_commands(
                 if i + 1 < len(xs):
                     left = xs[i + 1]
     commands += _diagonal_supports(placements, gaps, directions, anchors, remove)
+    if columns:
+        queue = commands if deferred is None else deferred
+        queue.extend(_foundation_queue(columns, remove))
     return commands
 
 
@@ -10444,9 +10528,11 @@ def _maze_variant_commands(
         commands.append(f"# Seed: {seed}")
     decor_rng = random.Random(seed) if seed is not None else None
     dungeon = bool(placements) and placements[0].get("dungeon", False)
+    deferred = []
     if not dungeon:
         covered = set()
-        commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under, covered=covered)
+        commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under,
+                                         covered=covered, deferred=deferred)
     commands += _maze_room_commands(placements, decor_rng, interior=interior)
     if not dungeon:
         commands += _roof_commands(placements, covered=covered)
@@ -10463,6 +10549,7 @@ def _maze_variant_commands(
     if interior and any(d["role"] == "entrance" for room in placements for d in room["doors"]):
         traps = any(" minecraft:dispenser[facing=up]" in command for command in commands)
         commands += _start_chest_commands(target_face, placements, mobs, traps=traps)
+    commands.extend(deferred)
     return commands
 
 
@@ -11659,6 +11746,8 @@ def write_datapack(
     attacks = _attack_functions(room_plan) if monsters else {}
     standalone.update(attacks)
     tick_functions = [f"{NAMESPACE}:copper_locks"]
+    if fill_under == FILL_TO_GROUND and not dungeon:
+        tick_functions.append(f"{NAMESPACE}:foundation_tick")
     load_functions = [f"{NAMESPACE}:pantry_snow"]
     if monsters:
         standalone.update(_boss_functions(dungeon, difficulty))
@@ -11764,6 +11853,17 @@ def write_datapack(
             path.write_text(json.dumps(table, indent=2) + "\n", encoding="utf-8")
             paths.append(path)
     files = {}
+    if fill_under == FILL_TO_GROUND and not dungeon:
+        tag = datapack_dir / "data" / NAMESPACE / "tags/block/foundation_replaceable.json"
+        tag.parent.mkdir(parents=True, exist_ok=True)
+        tag.write_text(json.dumps({"values": [f"minecraft:{b}" for b in GROUND_BLOCKS]}) + "\n",
+                       encoding="utf-8")
+        paths.append(tag)
+        base = tag.with_name("foundation_base.json")
+        values = [f"#{NAMESPACE}:foundation_replaceable", *(f"minecraft:{b}" for b in FOUNDATION_SOIL)]
+        base.write_text(json.dumps({"values": values}) + "\n", encoding="utf-8")
+        paths.append(base)
+        files.update(_ground_functions(wall))
     for name, (entry, bodies) in functions.items():
         files[name] = entry
         files.update({f"{name}_{face}": lines for face, lines in bodies.items()})
@@ -12111,14 +12211,15 @@ def _window_header(root):
                 "Отключите «Интерьер», чтобы убрать мебель, добычу, декор коридоров, мелкие растения и грибы во "
                 "дворах. Дверные проёмы останутся открытыми, покрытие дворов и дорожки сохранятся. В замке "
                 "ползунок «Заполнять» задаёт глубину заполнения пустот вниз от блока-якоря под ногами игрока. При"
-                " 0 заполнение отключено, при 1 кладка доходит до основания первого этажа. Максимальная глубина —"
-                " {0} блока.\nКладка вниз отступает от стен на блок. Над полностью перекрытым помещением кладка "
+                " 0 заполнение отключено, при 1 кладка доходит до основания первого этажа. После {0} блоков идёт режим"
+                " «до земли». Он убирает траву и снег, в воде опоры доходят до дна.\nКладка вниз отступает от стен на блок. Над полностью перекрытым помещением кладка "
                 "идёт вверх без отступа. По верхнему краю идут перевёрнутые ступени.\nПри закрытии окна программа "
                 "запоминает настройки панели и выделение помещений. При сохранении плана запоминаются сид и "
                 "оформление.",
                 "Turn off Interior to omit furniture, loot, corridor decorations, small plants and mushrooms. "
                 "Doorways stay open and paths remain. In castles, Fill sets the depth below the anchor under your"
-                " feet. Zero disables fill, 1 reaches the first floor base and the maximum is {0} blocks. "
+                " feet. Zero disables fill, 1 reaches the first floor base and after {0} blocks, "
+                "“to ground” replaces grass and snow and extends supports to the seabed. "
                 "Downward fill is inset one block from walls. Upward fill above fully covered rooms is flush with"
                 " walls, with upside-down stairs along the top.\nPanel settings and highlights are saved on exit. "
                 "Plans store their own seed and materials.").format(MAX_FILL_DEPTH)),
@@ -12551,7 +12652,7 @@ def _load_gui_settings(path: Path) -> dict:
         "highlights": [k for k in highlights if isinstance(k, str)] if isinstance(highlights, list) else [],
         "difficulty": data.get("difficulty") if data.get("difficulty") in tuple(DIFFICULTIES) else "normal",
         "interior": data.get("interior") is not False,
-        "fill_under": number("fill_under", int(data.get("fill_under") is True), MAX_FILL_DEPTH),
+        "fill_under": number("fill_under", int(data.get("fill_under") is True), FILL_TO_GROUND),
         **{key: data.get(key) is True for key in ("manual", "roof_exit", "monsters")},
         **{key: data[key] if isinstance(data.get(key), str) and data[key] in choices
            else next(iter(choices)) for key, (_, choices) in APPEARANCE_FIELDS.items()},
@@ -13285,13 +13386,16 @@ def run_gui() -> None:
     tabs.append_page(stats_panel, Gtk.Label(label=tr("Статистика", "Statistics")))
     summary = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
     fill_row = Gtk.Box(spacing=12)
-    fill_under = integer_slider(tr("Заполнять", "Fill"), 0, MAX_FILL_DEPTH, settings["fill_under"])
+    fill_under = integer_slider(tr("Заполнять", "Fill"), 0, FILL_TO_GROUND, settings["fill_under"])
+    fill_under.connect("format-value", lambda _, value: (
+        tr("до земли", "to ground") if value == FILL_TO_GROUND else str(int(value))
+    ))
     fill_under.set_tooltip_text(
         tr(
-            "Глубина заполнения пустот в блоках вниз от якоря. 0 — не заполнять. Подпорки строятся и без "
-            "заполнения.",
-            "Fill depth in blocks below the anchor. Set to 0 to disable. Supports are built even without "
-            "fill.")
+            "Глубина заполнения пустот в блоках вниз от якоря. 0 — не заполнять. В режиме «до земли» опоры проходят "
+            "сквозь траву и снег, в воде доходят до дна. Подпорки строятся и без заполнения.",
+            "Fill depth in blocks below the anchor. Set to 0 to disable. “To ground” replaces grass and snow "
+            "and extends supports to the seabed. Supports are built even without fill.")
     )
     fill_row.pack_start(Gtk.Label(label=tr("Заполнять", "Fill"), xalign=0), False, False, 0)
     fill_row.pack_end(fill_under, True, True, 0)
@@ -13687,6 +13791,8 @@ def run_gui() -> None:
             operations.update(report["operations"])
             summary_text, warning = operation_summary(operations)
             title = tr("⚠ Команд выше {0}", "⚠ Commands above {0}").format(COMMAND_LIMIT) if warning else tr("Операции · лимит {0}", "Operations · limit {0}").format(COMMAND_LIMIT)
+            if report.get("ground"):
+                title += tr(" · фундамент по тактам", " · foundation built over ticks")
             operations_label.set_text(title + "\n" + summary_text)
             operations_label.set_tooltip_text(warning or tr("Верхняя оценка по четырём направлениям", "Upper estimate across four directions"))
             files.update(report["files"])
@@ -13722,7 +13828,8 @@ def run_gui() -> None:
             command.extend(["--floors", str(int(floors.get_value())),
                             "--rooms", str(int(rooms.get_value()))])
         if fill_row.get_sensitive() and int(fill_under.get_value()):
-            command.extend(["--fill-under", str(int(fill_under.get_value()))])
+            depth = int(fill_under.get_value())
+            command.extend(["--fill-under", "ground" if depth == FILL_TO_GROUND else str(depth)])
         if monsters.get_active():
             command.extend(["--monsters", "--difficulty", modes[int(difficulty.get_value())]])
         if not interior.get_active():
@@ -13817,6 +13924,14 @@ def run_gui() -> None:
             _stop_gui_build(active_process)
 
 
+def _fill_depth_arg(value):
+    if value == "ground":
+        return FILL_TO_GROUND
+    if value.isdecimal() and 0 <= int(value) <= MAX_FILL_DEPTH:
+        return int(value)
+    raise argparse.ArgumentTypeError(f"укажите от 0 до {MAX_FILL_DEPTH} или ground")
+
+
 def main() -> None:
     if len(sys.argv) == 1:
         run_gui()
@@ -13882,8 +13997,9 @@ def main() -> None:
         help="добавить спуск из коридора на подходящую нижнюю крышу по лестнице типа 3",
     )
     parser.add_argument(
-        "--fill-under", nargs="?", type=int, default=0, const=1, metavar="N",
-        help=f"глубина заполнения пустот вниз от якоря (0–{MAX_FILL_DEPTH} блоков, "
+        "--fill-under", nargs="?", type=_fill_depth_arg,
+        default=0, const=1, metavar="N|ground",
+        help=f"глубина заполнения пустот вниз от якоря (0–{MAX_FILL_DEPTH} блоков, ground — до земли или дна водоёма, "
              "по умолчанию 0 — не заполнять, без числа — 1)",
     )
     parser.add_argument(
@@ -13911,8 +14027,6 @@ def main() -> None:
             args.floors = len(args.room_plan)
         except (ValueError, TypeError) as error:
             parser.error(str(error))
-    if not 0 <= args.fill_under <= MAX_FILL_DEPTH:
-        parser.error(f"--fill-under должно быть от 0 до {MAX_FILL_DEPTH}")
     if args.structure == "dungeon":
         args.fill_under = 0
         args.roof_exit = False
@@ -13999,6 +14113,7 @@ def main() -> None:
         report = {"rows": _chest_rows(stats), "functions": functions_count, "path": str(datapack_dir)}
         report["files"] = [str(path.relative_to(datapack_dir)) for path in paths]
         report["operations"] = stats["maze"]["operations"]
+        report["ground"] = args.fill_under == FILL_TO_GROUND
         report["stair_markers"] = stats["maze"]["stair_markers"]
         report["markers"] = stats["maze"]["markers"]
         report["no_roof_exit"] = args.roof_exit and not stats["maze"]["roof_exit"]
@@ -14015,7 +14130,7 @@ def main() -> None:
         report_stage(93, tr("Предпросмотр · расстановка блоков", "Preview · placing blocks"))
         with east.open(encoding="utf-8") as commands:
             report["blocks"] = surface_blocks(commands, "", regions, report["groups"],
-                                              inside=report["inside"], floor_ys=stats["maze"]["floor_ys"],
+                                              wall=args.wall, inside=report["inside"], floor_ys=stats["maze"]["floor_ys"],
                                               dungeon=report["dungeon"], stage=report_stage,
                                               inventories=report["inventories"], markers=report["markers"],
                                               solution=report["solution"])
@@ -14027,6 +14142,8 @@ def main() -> None:
     if operations := stats.get("maze", {}).get("operations"):
         summary, warning = operation_summary(operations)
         print(f"Операции · {summary} · лимит {COMMAND_LIMIT}")
+        if args.fill_under == FILL_TO_GROUND:
+            print("Ниже якоря фундамент строится и удаляется постепенно в следующие игровые такты.")
         if warning:
             print(f"Предупреждение! {warning}", file=sys.stderr)
     print("Готово:")

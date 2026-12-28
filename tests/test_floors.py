@@ -761,7 +761,7 @@ class GuiSettingsTests(unittest.TestCase):
     def test_fill_depth_settings(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "settings.json"
-            for value, depth in ((True, 1), (False, 0), (0, 0), (32, 32), (33, 0), (-1, 0)):
+            for value, depth in ((True, 1), (False, 0), (0, 0), (32, 32), (33, maze.FILL_TO_GROUND), (34, 0), (-1, 0)):
                 maze._save_config(path, {"fill_under": value})
                 self.assertEqual(maze._load_gui_settings(path)["fill_under"], depth)
 
@@ -1752,6 +1752,63 @@ class ArmoryTests(unittest.TestCase):
 
 
 class PreviewTests(unittest.TestCase):
+    def test_transparent_foundation_draw_order(self):
+        try:
+            from preview.maze_gl import Renderer
+        except OSError:
+            self.skipTest("OpenGL unavailable")
+        renderer = Renderer.__new__(Renderer)
+        renderer.exterior = None
+        renderer.uploaded = [None] * 4
+        solid = (0, 0, -2, 63, (1, 1, 0), 0)
+        near = (0, 0, 1, 63, (1, 1, 1, 0.5), 0)
+        far = (0, 0, -1, 63, (1, 1, 1, 0.5), 0)
+        blocks = [near, solid, far]
+        with patch("preview.maze_gl.gl") as gl, patch.object(renderer, "layer") as layer:
+            renderer.draw_exterior(blocks, 1, 0, 0)
+            self.assertEqual(layer.call_args_list[0].args, (0, [solid], 1))
+            self.assertEqual(layer.call_args.args, (3, [far, near], 1))
+            gl.glBlendFunc.assert_called_once_with(1, 0x0303)
+            gl.glDepthMask.assert_called_with(1)
+            renderer.draw_exterior(blocks, 1, 3.14159, 0)
+            self.assertEqual(layer.call_args.args, (3, [near, far], 1))
+
+    def test_transparent_foundation_exposes_opaque_faces(self):
+        from preview.maze_preview import surface_blocks
+
+        commands = ["fill ~-1 ~-1 ~-1 ~1 ~0 ~1 minecraft:stone",
+                    "setblock ~2 ~-3 ~0 minecraft:bricks"]
+        commands.extend(f'summon minecraft:marker ~{x} ~-2 ~{z} {{Tags:["minotaurus_foundation"]}}'
+                        for x, z in product(range(-1, 2), repeat=2))
+        faces = {face[:3]: face[3] for face in surface_blocks(commands, "")}
+        self.assertEqual(faces[0, -1, 0], 32)  # Underside of a fully surrounded floor block
+        self.assertTrue(faces[2, -3, 0] & 2)  # Wall facing the translucent column
+        self.assertNotIn((0, -3, 0), faces)
+        self.assertEqual(faces[0, -6, 0], 32)
+        fixed = surface_blocks(["fill ~-1 ~-6 ~-1 ~1 ~0 ~1 minecraft:stone"], "")
+        self.assertNotIn((0, -1, 0), [face[:3] for face in fixed])
+
+    def test_foundation_fades_below_anchor(self):
+        from preview.maze_preview import MazeView, surface_blocks
+
+        room = dict(maze._room_geometry("bedroom", "east", (0, 0)), y=7)
+        commands = maze._fill_under_commands([room], "minecraft:stone_bricks", fill_under=maze.FILL_TO_GROUND)
+        commands.append("setblock ~20 ~-4 ~0 minecraft:stone")
+        faces = surface_blocks(commands, "", wall="oak_planks")
+        self.assertTrue(any(face[4] == "stone_brick_stairs" for face in faces))
+        self.assertTrue(any(face[4] == "oak_planks" for face in faces))
+        model, *_ = MazeView.prepare_blocks(json.loads(json.dumps(faces)))
+        column = {y: color[3] if len(color) == 4 else 1
+                  for x, y, z, _, color, _ in model if x == 3 and z == 1}
+        self.assertEqual(min(column), -6)
+        self.assertEqual(column[-1], 1)
+        self.assertEqual(column[0], 1)
+        self.assertTrue(all(column[y] > column[y-1] > 0 for y in range(-1, -6, -1)))
+        self.assertEqual(len(next(block[4] for block in model if block[0] == 20)), 3)
+        fixed = maze._fill_under_commands([room], "minecraft:stone_bricks", fill_under=10)
+        self.assertTrue(all(len(face) == 5 for face in surface_blocks(fixed, "")))
+
+
     def test_treasury_chests_leave_wall_and_floor_lit(self):
         from preview.lighting import room_light
         from preview.maze_preview import block_map
@@ -3292,6 +3349,78 @@ class FloorTests(unittest.TestCase):
                     for direction in (face, maze.OPPOSITE_DIRECTIONS[face]):
                         self.assertIn(f"{stem}_stairs[half=top,facing={direction}]", body)
                 self.assertEqual(maze._fill_under_commands([bridge], "stone"), [])
+
+    def test_ground_fill_splits_at_entrance_anchor(self):
+        upper = dict(maze._room_geometry("bedroom", "east", (0, 0)), y=7)
+        for block in ("minecraft:stone_bricks", "minecraft:air"):
+            queue = []
+            commands = maze._fill_under_commands([upper], block, fill_under=maze.FILL_TO_GROUND,
+                                                 deferred=queue)
+            fills = [cmd.split() for cmd in commands if cmd.startswith("fill ")]
+            self.assertTrue(fills)
+            self.assertTrue(all((cmd[2], cmd[5], cmd[7]) == ("~-1", "~4", block) for cmd in fills))
+            self.assertFalse(any(cmd.startswith("execute ") for cmd in commands))
+            fixed = {(x, int(cmd[3][1:])) for cmd in fills
+                     for x in range(int(cmd[1][1:]), int(cmd[4][1:])+1)}
+            starts = {tuple(int(v[1:]) for v in cmd.split()[2:5])
+                      for cmd in queue if cmd.startswith("summon ")}
+            self.assertEqual(starts, {(x, -2, z) for x, z in fixed})
+
+    def test_ground_foundation_runs_after_castle(self):
+        room = dict(maze._room_geometry("bedroom", "east", (0, 0)), y=0, bed_color="red")
+        built = (1, {face: [room] for face in maze.DIR_ORDER})
+        with TemporaryDirectory() as folder, patch.object(maze, "_build_maze_variants", return_value=built):
+            root = Path(folder)
+            maze.write_datapack(root, seed=137, fill_under=maze.FILL_TO_GROUND, interior=False)
+            tick = json.loads((root / "data/minecraft/tags/function/tick.json").read_text())
+            self.assertIn("minotaurus:foundation_tick", tick["values"])
+            base = json.loads((root / "data/minotaurus/tags/block/foundation_base.json").read_text())
+            self.assertIn("#minotaurus:foundation_replaceable", base["values"])
+            self.assertIn("minecraft:grass_block", base["values"])
+            self.assertIn("minecraft:sand", base["values"])
+            self.assertNotIn("minecraft:chest", base["values"])
+            functions = root / "data/minotaurus/function"
+            for name in ("maze", "demaze"):
+                lines = (functions / f"{name}_east.mcfunction").read_text().splitlines()
+                first = next(i for i, line in enumerate(lines) if line.startswith("summon minecraft:marker "))
+                self.assertTrue(any(line.startswith(("fill ", "setblock ")) for line in lines[:first]))
+                self.assertTrue(all(line.startswith("summon minecraft:marker ") for line in lines[first:]))
+                self.assertFalse(any("run function minotaurus:foundation" in line for line in lines))
+
+    def test_ground_foundation(self):
+        room = maze._room_geometry("bedroom", "east", (0, 0))
+        build, remove = (
+            maze._fill_under_commands([room], block, fill_under=maze.FILL_TO_GROUND)
+            for block in ("minecraft:stone_bricks", "minecraft:air")
+        )
+        columns = [cmd for cmd in build if cmd.startswith("summon ")]
+        self.assertIn('summon minecraft:marker ~3 ~-3 ~1 {Tags:["minotaurus_foundation"]}', columns)
+        self.assertEqual([cmd.replace("_foundation", "_remove_foundation") for cmd in columns],
+                         [cmd for cmd in remove if cmd.startswith("summon ")])
+        self.assertTrue(all("~-385" not in cmd for cmd in build + remove))
+        self.assertTrue({"air", "short_grass", "tall_grass", "snow", "water", "kelp",
+                         "seagrass"}.issubset(maze.GROUND_BLOCKS))
+        self.assertTrue({"grass_block", "stone", "sand", "gravel"}.isdisjoint(maze.GROUND_BLOCKS))
+        for wall, slab in (("stone", "stone_slab"), ("oak_planks", "oak_slab")):
+            functions = maze._ground_functions(wall)
+            self.assertIn("#minotaurus:foundation_replaceable", functions["foundation"][1])
+            self.assertIn(f"minecraft:{slab}[type=double]", functions["remove_foundation"][1])
+            for name in ("foundation", "remove_foundation"):
+                self.assertIn("@s[type=minecraft:marker", functions[name][0])
+                self.assertIn("run return run kill @s", functions[name][1])
+                material = f"minecraft:{slab}[type=double]"
+                condition, block = (("#minotaurus:foundation_replaceable", material)
+                                    if name == "foundation" else (material, "minecraft:air"))
+                last = (f"fill ~ ~ ~ ~ ~-1 ~ {material} replace #minotaurus:foundation_base"
+                        if name == "foundation" else "setblock ~ ~ ~ minecraft:air")
+                self.assertEqual(functions[name][1:], [
+                    f"execute unless block ~ ~ ~ {condition} run return run kill @s",
+                    f"execute unless block ~ ~-1 ~ {condition} run return run {last}",
+                    f"fill ~ ~ ~ ~ ~-1 ~ {block}",
+                    "tp @s ~ ~-2 ~",
+                ])
+                self.assertTrue(any("limit=1024" in line and line.endswith(f"function minotaurus:{name}")
+                                    for line in functions["foundation_tick"]))
 
     def test_fill_under_respects_lower_rooms_and_clearance(self):
         def room(kind, y, *xs):

@@ -12,7 +12,7 @@ gl.glBufferData.argtypes = [ct.c_uint, ct.c_ssize_t, ct.c_void_p, ct.c_uint]
 
 VERTEX = """#version 330 core
 layout(location=0) in vec4 block;
-layout(location=1) in vec3 color;
+layout(location=1) in vec4 color;
 layout(location=2) in float tile;
 uniform int firstPlant;
 uniform vec3 center;
@@ -77,7 +77,8 @@ void main() {
     gl_Position = !tilted && (int(block.w) & bit) == 0 ? vec4(2,2,2,1) : vec4(projected * scale, 1);
     float shade = plant ? 1.0 : face == 0 ? 0.64 : face == 1 ? 0.81 : (localUp >= 0 ? 1.0 : 0.55);
     if ((int(block.w) & (1 << 22)) != 0) shade = 1.0; // Emissive parts
-    tint = vec4(color * shade * opacity, opacity);
+    float alpha = color.a * opacity;
+    tint = vec4(color.rgb * shade * alpha, alpha);
 }
 """
 FRAGMENT = """#version 330 core
@@ -154,10 +155,12 @@ class Renderer:
                         0x1908, 0x1401, ct.c_char_p(atlas))
         gl.glBindTexture(0x0DE1, 0)
         self.vao = ct.c_uint()
-        self.buffers = (ct.c_uint * 3)()
+        self.buffers = (ct.c_uint * 4)()
         gl.glGenVertexArrays(1, ct.byref(self.vao))
         gl.glGenBuffers(len(self.buffers), self.buffers)
         self.uploaded = [None] * len(self.buffers)
+        self.exterior = None
+        self.fade_angles = None
 
     def close(self):
         gl.glDeleteTextures(1, ct.byref(self.tiles))
@@ -171,15 +174,45 @@ class Renderer:
         if self.uploaded[index] is not blocks:
             data = array("f")
             for x, y, z, mask, rgb, texture in blocks:
-                data.extend((x, y, z, mask, *rgb, texture))
+                data.extend((x, y, z, mask, *rgb[:3], rgb[3] if len(rgb) == 4 else 1, texture))
             gl.glBufferData(ARRAY_BUFFER, len(data)*4, data.buffer_info()[0], 0x88E4)
             self.uploaded[index] = blocks
-        for location, size, offset in ((0, 4, 0), (1, 3, 16), (2, 1, 28)):
+        for location, size, offset in ((0, 4, 0), (1, 4, 16), (2, 1, 32)):
             gl.glEnableVertexAttribArray(location)
-            gl.glVertexAttribPointer(location, size, 0x1406, 0, 32, ct.c_void_p(offset))
+            gl.glVertexAttribPointer(location, size, 0x1406, 0, 36, ct.c_void_p(offset))
             gl.glVertexAttribDivisor(location, 1)
         gl.glUniform1f(self.locations["opacity"], ct.c_float(opacity))
         gl.glDrawArraysInstanced(0x0004, 0, 18, len(blocks))
+
+    def draw_exterior(self, blocks, opacity, yaw, pitch):
+        # Only the exterior contains translucent foundation blocks. Keep the
+        # opaque geometry on the GPU while the camera rotates.
+        if self.exterior is not blocks:
+            self.exterior = blocks
+            self.fading = [block for block in blocks if len(block[4]) == 4]
+            self.solid = [block for block in blocks if len(block[4]) == 3] if self.fading else blocks
+            self.fade_angles = None
+            self.uploaded[3] = None
+        self.layer(0, self.solid, opacity)
+        if not self.fading:
+            return
+        if self.fade_angles != (yaw, pitch):
+            self.fade_angles = yaw, pitch
+            dx = math.sin(yaw) * math.cos(pitch)
+            dy = math.sin(pitch)
+            dz = math.cos(yaw) * math.cos(pitch)
+            self.fading.sort(key=lambda b: b[0]*dx + b[1]*dy + b[2]*dz)
+            self.uploaded[3] = None
+        # The shader outputs premultiplied colors. Blend back to front,
+        # testing against the opaque geometry without obscuring other layers.
+        gl.glEnable(0x0BE2)  # GL_BLEND
+        gl.glBlendFunc(1, 0x0303)  # GL_ONE, GL_ONE_MINUS_SRC_ALPHA
+        gl.glDepthMask(0)
+        try:
+            self.layer(3, self.fading, opacity)
+        finally:
+            gl.glDepthMask(1)
+            gl.glDisable(0x0BE2)
 
     def render(self, area, view):
         w, h = area.get_allocated_width(), area.get_allocated_height()
@@ -208,7 +241,9 @@ class Renderer:
             for index, blocks, opacity in view.render_layers():
                 if index:
                     gl.glClear(DEPTH_BUFFER)
-                self.layer(index, blocks, opacity)
+                    self.layer(index, blocks, opacity)
+                else:
+                    self.draw_exterior(blocks, opacity, view.yaw, view.pitch)
             gl.glBindTexture(0x0DE1, 0)
             gl.glBindVertexArray(0)
             gl.glBindBuffer(ARRAY_BUFFER, 0)
