@@ -5,14 +5,14 @@
 [English](README.md) · **Русский**
 
 <p>
-  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.12.1" src="https://img.shields.io/badge/Minotaurus-0.12.1-9c542a"></a>
+  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.12.2" src="https://img.shields.io/badge/Minotaurus-0.12.2-9c542a"></a>
   <img alt="Minecraft Java 26.4.1" src="https://img.shields.io/badge/Minecraft_Java-26.4.1-387548">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-306998">
   <img alt="Windows &amp; Linux" src="https://img.shields.io/badge/Windows_%7C_Linux-344354">
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0--only-675489"></a>
 </p>
 
-# Minotaurus 0.12.1
+# Minotaurus 0.12.2
 
 **Создайте многоэтажный замок или подземелье для Minecraft Java Edition 26.4.1.** Выберите комнаты и монстров для каждого этажа, осмотрите лабиринт в 3D и установите его в свой мир как датапак (формат 129).
 
@@ -26,6 +26,14 @@
 | Узнать, как генератор соединяет комнаты и совмещает этажи | [Алгоритм генерации](#алгоритм-генерации-плана-лабиринта) |
 
 [Требования](#требования) · [Установка](#установка) · [История изменений](#история-изменений) · [Лицензия GPL-3.0-only](LICENSE)
+
+## Готовые лабиринты
+
+[Castle](dist/demos/Minotaurus-Castle.zip?raw=true) · [Dungeon](dist/demos/Minotaurus-Dungeon.zip?raw=true) · [Challenge](dist/demos/Minotaurus-Challenge.zip?raw=true)
+
+Выберите трёхэтажный замок Castle, пятиэтажное подземелье Dungeon или восьмиэтажный замок Challenge. Все три примера собраны в Minotaurus 0.12.1 с монстрами. [Настройки для повторной сборки](dist/demos/README.ru.md).
+
+Скачайте один ZIP и положите его без распаковки в папку `datapacks` тестового мира. Используйте только один датапак Minotaurus на мир. Перейдите к [командам строительства](#построить-лабиринт-в-игре). Постройка заменяет блоки. В Dungeon шахта над маяком расчищается до Y=319.
 
 ## Первый лабиринт
 
@@ -777,6 +785,13 @@ python3 utils/check_mazes.py --errors
 - `python3 -m unittest` или `python3 utils/run_tests.py -j 1` — последовательный запуск.
 
 ## История изменений
+
+### 0.12.2
+
+- Исправил подсказку о перезапуске при смене языка. Теперь она сразу появляется на выбранном языке.
+- Исправил русские названия дворов в английской таблице статистики.
+- Перевёл интерфейс, редактор планов, 3D-превью и справку на английский. Программа запоминает выбранный язык.
+- Оформил русское и английское руководства и добавил три готовых примера для Minecraft Java 26.4.1.
 
 ### 0.12.1
 

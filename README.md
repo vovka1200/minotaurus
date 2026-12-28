@@ -5,14 +5,14 @@
 **English** · [Русский](README.ru.md)
 
 <p>
-  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.12.1" src="https://img.shields.io/badge/Minotaurus-0.12.1-9c542a"></a>
+  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.12.2" src="https://img.shields.io/badge/Minotaurus-0.12.2-9c542a"></a>
   <img alt="Minecraft Java 26.4.1" src="https://img.shields.io/badge/Minecraft_Java-26.4.1-387548">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-306998">
   <img alt="Windows &amp; Linux" src="https://img.shields.io/badge/Windows_%7C_Linux-344354">
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0--only-675489"></a>
 </p>
 
-# Minotaurus 0.12.1
+# Minotaurus 0.12.2
 
 **Generate a multi-floor castle or dungeon for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
 
@@ -26,6 +26,14 @@
 | Build a whole maze or try a single library, courtyard or staircase | [Minecraft commands](#datapack-functions) |
 
 [Troubleshooting](#troubleshooting) · [Development](#development) · [Release notes](#release-notes)
+
+## Ready-to-play mazes
+
+[Castle](dist/demos/Minotaurus-Castle.zip?raw=true) · [Dungeon](dist/demos/Minotaurus-Dungeon.zip?raw=true) · [Challenge](dist/demos/Minotaurus-Challenge.zip?raw=true)
+
+Choose a three-floor castle, a five-floor dungeon or the eight-floor Challenge castle. All three examples were built with Minotaurus 0.12.1 and include mobs.
+
+Download one ZIP and place it unopened in a test world's `datapacks` folder. Use only one Minotaurus pack per world. Skip to step 4 of [Build your first maze](#build-your-first-maze). Building replaces blocks. Dungeon clears a shaft above the beacon up to Y=319.
 
 ## Install and launch
 
@@ -173,6 +181,13 @@ python3 utils/check_mazes.py --floors 1-3 --seeds 1-2 --rooms 9
 ```
 
 ## Release notes
+
+### 0.12.2
+
+- Fixed the restart prompt so it appears in the newly selected language.
+- Fixed courtyard names that appeared in Russian in the English statistics table.
+- Translated the interface, plan editor, 3D preview and help into English. The app remembers your language selection.
+- Updated both guides and included three ready-to-play examples for Minecraft Java 26.4.1.
 
 ### 0.12.1
 

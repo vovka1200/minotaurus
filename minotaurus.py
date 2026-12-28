@@ -112,7 +112,7 @@ if __name__ == "__main__" and len(sys.argv) == 1:
     localization.configure_gui_language()
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.12.1"               # версия генератора (выводится в чат Minecraft)
+VERSION = "0.12.2"               # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -11993,6 +11993,11 @@ def _window_header(root):
         if logo is not None:
             body.add(Gtk.Image.new_from_pixbuf(logo))
         sections = [
+            (tr("Язык интерфейса", "Interface language"), tr(
+                "Выберите «Русский» или «English» в заголовке окна. Закройте программу и запустите её снова. "
+                "Выбор сохранится для следующих запусков.",
+                "Choose Русский or English in the window header. Close and reopen the app to apply your choice. "
+                "The app remembers your language for future launches.")),
             (tr("Генерация", "Generation"), tr(
                 "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, "
                 "корзина удаляет план. В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт"
