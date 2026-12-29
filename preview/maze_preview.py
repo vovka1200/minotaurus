@@ -1,6 +1,7 @@
 """Orthographic preview of the static blocks in a generated maze."""
 
 import math
+import re
 from array import array
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ MARKER_STYLES = {
     "exit": (tr("Выход", "Exit"), (0.78, 0.28, 0.04), 1, -1),
     "stair_entrance": (STAIR_LABEL, (0.02, 0.47, 0.26), -1, 1),
     "stair_exit": (STAIR_LABEL, (0.78, 0.28, 0.04), 1, -1),
+    "trapdoor": (tr("Сундук с люком", "Trapdoor chest"), (0.50, 0.19, 0.68), 1, 1),
     "roof_exit": (tr("Выход на крышу", "Roof exit"), (0.12, 0.32, 0.75), -1, -1),
 }
 
@@ -81,10 +83,21 @@ def add_highlight_controls(preview, view, selected=(), *, single_floor=False, sh
     solution = Gtk.CheckButton(label=tr("Путь решения", "Solution path"))
     bar.pack_start(solution, False, False, 0)
 
+    warning = Gtk.Label(xalign=0, wrap=True, no_show_all=True)
+    preview.pack_start(warning, False, False, 0)
+
+    def update_warning():
+        message = view.solution_warning if view.show_solution else ""
+        warning.set_text("⚠ " + message if message else "")
+        warning.set_visible(bool(message))
+
     def toggle_solution(check):
         view.show_solution = check.get_active()
+        update_warning()
         view.redraw()
 
+    solution.set_tooltip_text(tr("Проверить проходимость и показать путь от входа до выхода",
+                                 "Check whether the maze can be completed and show the route"))
     solution.connect("toggled", toggle_solution)
     solution.set_active(show_solution)
     legend = Gtk.Label(xalign=0, wrap=True)
@@ -140,13 +153,10 @@ def add_highlight_controls(preview, view, selected=(), *, single_floor=False, sh
             floor.append(str(y), tr("Этаж {0}", "Floor {0}").format(number))
         floor.set_active(0)
         floor.set_sensitive(len(heights) > 1)
-        solution.set_sensitive(bool(view.solution))
-        if view.solution:
-            solution.set_tooltip_text(tr("Показать путь от входа до выхода", "Show the route from entrance to exit"))
-        else:
-            if not single_floor:
-                solution.set_active(False)
-            solution.set_tooltip_text(tr("Путь не найден", "No route found") if counts else None)
+        solution.set_sensitive(bool(counts))
+        if not counts and not single_floor:
+            solution.set_active(False)
+        update_warning()
         menu.set_sensitive(bool(counts))
         for kind, check in checks.items():
             check.set_sensitive(bool(counts.get(kind, 0)))
@@ -224,7 +234,8 @@ class PreviewPanel:
             camera = None
         view.set_prepared(report["preview"], report["markers"], report["room_diameter"],
                           floors=report["sections"], stair_markers=report.get("stair_markers"),
-                          solution=report["solution"], passages=report.get("passages"))
+                          solution=report["solution"], passages=report.get("passages"),
+                          solution_chests=report["solution_chests"], solution_warning=report["solution_warning"])
         self.update_types(report["counts"])
         if camera:
             view.pivot, view.yaw, view.pitch, scale = camera
@@ -242,7 +253,7 @@ def preview_data(commands, regions, floor_ys, markers, wall, dungeon, *, stage=N
     report["blocks"] = surface_blocks(commands, "", regions, report["groups"],
                                       wall=wall, inside=report["inside"], floor_ys=floor_ys,
                                       dungeon=dungeon, stage=stage, inventories=report["inventories"],
-                                      markers=markers, solution=report["solution"])
+                                      markers=markers, solution=report["solution"], route_info=report)
     return report
 
 
@@ -609,65 +620,141 @@ def chest_contents(chests):
     return contents
 
 
-def solution_path(blocks, regions, markers):
-    """Find a route through open doors and over steps within the generated rooms."""
+def solution_path(blocks, regions, markers, inventories=None):
+    """Without inventory data, check geometry only (including crawl tunnels)."""
+    return check_route(blocks, regions, markers, inventories)[0]
+
+
+def _route_clear(material):
+    return (material is None or material in SPRITE_MATERIALS
+            or material.endswith(("_door", "_button", "_pressure_plate", "torch", "_banner")))
+
+
+def _trapdoor_pickups(blocks, regions, inventories):
+    """Map positions within reach of a warehouse trapdoor to its chest."""
+    def visible(pos):
+        material = blocks.get(pos)
+        return _route_clear(material) or material.endswith(("lantern", "candle"))
+
+    pickups = {}
+    supplies = {pos for pos, items in inventories.items() if re.search(r'id:"minecraft:\w+_trapdoor"', items)}
+    for kind, bottom, _, cells in regions:
+        if kind != "warehouse":
+            continue
+        y = bottom + 2
+        for x, z in cells:
+            chest = x, y, z
+            if chest not in supplies or not _route_clear(blocks.get((x, y + 1, z))):
+                continue
+            # A corner chest flanked by furniture under shelves may only
+            # be accessible diagonally. Do not reach through solid walls.
+            for u in range(x - 1, x + 2):
+                for v in range(z - 1, z + 2):
+                    if u == x or v == z:
+                        pickups[u, y + 1, v] = chest
+                    elif not visible((x, y + 1, v)) or not visible((u, y + 1, z)):
+                        continue
+                    pickups[u, y, v] = chest
+    return pickups
+
+
+def _search_route(blocks, walkable, start, end, tunnels, pickups):
+    # Exhaust routes without a pickup first, even if a tunnel is shorter.
+    # Each cell can be visited once empty-handed and once carrying a trapdoor.
+    queue = deque([(start, False)])
+    pending = deque()
+    previous = {(start, False): None}
+    while queue or pending:
+        if not queue:
+            queue, pending = pending, queue
+        state = queue.popleft()
+        current, carrying = state
+        if current == end:
+            path, chests = [], []
+            while state:
+                pos, _ = state
+                state = previous[state]
+                if state and state[0] == pos:
+                    chests.append(pickups[pos])
+                else:
+                    path.append(pos)
+            return path[::-1], chests[::-1]
+        if not carrying and current in pickups:
+            loaded = current, True
+            if loaded not in previous:
+                previous[loaded] = state
+                pending.append(loaded)
+        x, y, z = current
+        for dx, dz in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            for dy in (0, 1, -1):
+                step = x + dx, y + dy, z + dz
+                if step not in walkable:
+                    continue
+                # One trapdoor per tunnel, regardless of its length.
+                entering = step in tunnels and current not in tunnels
+                if entering and not carrying:
+                    continue
+                next_state = step, carrying and not entering
+                if next_state in previous:
+                    continue
+                if dy:
+                    a, b, c = current if dy > 0 else step
+                    if not _route_clear(blocks.get((a, b + 2, c))):
+                        continue
+                previous[next_state] = state
+                queue.append(next_state)
+    return [], []
+
+
+def check_route(blocks, regions, markers, inventories):
+    """Return a continuous route, its trapdoor chests in visit order and any warning."""
+    blocked = tr("Путь от входа до выхода не найден.", "No route from entrance to exit was found.")
     if not markers or not {"entrance", "exit"} <= markers.keys():
-        return []
+        return [], [], blocked
 
     def cell(role):
         x, y, z = markers[role]
         return x, int(y - 0.5), z
 
-    def clear(material):
-        return (material is None or material in SPRITE_MATERIALS
-                or material.endswith(("_door", "_button", "_pressure_plate", "torch", "_banner")))
-
     walkable = set()
+    tunnels = set()
     for kind, bottom, top, cells in regions:
         for x, z in cells:
             for y in range(bottom + 1, top - 1):
-                if not clear(blocks.get((x, y, z))):
+                if not _route_clear(blocks.get((x, y, z))):
                     continue
                 # Overgrown yards have one-block crawl tunnels under the hedge.
                 overhead = blocks.get((x, y + 1, z))
                 crawl = (kind == "courtyard_maze_type5" and y == bottom + 2
                          and (overhead == "mushroom_stem" or (overhead or "").endswith("_leaves")))
-                if not crawl and not clear(overhead):
+                if not crawl and not _route_clear(overhead):
                     continue
                 support = blocks.get((x, y - 1, z))
-                if not clear(support) and not support.endswith(("_wall", "_fence", "iron_bars")):
+                if not _route_clear(support) and not support.endswith(("_wall", "_fence", "iron_bars")):
                     walkable.add((x, y, z))
+                    if crawl:
+                        tunnels.add((x, y, z))
 
     start, end = cell("entrance"), cell("exit")
     if start not in walkable or end not in walkable:
-        return []
-    queue = deque([start])
-    previous = {start: None}
-    while queue:
-        current = x, y, z = queue.popleft()
-        if current == end:
-            path = []
-            while current is not None:
-                path.append(current)
-                current = previous[current]
-            return path[::-1]
-        for dx, dz in ((1, 0), (0, 1), (-1, 0), (0, -1)):
-            for dy in (0, 1, -1):
-                step = x + dx, y + dy, z + dz
-                if step not in walkable or step in previous:
-                    continue
-                # A step needs headroom above the lower of the two cells.
-                if dy:
-                    a, b, c = current if dy > 0 else step
-                    if not clear(blocks.get((a, b + 2, c))):
-                        continue
-                previous[step] = current
-                queue.append(step)
-    return []
+        return [], [], blocked
+
+    if inventories is None:
+        tunnels.clear()
+    pickups = _trapdoor_pickups(blocks, regions, inventories) if tunnels and inventories else {}
+    path, chests = _search_route(blocks, walkable, start, end, tunnels, pickups)
+    if path:
+        return path, chests, ""
+    if tunnels and _search_route(blocks, walkable, start, end, set(), {})[0]:
+        return [], [], tr("Перед лазом в «Заросшем» дворе нет доступного склада с люком. "
+                          "Добавьте склад или возьмите люк с собой.",
+                          "No warehouse with a trapdoor is reachable before the Overgrown tunnel. "
+                          "Add a warehouse or bring a trapdoor.")
+    return [], [], blocked
 
 
 def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, floor_ys=None,
-                   dungeon=None, stage=None, inventories=None, markers=None, solution=None, wall="stone_bricks"):
+                   dungeon=None, stage=None, inventories=None, markers=None, solution=None, route_info=None, wall="stone_bricks"):
     shapes, models, entities, mounts = {}, {}, [], {}
     monsters = defaultdict(list) if inside is not None else None
     chests = {}
@@ -676,11 +763,15 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
     blocks = block_map(commands, prefix, wall=wall, foundation=foundation, shapes=shapes, models=models,
                        entities=entities, monsters=monsters,
                        mounts=mounts if inside is not None else None, sources=sources,
-                       chests=chests if inventories is not None else None)
+                       chests=chests if inventories is not None or solution is not None else None)
+    contents = chest_contents(chests)
     if solution is not None:
-        solution.extend(solution_path(blocks, regions, markers))
+        path, stops, warning = check_route(blocks, regions, markers, contents)
+        solution.extend(path)
+        if route_info is not None:
+            route_info.update(solution_chests=stops, solution_warning=warning)
     if inventories is not None:
-        inventories.extend(chest_contents(chests).items())
+        inventories.extend(contents.items())
     # Small furnishings carry a list of parts instead of a voxel mask.
     # A partial block can expose the faces of its neighbours.
     partial = {pos: shape << FACE_BITS for pos, shape in shapes.items()}
@@ -1146,6 +1237,8 @@ class MazeView:
     lighting = False
     monsters = False
     solution = ()
+    solution_chests = ()
+    solution_warning = ""
     passages = None
     show_solution = False
     floors = None
@@ -1527,7 +1620,7 @@ class MazeView:
         return sections
 
     def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None,
-                     stair_markers=None, solution=(), passages=None):
+                     stair_markers=None, solution=(), passages=None, solution_chests=(), solution_warning=""):
         self.blocks, self.groups, self.center, self.diameter = prepared
         self.exterior = self.blocks, self.groups
         self.floors = floors or ({0: sections} if sections else {})
@@ -1540,6 +1633,8 @@ class MazeView:
         room_zoom = max(1, self.diameter / room_diameter) if room_diameter else 16
         self.max_zoom = room_zoom * self.zoom_step**6
         self.solution = solution
+        self.solution_chests = solution_chests
+        self.solution_warning = solution_warning
         self.passages = passages or {}
         self.markers = markers or {}
         self.stair_markers = {int(y): points for y, points in (stair_markers or {}).items()}
@@ -1973,6 +2068,11 @@ class MazeView:
         markers = self.markers
         if self.floor_y is not None:
             markers = markers | self.stair_markers.get(self.floor_y, {})
+        if self.show_solution and self.solution_chests:
+            markers = dict(markers)
+            for i, (x, y, z) in enumerate(self.solution_chests, 1):
+                key = "trapdoor" if len(self.solution_chests) == 1 else f"trapdoor:{i}"
+                markers[key] = (x, y + 0.5, z)
         for role, (x, y, z) in markers.items():
             if self.floor_y is not None and min(self.floors, key=lambda h: abs(h+0.5-y)) != self.floor_y:
                 continue
@@ -2046,13 +2146,15 @@ class MazeView:
             text += tr(" · №{0}", " · #{0}").format(number)
         cr.save()
         cr.select_font_face("Sans", 0, 1)
-        cr.set_font_size(13)
+        size = 10 if role == "trapdoor" else 13
+        scale = size / 13
+        cr.set_font_size(size)
         left, top, w, h, _, _ = cr.text_extents(text)
-        margin = w / 2 + 16
+        margin = w / 2 + size + 3
         cx = min(width - margin, max(margin, x + dx * (margin + 10)))
         # Оставляем видимыми наконечник стрелки и уже нарисованные подписи.
         for shift in (57, -57, 91, -91, 125, -125):
-            cy = min(height - 18, max(18, y + dy * shift))
+            cy = min(height - 18, max(18, y + dy * shift * scale))
             if abs(cy - y) >= 32 and all(
                 abs(cx - lx) >= margin + radius or abs(cy - ly) >= 32
                 for lx, ly, radius in labels
@@ -2061,7 +2163,8 @@ class MazeView:
         cr.save()
         cr.translate(x, y)
         cr.rotate(math.atan2(cy - y, cx - x))
-        length = math.hypot(cx - x, cy - y)
+        cr.scale(scale, scale)
+        length = math.hypot(cx - x, cy - y) / scale
         cr.move_to(0, 0)
         for point in [(14, -7), (14, -2.5), (length, -2.5),
                       (length, 2.5), (14, 2.5), (14, 7)]:
@@ -2074,8 +2177,8 @@ class MazeView:
         cr.fill()
         cr.restore()
 
-        cr.arc(cx + w/2, cy, 13, -math.pi/2, math.pi/2)
-        cr.arc(cx - w/2, cy, 13, math.pi/2, 1.5*math.pi)
+        cr.arc(cx + w/2, cy, size, -math.pi/2, math.pi/2)
+        cr.arc(cx - w/2, cy, size, math.pi/2, 1.5*math.pi)
         cr.close_path()
         cr.set_source_rgb(*color)
         cr.fill_preserve()

@@ -104,7 +104,7 @@ For manual installation, copy the entire `dist/minotaurus` folder into your worl
 | **Reset view** | Return to the initial view |
 | **Inside** | Hide nearby walls and look through the ceiling or floor |
 | **Lighting** | Show light from windows, torches and lanterns |
-| **Solution path** | Follow the cyan dots from entrance to exit. Select a floor to see just its part of the route. Doors are assumed open. |
+| **Solution path** | Follow the cyan dots from entrance to exit. If a crawl tunnel is unavoidable, the route leads to a warehouse first. Purple arrows mark the trapdoor chests in pickup order. A warning appears if you cannot reach a trapdoor before the tunnel. Select a floor to see its part of the route. Doors are assumed open. |
 | **Highlight rooms** | Locate specific room types |
 | **Mobs, traps and chests** | Inspect spawns, trap positions and chest contents |
 
@@ -134,7 +134,9 @@ The editor previews the selected floor with interiors and normal difficulty. Mob
 
 **Passages.** Select a room or courtyard and use the compass directions below the tree to open or close its passages. The editor reroutes corridors immediately. To move the only entrance, open another passage first. At least one must stay open. A double door counts as one passage. The kitchen and pantry always stay connected.
 
-Door choices are saved in the plan and rotate with the room. With only one opening, the Minotaur’s maze becomes a dead end. You can enter and leave through the same unlocked opening. The floor exit is reached by a separate route.
+**Maze entrances and exits.** With both passages open, every route to the next floor or the exit goes through the maze courtyard. Under **Passages**, check the compass directions and click **Swap entrance and exit** to reroute the corridors. In the Minotaur’s maze, the button and copper lock switch places too.
+
+Door choices are saved in the plan and rotate with the room. With only one opening, a maze courtyard becomes a dead end. You can enter and leave through the same opening. The floor exit is reached by a separate route.
 
 **Rotation.** Select a room, courtyard, staircase, entrance or exit. Click either circular arrow at opposite corners of the outline to turn the object 90° left or right around its centre and pin it in place. Entrance and exit corridors rotate around their centres. An exit with a treasury rotates with the hall. At build time the maze turns to face the entrance towards the player. **Random position** restores automatic orientation for the entrance and exit and keeps a regular room’s orientation. A pantry turns with its kitchen.
 

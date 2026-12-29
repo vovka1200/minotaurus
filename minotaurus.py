@@ -4210,7 +4210,7 @@ def _yard_door_frame(p, cell, step, facing, brick):
     return commands
 
 
-def _yard_doors(p, face, exit_cell, brick):
+def _yard_doors(p, face, exit_cell, brick, *, reverse=False):
     f, r = exit_cell
     if r == 0:
         facing, step = face, (1, 0)
@@ -4218,12 +4218,18 @@ def _yard_doors(p, face, exit_cell, brick):
         facing, step = LEFT_DIRECTIONS[face], (0, -1)
     else:
         facing, step = RIGHT_DIRECTIONS[face], (0, 1)
+    entry, inward, approach = (1, 0), face, (1, 0)
+    if reverse:
+        entry, inward, approach = exit_cell, OPPOSITE_DIRECTIONS[facing], (-step[0], -step[1])
+        exit_cell, facing, step = (1, 0), OPPOSITE_DIRECTIONS[face], (-1, 0)
+    f, r = entry
+    df, dr = approach
     return [
-        *_yard_door_frame(p, (1, 0), (1, 0), face, brick),
+        *_yard_door_frame(p, entry, approach, inward, brick),
         *_yard_door_frame(p, exit_cell, step, facing, brick),
-        f"setblock {p(1, 2, 0)} minecraft:iron_block",
-        *_iron_door(p, 1, 0, face, (1, 0), yard=True),
-        f"setblock {p(0, 2, 0)} minecraft:stone_button[face=wall,facing={OPPOSITE_DIRECTIONS[face]}]",
+        f"setblock {p(f, 2, r)} minecraft:iron_block",
+        *_iron_door(p, f, r, inward, approach, yard=True),
+        f"setblock {p(f-df, 2, r-dr)} minecraft:stone_button[face=wall,facing={OPPOSITE_DIRECTIONS[inward]}]",
         *_copper_door(p, exit_cell, facing, step, yard=True),
     ]
 
@@ -6164,7 +6170,7 @@ def _minotaur_lichen(p, bounds, walls, damaged, occupied, candles, rng, face, du
     return commands
 
 
-def minotaur_yard_commands(p, bounds, exit_cell, rng, face, interior, dungeon, *, dead_end=False):
+def minotaur_yard_commands(p, bounds, exit_cell, rng, face, interior, dungeon, *, dead_end=False, reverse=False):
     f0, f1, r0, r1 = bounds
     ground = "mycelium" if dungeon else "grass_block"
     commands = [f"fill {p(f0, -1, r0)} {p(f1, -1, r1)} minecraft:{ground}"]
@@ -6182,7 +6188,7 @@ def minotaur_yard_commands(p, bounds, exit_cell, rng, face, interior, dungeon, *
                                  exit_cell=exit_cell)
     if interior:
         # A single opening must allow both entry and return without a key.
-        doors = [] if dead_end else _yard_doors(p, face, exit_cell, masonry.removesuffix("s"))
+        doors = [] if dead_end else _yard_doors(p, face, exit_cell, masonry.removesuffix("s"), reverse=reverse)
         commands += doors
         if dungeon:
             # Общий проём может содержать и сланец двора, и материал коридора.
@@ -6259,7 +6265,7 @@ def training_hall_commands(p, face, mid, rng, occupied, path, *, dungeon):
 def courtyard_ground_commands(
     face: str, origin: tuple[int, int], length: int, width: int,
     side: CourtyardSides, rng: random.Random, kind: str = COURTYARD_FUNCTION_NAME,
-    *, interior: bool = True, dungeon=False, closed=(),
+    *, interior: bool = True, dungeon=False, closed=(), reverse=False,
 ) -> list[str]:
     def p(f, y, r):
         return rel(face, f, y, r, origin)
@@ -6268,7 +6274,8 @@ def courtyard_ground_commands(
     rmin, rmax = library_r_extents(width)
     _, inner, exits = courtyard_layout(length, width, side, kind)
     if kind == MINOTAUR_YARD:
-        return minotaur_yard_commands(p, inner[0], exits[0], rng, face, interior, dungeon, dead_end=bool(closed))
+        return minotaur_yard_commands(p, inner[0], exits[0], rng, face, interior, dungeon,
+                                      dead_end=bool(closed), reverse=reverse)
     mid = exits[0][0] if kind == COURTYARD4_FUNCTION_NAME else corridor_door_forward(length)
     ground = "mycelium" if dungeon else "grass_block"
     commands = [
@@ -8606,6 +8613,10 @@ def distribute_trapdoors(rooms, *, dungeon=False):
         if not doors:
             continue
         if kind == MAZE_YARD5_FUNCTION_NAME:
+            if len(doors) != 2:
+                continue
+            if room.get("maze_entry"):
+                doors.reverse()
             gates.extend((level + 1, side, door)
                          for side, door in zip(("до", "после"), doors))
             continue
@@ -8707,7 +8718,8 @@ class DesignedPlan(list):
                                        or any(not isinstance(k, str) or k not in yard_keys for k in auto_yards)):
             raise ValueError(tr("Неверный список дворов", "Invalid courtyard selection"))
         self.auto_yards = auto_yards
-        # Door indices belong to the template, so the selection turns with the room.
+        # Door indices turn with the template. For two-door mazes the first
+        # selected index is the entrance, so old sorted lists keep their direction.
         self.passages = [{} for _ in self] if passages is None else passages
         if not isinstance(self.passages, list) or len(self.passages) != len(self):
             raise ValueError(tr("Неверные настройки проходов", "Invalid passage settings"))
@@ -8808,10 +8820,13 @@ def _design_group(kind, size, rng, color, pantry, final, treasury, passages=None
         room[kind] = roll_barracks_layout(rng, length, -1, color)
     elif kind == "armory":
         room[kind] = roll_armory_layout(rng)
+    if kind in ROUTE_MAZES and passages == [1, 0]:
+        room["maze_entry"] = 1
     if final:
         # The exit stays behind the Minotaur even without a treasury.
-        link = _attach_candidate(room, 1, "corridor_type1", CORRIDOR_MIN_LENGTH, group)
-        _commit_room(group, 0, 1, link)
+        end = 1 - room.get("maze_entry", 0)
+        link = _attach_candidate(room, end, "corridor_type1", CORRIDOR_MIN_LENGTH, group)
+        _commit_room(group, 0, end, link)
         if treasury:
             vault = _attach_candidate(link, 1, "treasury", None, group)
             _commit_room(group, 1, 1, vault)
@@ -8871,6 +8886,10 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
         start["protected"].update(_exit_clear_cells(start["doors"][0]))
         groups.append((0, "entrance", [start], None, False))
     pinned_exit = "exit" in plan.positions[last]
+    # A pinned arena may have no space for the vault beside the new outlet.
+    # In that case place the exit separately and route a dedicated corridor.
+    separate_exit = pinned_exit or any(entry is final and key in plan.positions[owner]
+                                       for owner, key, entry, _ in objects)
     if pinned_exit and final is None and not plan.treasury:
         end = _room_geometry("corridor_type1", "east", (0, 0), 5)
         end["doors"][1]["role"] = "exit"
@@ -8889,12 +8908,13 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
         for room, spec in zip(group, [entry, pantry] if pantry else [entry]):
             row = spec.entry()
             room["monsters"] = row[3] if len(row) == 4 else None
-        if entry is final and pinned_exit:
+        if entry is final and separate_exit:
             # Replace the fixed link behind the arena with a separate routed passage.
             end = group[-1]
             group = group[:1]
-            group[0]["doors"][1]["used"] = end["doors"][0]["used"] = False
-            groups.append((last, "exit", [end], None, False))
+            outlet = 1 - group[0].get("maze_entry", 0)
+            group[0]["doors"][outlet]["used"] = end["doors"][0]["used"] = False
+            groups.append((last, "exit", [end], rng, False))
         groups.append((owner, key, group, rng, entry is final))
 
     occupied = [[] for _ in plan]
@@ -8953,8 +8973,8 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
                 room["design_key"] = (level, "treasury")
             elif room is shifted[0] or room["type"] == "pantry":
                 room.update(design_key=(owner, key), anchor=(x, z))
-        if arena and pinned_exit:
-            shifted[0]["exit_branch"] = 1
+        if arena and separate_exit:
+            shifted[0]["exit_branch"] = 1 - shifted[0].get("maze_entry", 0)
         if key == "exit" and final is not None:
             shifted[0]["exit_branch"] = 0
         floors[level].extend(shifted)
@@ -9205,7 +9225,51 @@ def _extend_junction(node, face, runs):
     return length
 
 
-def _design_corridors(rooms, bounds, rng, bend_chance, clearance):
+def _route_sections(ports, level):
+    """Split the floor at each two-door maze. Keep every other room in one section."""
+    start, finish, yards, branches = [], [], [], []
+    for room, openings in ports:
+        kind = room["type"]
+        if kind in ROUTE_MAZES and len(openings) == 2:
+            entry = room.get("maze_entry", 0)
+            yards.append((kind, openings[entry], openings[1-entry]))
+        elif kind == STAIRCASE_FUNCTION_NAME:
+            (finish if room["design_key"][0] == level else start).extend(openings)
+        elif any(d["role"] == "entrance" for d in room["doors"]):
+            start.extend(openings)
+        elif (kind == "treasury" or any(d["role"] == "exit" for d in room["doors"])
+              or (kind == MINOTAUR_YARD and not any(d.get("disabled") for d in room["doors"]))):
+            # The final arena already has its own link to the exit.
+            finish.extend(openings)
+        else:
+            branches.append((kind, openings))
+    if not yards:
+        return [[door for _, openings in ports for door in openings]]
+
+    def distance(a, b):
+        return min(abs(x-u) + abs(z-v) for x, z in (d["cell"] for d in a)
+                   for u, v in (d["cell"] for d in b))
+
+    sections = [start]
+    stores = [doors for kind, doors in branches if kind == "warehouse"]
+    while yards:
+        yard = min(yards, key=lambda item: distance(sections[-1], [item[1]]))
+        yards.remove(yard)
+        kind, entry, outlet = yard
+        sections[-1].append(entry)
+        if kind == MAZE_YARD5_FUNCTION_NAME and stores:
+            store = min(stores, key=lambda doors: distance(doors, sections[-1]))
+            stores.remove(store)
+            branches.remove(("warehouse", store))
+            sections[-1].extend(store)
+        sections.append([outlet])
+    sections[-1].extend(finish)
+    for _, openings in branches:
+        min(sections, key=lambda section: distance(section, openings)).extend(openings)
+    return sections
+
+
+def _design_corridors(rooms, bounds, rng, bend_chance, clearance, level):
     """Fit room approaches first. Double doors use type 4, bends use type 5."""
     reserved = {(x, z) for a, b, c, d, other in bounds if other
                 for x in range(a, c+1) for z in range(b, d+1)}
@@ -9223,7 +9287,7 @@ def _design_corridors(rooms, bounds, rng, bend_chance, clearance):
                 continue
             doors.append((room, i, door))
 
-    parts, main, branch = [], [], []
+    parts, ports, branch = [], [], []
     for room, index, door in doors:
         port = door
         if door.get("extra_cells"):
@@ -9257,20 +9321,31 @@ def _design_corridors(rooms, bounds, rng, bend_chance, clearance):
                 break
         if port is not door:
             port["used"] = True
-        (branch if index == room.get("exit_branch") else main).append(port)
+        if index == room.get("exit_branch"):
+            branch.append(port)
+        else:
+            if not ports or ports[-1][0] is not room:
+                ports.append((room, []))
+            ports[-1][1].append(port)
 
     blocked = _around(solid, 1) | _around(reserved, 2)
     left, top, right, bottom = _maze_bounds([{"footprint": blocked}])
     limits = left-16, top-16, right+16, bottom+16
-    if branch:
-        # Keep the Minotaur on the only path to a pinned exit.
-        approaches = _around((_advance(d["cell"], d["dir"], 2) for d in main), clearance)
-        passage = _passage_sections(branch, blocked | approaches, limits)
-        parts.extend(passage)
-        blocked.update(_around((cell for r in passage for cell in r["footprint"]), 1))
+    sections = _route_sections(ports, level)
     if clearance > 3:
-        rng.shuffle(main)
-    parts.extend(_passage_sections(main, blocked, limits, clearance))
+        for section in sections:
+            rng.shuffle(section)
+        rng.shuffle(sections)
+    if branch:
+        sections.insert(0, branch)
+    for i, section in enumerate(sections):
+        # Reserve the approaches of the remaining sections before routing this one.
+        approaches = _around((_advance(d["cell"], d["dir"], 2)
+                              for later in sections[i+1:] for d in later), clearance)
+        passage = _passage_sections(section, blocked | approaches, limits, clearance)
+        parts.extend(passage)
+        if i+1 < len(sections):
+            blocked.update(_around((cell for r in passage for cell in r["footprint"]), 1))
     for part in parts:
         part.update(y=0, floor_y=0)
     return parts, [door for _, _, door in doors]
@@ -9288,7 +9363,7 @@ def _design_layout(plan, seed, color, dungeon):
                 best = None
                 for chance, clearance in ((0.5, 3), (0, 3), (0.25, 5), (0, 6)):
                     try:
-                        parts, doors = _design_corridors(rooms, occupied[i], rng, chance, clearance)
+                        parts, doors = _design_corridors(rooms, occupied[i], rng, chance, clearance, i)
                     except _NoPassage:
                         continue
                     score = len(parts), sum(part["length"] for part in parts)
@@ -9618,8 +9693,9 @@ def _transform_placements(
                 "living_room": placement.get("living_room"),
             }
         )
-        if "stair_number" in placement:
-            transformed[-1]["stair_number"] = placement["stair_number"]
+        for key in ("stair_number", "maze_entry"):
+            if key in placement:
+                transformed[-1][key] = placement[key]
     return transformed
 
 
@@ -9847,6 +9923,7 @@ def _maze_room_commands(
             room["door_side"], decor_rng or random.Random(), room["type"], interior=interior,
             dungeon=room.get("dungeon", False),
             closed={i for i, door in enumerate(room["doors"]) if door.get("disabled")},
+            reverse=bool(room.get("maze_entry")),
         ):
             commands.append(f"execute positioned ~ ~{y} ~ run {command}" if y and not command.startswith("#") else command)
     # Закладываем неиспользованные проёмы, кроме входа и выхода.
@@ -11934,8 +12011,8 @@ def _preview_passages(rooms, level=None):
             if len(openings) == 1:
                 # The sole door leads into the room, even at the maze's final destination.
                 role = "entrance"
-            elif kind == MINOTAUR_YARD:
-                role = "entrance" if index == 0 else "exit"
+            elif kind in ROUTE_MAZES:
+                role = "entrance" if index == room.get("maze_entry", 0) else "exit"
             elif room.get("roof_exit") and index == 1:
                 role = "exit"
             cells = _door_cells(door)
@@ -12956,6 +13033,8 @@ def _window_header(root):
                 "После добавления тип изменить нельзя. Перетащите комнату, лестницу или подпись входа и выхода. "
                 "Под деревом в разделе «Проходы» отметьте нужные двери комнаты или двора. "
                 "Последний проход закрыть нельзя. При повороте двери поворачиваются вместе с помещением. "
+                "Двор-лабиринт с двумя проходами нужно пройти по пути к лестнице или выходу. "
+                "Нажмите «Поменять вход и выход», чтобы пройти его в обратном направлении. "
                 "Сокровищница перемещается вместе с выходом. На любом этаже, кроме последнего, нажмите "
                 "«+ Лестница», чтобы добавить переход на следующий этаж. Удалять лестницы можно с обеих "
                 "сторон, пока остаётся хотя бы одна. Стрелки в противоположных углах рамки поворачивают "
@@ -12975,6 +13054,8 @@ def _window_header(root):
                 "The type is fixed once added. Drag a room, staircase, entrance label or exit label to pin it. "
                 "Under Passages, choose which doors of the selected room or courtyard to keep open. "
                 "At least one must stay open. The doors rotate with the room. "
+                "You must cross each two-door maze on the way to the stairs or the exit. "
+                "Click Swap entrance and exit to reverse the route through it. "
                 "The treasury moves with the exit. On any floor except the last, click + Stairs to add another "
                 "route to the next floor. Delete stairs from either floor as long as one staircase remains. "
                 "Click an arrow at either corner of the outline to rotate "
@@ -13072,13 +13153,17 @@ def _window_header(root):
                 "масштаб колёсиком. Двойной щелчок левой кнопкой сбрасывает вид. В меню «Выделить помещения» "
                 "можно отметить несколько типов сразу. Зелёная стрелка показывает вход, оранжевая — выход, синяя "
                 "— выход на крышу. В списке «Все этажи» выберите этаж, чтобы увидеть его вход и выход и "
-                "приглушить остальные этажи. «Путь решения» показывает маршрут от входа до выхода. Между этажами стрелки указывают на проёмы лестниц. Подземелье "
+                "приглушить остальные этажи. «Путь решения» проверяет маршрут от входа до выхода. Если для лаза нужен "
+                "люк, фиолетовая стрелка укажет на сундук с ним на складе. Если до лаза нет доступного склада с "
+                "люком, появится предупреждение. Между этажами стрелки указывают на проёмы лестниц. Подземелье "
                 "открывается в режиме «Внутри». В режиме «Внутри» включите «Освещение», чтобы увидеть свет от "
                 "факелов и фонарей. Отметьте «Монстры, ловушки и сундуки», чтобы найти ловушки и осмотреть "
                 "добычу. Наведите указатель на сундук или монстра для подробностей. Щелчок закрепляет подсказку, "
                 "Esc закрывает её. На вкладке «Статистика» нажмите заголовок столбца для сортировки.",
                 "Drag with the left mouse button to pan or the right button to rotate. Scroll to zoom. Select a "
-                "floor or highlight rooms to inspect the layout. Solution path shows the route from entrance to exit. Inside hides nearby walls. Enable Mobs, traps "
+                "floor or highlight rooms to inspect the layout. Solution path checks the route from entrance to exit. "
+                "If a tunnel requires a trapdoor, a purple arrow marks the warehouse chest. A warning appears if "
+                "you cannot reach a trapdoor before the tunnel. Inside hides nearby walls. Enable Mobs, traps "
                 "and chests and hover over a marker to see details. Click to pin the tooltip and press Esc to "
                 "close it. Click a column heading in Statistics to sort.")),
             (tr("Установка", "Installation"), tr(
@@ -13615,6 +13700,38 @@ def _junction_offsets(rooms):
     return offsets
 
 
+def _editor_trapdoor_route(plans, level, seed, dungeon):
+    """A later floor may need a detour to a warehouse on an earlier one."""
+    from preview.maze_preview import block_map, check_route, chest_contents
+
+    first_store = next((i for i, rooms in enumerate(plans) if any(r["type"] == "warehouse" for r in rooms)), None)
+    if first_store is None or not any(r["type"] == MAZE_YARD5_FUNCTION_NAME
+                                      for rooms in plans[first_store+1:] for r in rooms):
+        return None
+
+    rise = -FLOOR_HEIGHT if dungeon else FLOOR_HEIGHT
+    regions, markers, commands = [], {}, []
+    # Use the same per-floor random sequence as the editor. Each staircase
+    # appears in two previews but is built only once, from its lower end.
+    for i in sorted(range(len(plans)), key=lambda n: -n*rise):
+        rooms = [dict(r, y=i*rise, floor_y=i*rise, dungeon=dungeon) for r in plans[i] if r.get("y", 0) == 0]
+        for room in rooms:
+            regions.append((room["type"], *_vertical_bounds(room), room["footprint"]))
+            for door in room["doors"]:
+                if door["role"]:
+                    x, z = door["cell"]
+                    markers[door["role"]] = (x, i*rise + 0.5, z)
+        commands.extend(_maze_room_commands(rooms, random.Random(seed)))
+    chests = {}
+    blocks = block_map(commands, chests=chests)
+    path, stops, warning = check_route(blocks, regions, markers, chest_contents(chests))
+
+    def local(points):
+        return [(x, y-level*rise, z) for x, y, z in points if abs(y-level*rise) < FLOOR_HEIGHT/2]
+
+    return dict(solution=local(path), solution_chests=local(stops), solution_warning=warning)
+
+
 def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     from gi.repository import GLib, Pango
     from preview.floor_view import FloorView
@@ -13764,8 +13881,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             plan = read()
             plan.positions[key[0]][key[1]] = point
             try:
-                rooms = geometry(plan)[shown]
-                report, _ = make_report(shown, rooms, number())
+                report, _ = make_report(shown, geometry(plan), number())
             except ValueError:
                 return False
         panel_3d.set_model(report, keep_camera=True)
@@ -14034,14 +14150,8 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         doors = placed["doors"][:count]
         enabled = [i for i, door in enumerate(doors) if door["used"]]
 
-        def toggle(check, index):
+        def change_passages(updated):
             nonlocal layout
-            if check.get_active() == (index in enabled):
-                return
-            updated = sorted(set(enabled) ^ {index})
-            if not updated:
-                check.set_active(True)
-                return
             # Try routing on a copy. A blocked door must not invalidate the current plan.
             result = read()
             result.passages[level][key] = updated
@@ -14058,16 +14168,34 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             layout = new_layout
             rebuild(current, calculate=False, fit=False)
 
+        def toggle(check, index):
+            if check.get_active() == (index in enabled):
+                return
+            updated = sorted(set(enabled) ^ {index})
+            if updated:
+                change_passages(updated)
+            else:
+                check.set_active(True)
+
+        through = placed["type"] in ROUTE_MAZES and len(enabled) == 2
+        entry = placed.get("maze_entry", 0)
         grid = Gtk.Grid(column_spacing=12, row_spacing=3)
         grid.attach(Gtk.Label(label=tr("Проходы", "Passages"), xalign=0), 0, 0, 1, 1)
         for i in range(count):
             name = directions[doors[i]["dir"]] if i < len(doors) else tr("Вторая дверь", "Second door")
+            if through:
+                role = tr("Вход", "Entrance") if i == entry else tr("Выход", "Exit")
+                name = f"{role} · {name}"
             check = Gtk.CheckButton(label=name, active=i in enabled)
             if enabled == [i]:
                 check.set_sensitive(False)
                 check.set_tooltip_text(tr("Нужен хотя бы один открытый проход.", "Keep at least one passage open."))
             check.connect("toggled", toggle, i)
             grid.attach(check, 1+i%2, i//2, 1, 1)
+        if through:
+            swap = Gtk.Button(label=tr("Поменять вход и выход", "Swap entrance and exit"))
+            swap.connect("clicked", lambda _: change_passages([1-entry, entry]))
+            grid.attach(swap, 1, 1, 2, 1)
         details.add(grid)
 
     def show_details(room):
@@ -14125,7 +14253,8 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 picker(title, options, value, change_field)
         details.show_all()
 
-    def make_report(level, rooms, value):
+    def make_report(level, plans, value):
+        rooms = plans[level]
         settings = _appearance_values(selectors)
         dungeon = settings["structure"] == "dungeon"
         markers = {}
@@ -14157,6 +14286,8 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         lines = _function_text(commands, materials, dungeon=dungeon).splitlines()
         regions = [(r["type"], *_vertical_bounds(r), r["footprint"]) for r in rooms]
         report = preview_data(lines, regions, [0] * len(rooms), route, settings["wall"], dungeon)
+        if route_data := _editor_trapdoor_route(plans, level, value, dungeon):
+            report.update(route_data)
         report["markers"] = markers
         report["passages"] = _preview_passages(rooms, level)
         prepare_preview(report)
@@ -14177,7 +14308,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         except ValueError as error:
             status.set_text(str(error))
             return
-        floor_report, marker_keys = make_report(level, rooms, value)
+        floor_report, marker_keys = make_report(level, layout, value)
         view.floor_number = level + 1
         view.set_rooms(rooms, marker_keys, _junction_offsets(rooms))
         panel_3d.set_model(floor_report, keep_camera=not fit and shown == level)

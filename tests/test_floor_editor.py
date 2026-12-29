@@ -296,6 +296,93 @@ class FloorEditorTests(unittest.TestCase):
                             yard = next(r for r in rooms if r["type"] == maze.MINOTAUR_YARD)
                             self.assertTrue(yard["interior"].intersection((x, z) for x, y, z in path))
 
+    def overgrown_plan(self):
+        rows = [[("bedroom", None, 1), ("warehouse", None, 1), (maze.MAZE_YARD5_FUNCTION_NAME, None, 1)],
+                [(maze.MINOTAUR_YARD, None, 1)]]
+        positions = [{"entrance": [-21, -13], "stairs": [8, -23], "0": [-19, -8],
+                      "1": [-14, -23], "2": [-6, 13]}, {"exit": [34, -29], "0": [33, 4]}]
+        facings = [{"stairs": "east", "0": "west", "1": "north"}, {"exit": "west", "0": "east"}]
+        return maze.DesignedPlan(rows, positions, [], facings=facings)
+
+    def test_overgrown_before_stairs_in_both_directions(self):
+        plan = self.overgrown_plan()
+        _, view, read, button = self.editor(plan, "3")
+        view.select((0, "2"))
+        west, north = (-18, 0, 14), (-6, 0, -1)
+        for start, end in ((west, north), (north, west)):
+            self.assertEqual(read().positions, plan.positions)
+            self.assertEqual(view.anchors[0, "2"], (-6, 13))
+            self.assertFalse(view.solution_warning)
+            self.assertEqual(len(view.solution_chests), 1)
+            self.assertLess(view.solution.index(start), view.solution.index(end))
+            for (x, _, z), role in ((start, "entrance"), (end, "exit")):
+                self.assertEqual(view.selected_passages()[x, 0.5, z][-1], role)
+            if start == west:
+                button(maze.tr("Поменять вход и выход", "Swap entrance and exit")).clicked()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plans.json"
+            maze.save_room_plans(path, {"A": maze.SavedRoomPlan(read())}, "A")
+            saved = maze.load_room_plans(path)[0]["A"].floors
+        self.assertEqual(saved.passages, [{"2": [1, 0]}, {}])
+        for plan in (plan, saved):
+            _, variants = maze._build_maze_variants(3, "east", None, room_plan=plan, roof_exit=True)
+            rooms = variants["east"]
+            self.assertFalse(maze.distribute_trapdoors(rooms))
+            markers = {d["role"]: (d["cell"][0], r["y"]+0.5, d["cell"][1])
+                       for r in rooms for d in r["doors"] if d["role"]}
+            regions = [(r["type"], *maze._vertical_bounds(r), r["footprint"]) for r in rooms]
+            blocks = block_map(maze._maze_room_commands(rooms, random.Random(3)))
+            self.assertTrue(solution_path(blocks, regions, markers))
+            yard = next(r for r in rooms if r["type"] == maze.MAZE_YARD5_FUNCTION_NAME)
+            # Blocking either doorway must cut the route to the second floor.
+            for door in yard["doors"]:
+                x, z = door["cell"]
+                self.assertFalse(solution_path(blocks | {(x, 0, z): "stone", (x, 1, z): "stone"}, regions, markers))
+
+    def test_editor_routes_to_trapdoor_on_previous_floor(self):
+        plan = maze.DesignedPlan([[("warehouse", None, 1)], [(maze.MAZE_YARD5_FUNCTION_NAME, None, 1)]],
+                                 [{}, {}], [])
+        for structure in ("castle", "dungeon"):
+            tree, view, _, _ = self.editor(plan, "3", structure=structure)
+            self.assertTrue(view.solution)
+            self.assertEqual(len(view.solution_chests), 1)
+            tree.set_cursor((1,))
+            self.assertTrue(view.solution)
+            self.assertFalse(view.solution_warning or view.solution_chests)
+            self.assertTrue(any((x, z) in view.footprints[1, "0"] for x, y, z in view.solution))
+
+    def test_multiple_mazes_separate_all_staircases(self):
+        rows = [[], [(kind, None, 1) for kind in maze.HEDGE_MAZES], []]
+        plan = maze.DesignedPlan(rows, [{}, {}, {}], [], stair_keys=[["stairs", "stairs:2"]]*2)
+        floor = maze._design_layout(plan, 3, "blue", True)[1]
+        graph = self.assert_connected(floor)
+        stairs = [(i, r["design_key"][0]) for i, r in enumerate(floor) if r["type"] == maze.STAIRCASE_FUNCTION_NAME]
+        for yard, room in enumerate(floor):
+            if room["type"] not in maze.HEDGE_MAZES:
+                continue
+            queue = [i for i, owner in stairs if owner == 0]
+            seen = {yard, *queue}
+            for node in queue:
+                queue.extend(graph[node] - seen)
+                seen.update(graph[node])
+            self.assertFalse(any(i in seen for i, owner in stairs if owner == 1))
+
+    def test_reversed_arena_moves_button_and_lock(self):
+        for pinned in (False, True):
+            plan = self.overgrown_plan()
+            if not pinned:
+                del plan.positions[1]["exit"]
+            plan.passages[1]["0"] = [1, 0]
+            rooms, _ = maze._plan_maze_for_build(3, "east", None, room_plan=plan, dungeon=True)
+            arena = next(r for r in rooms if r["type"] == maze.MINOTAUR_YARD)
+            blocks = block_map(maze._maze_room_commands(rooms, random.Random(3)))
+            outlet, entry = arena["doors"]
+            x, z = maze._advance(entry["cell"], entry["dir"], 1)
+            self.assertEqual(blocks[x, arena["y"]+2, z], "stone_button")
+            x, z = outlet["cell"]
+            self.assertEqual(blocks[x, arena["y"]+2, z], maze.TREASURY_LOCK.removeprefix("minecraft:"))
+            self.assertEqual([p[-1] for p in maze._preview_passages(rooms)[maze.MINOTAUR_YARD]], ["exit", "entrance"])
+
     def test_route_around_other_door_approaches(self):
         plan = maze.DesignedPlan([[], []], [{"entrance": [-10, 24]}, {"exit": [38, -20]}])
         for seed in (2, 34):
