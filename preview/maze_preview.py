@@ -2146,7 +2146,7 @@ class MazeView:
             text += tr(" · №{0}", " · #{0}").format(number)
         cr.save()
         cr.select_font_face("Sans", 0, 1)
-        size = 10 if role == "trapdoor" else 13
+        size = 10 if role in ("trapdoor", "roof_exit") else 13
         scale = size / 13
         cr.set_font_size(size)
         left, top, w, h, _, _ = cr.text_extents(text)
