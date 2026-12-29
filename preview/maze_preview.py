@@ -2,7 +2,7 @@
 
 import math
 from array import array
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from itertools import groupby
@@ -16,9 +16,13 @@ from .interior import (BOX, EMISSIVE, TILTED, DYE_COLORS, bars, block_parts, ent
                        railing, torch_axes, wall_mount)
 
 
+STAIR_LABEL = tr("Выход на {0}-й этаж", "Exit to floor {0}")
+
 MARKER_STYLES = {
     "entrance": (tr("Вход", "Entrance"), (0.02, 0.47, 0.26), -1, 1),
     "exit": (tr("Выход", "Exit"), (0.78, 0.28, 0.04), 1, -1),
+    "stair_entrance": (STAIR_LABEL, (0.02, 0.47, 0.26), -1, 1),
+    "stair_exit": (STAIR_LABEL, (0.78, 0.28, 0.04), 1, -1),
     "roof_exit": (tr("Выход на крышу", "Roof exit"), (0.12, 0.32, 0.75), -1, -1),
 }
 
@@ -63,14 +67,15 @@ ROOM_NAMES = {
 }
 
 
-def add_highlight_controls(preview, view, selected=()):
+def add_highlight_controls(preview, view, selected=(), *, single_floor=False, show_solution=False):
     from gi.repository import Gtk
 
     bar = Gtk.Box(spacing=10)
     preview.pack_start(bar, False, False, 0)
     floor = Gtk.ComboBoxText()
     floor.set_tooltip_text(tr("Выделить этаж. Остальные этажи останутся едва видны", "Highlight a floor and dim the others"))
-    bar.pack_start(floor, False, False, 0)
+    if not single_floor:
+        bar.pack_start(floor, False, False, 0)
     menu = Gtk.MenuButton(label=tr("Выделить помещения ▾", "Highlight rooms ▾"))
     bar.pack_start(menu, False, False, 0)
     solution = Gtk.CheckButton(label=tr("Путь решения", "Solution path"))
@@ -81,8 +86,14 @@ def add_highlight_controls(preview, view, selected=()):
         view.redraw()
 
     solution.connect("toggled", toggle_solution)
+    solution.set_active(show_solution)
     legend = Gtk.Label(xalign=0, wrap=True)
     bar.pack_start(legend, True, True, 0)
+    if single_floor:
+        title = tr("Вид сверху", "Top view")
+        top = Gtk.Button(label=title, tooltip_text=title)
+        top.connect("clicked", lambda _: view.top_view())
+        bar.pack_end(top, False, False, 0)
     clear = Gtk.Button(label=tr("Снять выделение", "Clear highlights"))
     bar.pack_end(clear, False, False, 0)
     popup = Gtk.Popover.new(menu)
@@ -95,9 +106,9 @@ def add_highlight_controls(preview, view, selected=()):
         return [k for k, check in checks.items() if check.get_active()]
 
     def refresh(*_):
-        active = get_highlights()
+        active = [k for k in get_highlights() if not single_floor or checks[k].get_sensitive()]
         legend.set_text(", ".join(ROOM_NAMES[kind] for kind in active))
-        clear.set_sensitive(bool(active) or floor.get_active() > 0)
+        clear.set_sensitive(bool(get_highlights()) or floor.get_active() > 0)
         view.highlight(active)
 
     for index, kind in enumerate(sorted(ROOM_NAMES, key=lambda k: ROOM_NAMES[k].casefold())):
@@ -133,7 +144,8 @@ def add_highlight_controls(preview, view, selected=()):
         if view.solution:
             solution.set_tooltip_text(tr("Показать путь от входа до выхода", "Show the route from entrance to exit"))
         else:
-            solution.set_active(False)
+            if not single_floor:
+                solution.set_active(False)
             solution.set_tooltip_text(tr("Путь не найден", "No route found") if counts else None)
         menu.set_sensitive(bool(counts))
         for kind, check in checks.items():
@@ -144,6 +156,101 @@ def add_highlight_controls(preview, view, selected=()):
     clear.connect("clicked", deselect)
     update({})
     return update, get_highlights
+
+
+class PreviewPanel:
+    """Shared 3D viewport, display controls and room filters for both windows."""
+
+    def __init__(self, preview, view, highlights=(), *, single_floor=False, inside=True,
+                 lighting=True, monsters=True, solution=False):
+        from gi.repository import Gtk
+
+        self.view = view
+        self.single_floor = single_floor
+        self.update_types, self.get_highlights = add_highlight_controls(
+            preview, view, highlights, single_floor=single_floor, show_solution=solution)
+        self.overlay = Gtk.Overlay()
+        view.attach(self.overlay)
+        preview.pack_start(self.overlay, True, True, 0)
+        controls = Gtk.Box(spacing=8)
+        if single_floor:
+            controls.pack_start(Gtk.Label(label=tr("ЛКМ — перенос · ПКМ — поворот · Колесо — масштаб",
+                                                   "Drag to move · Right drag to rotate · Scroll to zoom"),
+                                          xalign=0, wrap=True), True, True, 0)
+        else:
+            controls.pack_start(Gtk.Label(label=tr("Сдвиг — ЛКМ · Вращение — ПКМ · Масштаб — колёсиком", "Left drag to pan · Right drag to rotate · Scroll to zoom"),
+                                      xalign=0, wrap=True), True, True, 0)
+        reset = Gtk.Button(label=tr("Сбросить вид", "Reset view"))
+        reset.connect("clicked", self.reset)
+        controls.pack_end(reset, False, False, 0)
+        inside_check = self.inside = Gtk.CheckButton(label=tr("Внутри", "Inside"))
+        inside_check.set_tooltip_text(tr("Скрывать ближние стены, потолок при взгляде сверху и пол при взгляде снизу", "Hide nearby walls, the ceiling when looking down and the floor when looking up"))
+        inside_check.connect("toggled", lambda button: view.set_inside(button.get_active()))
+        lighting_check = Gtk.CheckButton(label=tr("Освещение", "Lighting"))
+        lighting_check.set_tooltip_text(tr("Показать свет от окон, фонарей, факелов и других источников внутри помещений", "Show light from windows, lanterns, torches and other sources"))
+        lighting_check.set_sensitive(False)
+        inside_check.connect("toggled", lambda button: lighting_check.set_sensitive(button.get_active()))
+        lighting_check.connect("toggled", lambda button: view.set_lighting(button.get_active()))
+        show_monsters = Gtk.CheckButton(label=tr("Монстры, ловушки и сундуки", "Mobs, traps and chests"))
+        show_monsters.set_tooltip_text(tr("Выделить монстров, ловушки и сундуки. Без сида показаны возможные места плит", "Highlight mobs, traps and chests. Without a seed, trap locations are approximate."))
+        show_monsters.set_sensitive(False)
+        inside_check.connect("toggled", lambda button: show_monsters.set_sensitive(button.get_active()))
+        show_monsters.connect("toggled", lambda button: view.set_monsters(button.get_active()))
+        controls.pack_end(show_monsters, False, False, 0)
+        controls.pack_end(lighting_check, False, False, 0)
+        controls.pack_end(inside_check, False, False, 0)
+        preview.pack_end(controls, False, False, 0)
+        if single_floor:
+            inside_check.set_active(inside)
+            lighting_check.set_active(lighting)
+            show_monsters.set_active(monsters)
+
+    def get_settings(self):
+        return dict(inside=self.view.inside, lighting=self.view.lighting, monsters=self.view.monsters,
+                    solution=self.view.show_solution, highlights=self.get_highlights())
+
+    def reset(self, *_):
+        self.view.reset()
+        if self.view.highlighted:
+            self.view.fit_highlight()
+        elif self.single_floor:
+            self.view.fit_blocks(self.view.blocks)
+
+    def set_model(self, report, *, keep_camera=False):
+        view = self.view
+        if keep_camera and view.blocks:
+            camera = view.pivot, view.yaw, view.pitch, view.zoom / view.diameter
+        else:
+            camera = None
+        view.set_prepared(report["preview"], report["markers"], report["room_diameter"],
+                          floors=report["sections"], stair_markers=report.get("stair_markers"),
+                          solution=report["solution"], passages=report.get("passages"))
+        self.update_types(report["counts"])
+        if camera:
+            view.pivot, view.yaw, view.pitch, scale = camera
+            view.zoom = scale * view.diameter
+            view.pending_fit = None
+            view.redraw()
+        else:
+            self.reset()
+
+
+def preview_data(commands, regions, floor_ys, markers, wall, dungeon, *, stage=None):
+    """Collect the same blocks, lighting, inventories and path locally or in a worker."""
+    report = dict(groups={}, inside={}, inventories=[], solution=[], markers=markers, dungeon=dungeon,
+                  counts=Counter(region[0] for region in regions), room_diameter=largest_room_diameter(regions))
+    report["blocks"] = surface_blocks(commands, "", regions, report["groups"],
+                                      wall=wall, inside=report["inside"], floor_ys=floor_ys,
+                                      dungeon=dungeon, stage=stage, inventories=report["inventories"],
+                                      markers=markers, solution=report["solution"])
+    return report
+
+
+def prepare_preview(report, *, stage=None):
+    inventories = {tuple(pos): data for pos, data in report.pop("inventories")}
+    report["sections"] = {int(y): MazeView.prepare_sections(layers, inventories)
+                          for y, layers in report.pop("inside").items()}
+    report["preview"] = MazeView.prepare_blocks(report.pop("blocks"), report.pop("groups"), stage=stage)
 
 
 # The low six bits describe visible faces. Above them, surface_blocks stores
@@ -349,11 +456,31 @@ def plant_pixels(name):
                 color = (222, 203, 172) if cap and y < 4 else block_color(name)
                 dot(x, 15-y if hanging else y, color)
     elif name == "cobweb":
-        for y in range(16):
-            for x in range(16):
-                a, b = abs(2*x-15), abs(2*y-15)
-                if a == b or a+b in (8, 18) or (a == 1 and y % 3):
-                    dot(x, y, (220, 223, 224))
+        # Uneven strands run to the edges of the block. The two crossed
+        # planes overlap, so leave large clear gaps between knots.
+        web = (
+            "+....:......+..#",
+            ".#...+.....:..+.",
+            "..++..#...+..#..",
+            "..:.+#.++#..+.:.",
+            ".+...+...:+#...+",
+            "#:...:...+#.....",
+            "..++..+.#..:..:+",
+            "....#++#..++#+..",
+            "...:..#++#...:..",
+            "..+..+...+:...+.",
+            ".#++#..:+..+...#",
+            "+..+.++#...:++..",
+            "...:...+..+...+#",
+            "..+....:.#.....:",
+            ".+......+.+.....",
+            "#......+...:....",
+        )
+        silk = {":": (171, 177, 181), "+": (220, 223, 224), "#": (249, 249, 246)}
+        for y, row in enumerate(reversed(web)):
+            for x, thread in enumerate(row):
+                if thread != ".":
+                    dot(x, y, silk[thread])
     elif name in FLOWERS:
         stem, leaf, shade = {
             "poppy": ((32, 70, 38), (38, 90, 37), (191, 37, 41)),
@@ -412,7 +539,7 @@ def cairo_plant(tile, tint):
     for i in range(0, len(data), 4):
         r, g, b, a = data[i:i+4]
         if tint != (1, 1, 1):
-            r, g, b = (round(c*255) for c in tint)
+            r, g, b = (round(c*light) for c, light in zip((r, g, b), tint))
         pixels.append((a << 24 | r << 16 | g << 8 | b) if a else 0)
     surface = cairo.ImageSurface.create_for_data(pixels, cairo.FORMAT_ARGB32, 16, 16)
     pattern = cairo.SurfacePattern(surface)
@@ -700,6 +827,8 @@ LEAF_PALETTES = {
 def block_color(material):
     if material in GAME_COLORS:
         return GAME_COLORS[material]
+    if material.startswith("brick"):
+        return BRICK_COLOR
     if material in LEAF_PALETTES:
         return LEAF_PALETTES[material][0]
     if material.endswith(("_planks", "_stairs", "_slab", "_fence", "_button", "_shelf",
@@ -742,7 +871,7 @@ def block_color(material):
         ("mangrove", (118, 54, 48)),
         ("torch", (255, 190, 65)), ("lantern", (255, 174, 60)),
         ("oak", (186, 142, 83)), ("spruce", (126, 87, 53)),
-        ("brick", (162, 100, 79)), ("dirt_path", (148, 122, 65)), ("dirt", (134, 96, 67)),
+        ("dirt_path", (148, 122, 65)), ("dirt", (134, 96, 67)),
     ):
         if name in material:
             return rgb
@@ -772,6 +901,8 @@ def block_texture(material):
         return PLANKS
     if material.startswith("stone_brick"):
         return STONE_BRICK
+    if material.startswith("brick"):
+        return RED_BRICK
     if "brick" in material or ("sandstone" in material and "smooth" not in material):
         return MASONRY
     if material.endswith(("_planks", "_stairs", "_slab")) and "stone" not in material and "copper" not in material:
@@ -874,6 +1005,29 @@ def texture_channels(kind, value):
 TEXELS = tuple(tuple(texture_channels(i, v) for v in tile) for i, tile in enumerate(TEXTURES))
 
 
+def _red_bricks():
+    """Four courses of fired clay and pale mortar when vanilla textures are absent."""
+    data = []
+    for y in range(16):
+        row = y//4
+        for x in range(16):
+            column = (x + 4*(row % 2)) % 16
+            grain = (x*37 + y*13 + x*y*7) % 17 - 8
+            if y % 4 == 0 or column % 8 == 7:
+                rgb = (164, 151, 139)
+            else:
+                rgb = (177, 64, 46)
+                grain += (5, -12, 9, -5, -8, 3, 0, 10)[2*row + column//8]
+            data.append(tuple(c + grain for c in rgb))
+    return resources.normalized(data)
+
+
+RED_BRICK = len(TEXTURES)
+BRICK_COLOR, BRICK_TEXELS = _red_bricks()
+TEXTURES += (bytes(round(sum(pixel)/3) for pixel in BRICK_TEXELS),)
+TEXELS += (BRICK_TEXELS,)
+
+
 def game_tiles():
     colors, indices, loaded = {}, {}, {}
     maps, channels = list(TEXTURES), list(TEXELS)
@@ -937,7 +1091,8 @@ class Section:
     def illuminate(self, blocks, levels):
         for block, level in zip(blocks, levels):
             x, y, z, mask, color, tile = block
-            if level == lighting.OUTDOORS or tile in SPRITES or mask & EMISSIVE:
+            if (level == lighting.OUTDOORS or mask & EMISSIVE
+                    or (tile in SPRITES and tile != PLANT_IDS["cobweb"])):
                 yield block
                 continue
             factors = lighting.brightness(level)
@@ -991,9 +1146,11 @@ class MazeView:
     lighting = False
     monsters = False
     solution = ()
+    passages = None
     show_solution = False
     floors = None
     floor_y = None
+    floor_number = 1
     cut = None
     renderer = None
     labels = None
@@ -1114,6 +1271,8 @@ class MazeView:
     def set_floor(self, y):
         if y != self.floor_y:
             self.floor_y = y
+            if y is not None:
+                self.floor_number = sorted(self.floors, key=abs).index(y) + 1
             self.update_sections(force=True)
             self.recenter()
             self.redraw()
@@ -1208,13 +1367,15 @@ class MazeView:
 
     def fit_highlight(self):
         """Вписываем проекцию выбранных комнат с учётом размеров блоков."""
-        if not self.highlighted:
-            return
+        if self.highlighted:
+            self.fit_blocks(self.highlighted_blocks())
+
+    def fit_blocks(self, blocks):
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
         cx, cy, cz = self.pivot
         half_width = half_height = 0
-        for x, y, z, *_ in self.highlighted_blocks():
+        for x, y, z, *_ in blocks:
             x, y, z = x-cx, y-cy, z-cz
             half_width = max(half_width, abs(x*c - z*s))
             half_height = max(half_height, abs((x*s + z*c)*sp - y*cp))
@@ -1365,7 +1526,8 @@ class MazeView:
             sections[int(direction)] = Section(model, ranges, levels, tuple(targets))
         return sections
 
-    def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None, stair_markers=None, solution=()):
+    def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None,
+                     stair_markers=None, solution=(), passages=None):
         self.blocks, self.groups, self.center, self.diameter = prepared
         self.exterior = self.blocks, self.groups
         self.floors = floors or ({0: sections} if sections else {})
@@ -1378,6 +1540,7 @@ class MazeView:
         room_zoom = max(1, self.diameter / room_diameter) if room_diameter else 16
         self.max_zoom = room_zoom * self.zoom_step**6
         self.solution = solution
+        self.passages = passages or {}
         self.markers = markers or {}
         self.stair_markers = {int(y): points for y, points in (stair_markers or {}).items()}
         self.default_angles = self.entrance_angles()
@@ -1473,6 +1636,13 @@ class MazeView:
             popover.get_window().set_pass_through(True)
             popover.show()
 
+    def pan(self, start, u, v):
+        # Invert the screen displacement in the plane through the pivot.
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+        cx, cy, cz = start
+        self.pivot = cx - u*c - v*s*sp, cy + v*cp, cz + u*s - v*c*sp
+
     def drag(self, area, event):
         if not self.origin:
             self.hover_monster(area, event.x, event.y)
@@ -1484,15 +1654,10 @@ class MazeView:
                     if not area.drag_check_threshold(int(x), int(y), int(event.x), int(event.y)):
                         return
                     self.pressed_monster = None
-                # Invert the screen displacement in the plane through the pivot.
                 scale = self.scale(area.get_allocated_width(), area.get_allocated_height())
                 if not scale:
                     return
-                u, v = dx/scale, dy/scale
-                c, s = math.cos(self.yaw), math.sin(self.yaw)
-                cp, sp = math.cos(self.pitch), math.sin(self.pitch)
-                cx, cy, cz = start
-                self.pivot = cx - u*c - v*s*sp, cy + v*cp, cz + u*s - v*c*sp
+                self.pan(start, dx/scale, dy/scale)
             else:
                 yaw, pitch, direction = start
                 self.yaw = yaw + direction * dx * 0.009
@@ -1727,6 +1892,18 @@ class MazeView:
                 cr.append_path(path)
             outline(cr)
 
+    def plane_projection(self, width, height, scale):
+        """Project the room outline and its doorway symbols in the same X/Z plane."""
+        cx, cy, cz = self.pivot
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        cp, sp = math.cos(self.pitch), math.sin(self.pitch)
+
+        def project(x, z, y=0):
+            x, z = x-cx, z-cz
+            return (width/2 + scale*(x*c-z*s), height/2 + scale*((x*s+z*c)*sp + (cy-y)*cp))
+
+        return project
+
     def draw_labels(self, area, cr):
         if not self.blocks and not self.focus:
             return
@@ -1803,11 +1980,70 @@ class MazeView:
             u = width/2 + scale * (x*c - z*s)
             v = height/2 + scale * ((x*s + z*c)*sp - y*cp)
             if 0 <= u <= width and 0 <= v <= height:
-                labels.append(self.draw_marker(cr, role, u, v, width, height, labels))
+                # Number the first staircase only when there is more than one.
+                label = role + ":1" if role + ":2" in markers else role
+                labels.append(self.draw_marker(cr, label, u, v, width, height, labels))
+        if self.passages and scale:
+            project = self.plane_projection(width, height, scale)
+            radius = min(11, max(6, scale * 0.7)) / scale
+            for point, direction in self.selected_passages().items():
+                self.draw_passage(cr, project, point, direction, radius)
+
+    def selected_passages(self):
+        # A shared doorway gets a single symbol, preferring an explicit direction.
+        selected = {}
+        for kind in self.highlighted:
+            for floor, point, (dx, dz), role in self.passages.get(kind, ()):
+                if self.floor_y is not None and floor != self.floor_y:
+                    continue
+                if role or tuple(point) not in selected:
+                    selected[tuple(point)] = dx, dz, role
+        return selected
 
     @staticmethod
-    def draw_marker(cr, role, x, y, width, height, labels=()):
+    def draw_passage(cr, project, point, direction, radius):
+        x, y, z = point
+        dx, dz, role = direction
+        # Door centres are half a block above and half a block inside the outline.
+        x, y, z = x+dx/2, y-0.5, z+dz/2
+
+        def vertex(outward, across):
+            return project(x + radius*(outward*dx-across*dz), z + radius*(outward*dz+across*dx), y)
+
+        cr.save()
+        cr.new_path()
+        if role:
+            inward = role == "entrance"
+            sign = -1 if inward else 1
+            cr.move_to(*vertex(1.3*sign, 0))
+            cr.line_to(*vertex(-0.85*sign, -1))
+            cr.line_to(*vertex(-0.85*sign, 1))
+            color = (0.25, 1, 0.5) if inward else (1, 0.55, 0.12)
+        else:
+            cr.move_to(*vertex(0, -1))
+            cr.line_to(*vertex(1, 0))
+            cr.line_to(*vertex(0, 1))
+            cr.line_to(*vertex(-1, 0))
+            color = (0.1, 0.95, 1)
+        cr.close_path()
+        cr.set_line_width(3.5)
+        cr.set_source_rgb(1, 1, 1)
+        cr.stroke_preserve()
+        cr.set_line_width(2)
+        cr.set_source_rgb(0, 0.1, 0.2)
+        cr.stroke_preserve()
+        cr.set_source_rgb(*color)
+        cr.fill()
+        cr.restore()
+
+    def draw_marker(self, cr, role, x, y, width, height, labels=()):
+        role, _, number = role.partition(":")
         text, color, dx, dy = MARKER_STYLES[role]
+        if role in ("stair_entrance", "stair_exit"):
+            destination = self.floor_number + (1 if role == "stair_entrance" else -1)
+            text = text.format(destination)
+        if number:
+            text += tr(" · №{0}", " · #{0}").format(number)
         cr.save()
         cr.select_font_face("Sans", 0, 1)
         cr.set_font_size(13)

@@ -97,7 +97,7 @@ void main() {
         vec4 sampleColor = texelFetch(tiles, pos, 0);
         if (sampleColor.a < 0.5) discard;
         if (kind >= firstPlant) {
-            if (all(equal(tint.rgb, vec3(tint.a)))) pixel.rgb *= sampleColor.rgb;
+            pixel.rgb *= sampleColor.rgb;
             return;
         }
         vec3 light = sampleColor.rgb * (255.0 / 128.0);

@@ -5,14 +5,14 @@
 **English** · [Русский](README.ru.md)
 
 <p>
-  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.13.1" src="https://img.shields.io/badge/Minotaurus-0.13.1-9c542a"></a>
+  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.14" src="https://img.shields.io/badge/Minotaurus-0.14-9c542a"></a>
   <img alt="Minecraft Java 26.4.1" src="https://img.shields.io/badge/Minecraft_Java-26.4.1-387548">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-306998">
   <img alt="Windows &amp; Linux" src="https://img.shields.io/badge/Windows_%7C_Linux-344354">
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0--only-675489"></a>
 </p>
 
-# Minotaurus 0.13.1
+# Minotaurus 0.14
 
 **Generate a multi-floor castle or dungeon for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
 
@@ -116,15 +116,41 @@ In **Random** mode, the room slider sets a minimum for the whole maze. Required 
 
 In **Plan** mode, click **+** to create a plan, the pencil to edit it or the trash icon to delete it. Give the plan a unique name. For example, to build a two-floor castle with a kitchen and a library, follow these steps.
 
-1. Select the first floor and add a kitchen. Add a pantry on the same floor. Each pantry needs its own kitchen.
-2. Add a second floor and place a library there. Select the room to set its dimensions or leave the size random.
-3. Add a garden courtyard or a fountain. When the plan specifies courtyards, the generator uses only those entries. Otherwise it places courtyards automatically.
-4. Select a room to add mobs and choose their weapons, armor, traits and attacks. Enable **Add mobs** on the main panel. Bedrooms do not summon mobs. Natural spawning still follows Minecraft rules.
+1. Select the first floor in the tree. Click **+ Room** and choose **Kitchen** from the menu. The room type is fixed once added. Add a pantry on the same floor. Each pantry needs its own kitchen.
+2. Click **+ Floor** and add a library there. Select the room to set its dimensions or leave the size random.
+3. Add a garden courtyard or a fountain. Once you add a courtyard manually, the generator uses only the courtyards you specify.
+4. Select a room, click **+ Mob** and choose a mob type from the menu. The type is fixed once added. Expand the mob to edit its weapons, armor, attacks and trait. Enable **Add mobs** on the main panel. Bedrooms do not summon mobs. Natural spawning still follows Minecraft rules.
 5. Choose materials, set a plan seed, save and generate. Changing the seed on the main panel affects one build. Edit the plan to change its saved seed.
 
-Use **Copy** to duplicate floors with their rooms or rooms with their mobs. Each copy can be edited independently.
+**Position rooms in the 3D cutaway.** Select a room in the tree or on the model. Drag it with the left mouse button to pin its X/Z coordinates to the block grid. Use **Top view** for precise placement. Right drag rotates the model, scrolling zooms and dragging empty space moves the rotation centre along the floor at a fixed height. Click **Reset view** to fit the floor or highlighted rooms.
 
-With **Interior** enabled, include a warehouse before the first **Overgrown** courtyard and between consecutive Overgrown courtyards. A warehouse on an earlier floor also works. Look for the return trapdoor in a warehouse beyond the courtyard or, if none is reachable, in the treasury.
+Rooms and stairs start in random positions. Moving a staircase updates both floors. A pantry moves with its kitchen. Select **Random position** to restore automatic placement for just the selected object. With the same seed and plan it may return to its original position. Use **Copy** to duplicate floors with their rooms or rooms with their mobs. Copies start unpinned.
+
+The floor editor uses the same controls as the main preview for **Inside**, **Lighting**, **Mobs, traps and chests**, **Highlight rooms** and **Solution path**. The editor remembers these settings across plans and app restarts, even if you click **Cancel**. The main preview keeps its own settings.
+
+The editor previews the selected floor with interiors and normal difficulty. Mob locations can change in the full build. Enable **Add mobs** on the main panel to summon them in the game.
+
+**Doorways.** In both previews, selected rooms show an inward green triangle for an entrance, an outward orange triangle for an exit and a cyan diamond for a two-way passage. The symbols tilt with the selection outline. A room’s only doorway counts as an entrance. Double doors have a single marker in the centre. The entrance corridor leads from outside to the rooms. The exit corridor leads from the rooms to the outside or into the treasury. Each has one entrance and one exit.
+
+**Passages.** Select a room or courtyard and use the compass directions below the tree to open or close its passages. The editor reroutes corridors immediately. To move the only entrance, open another passage first. At least one must stay open. A double door counts as one passage. The kitchen and pantry always stay connected.
+
+Door choices are saved in the plan and rotate with the room. With only one opening, the Minotaur’s maze becomes a dead end. You can enter and leave through the same unlocked opening. The floor exit is reached by a separate route.
+
+**Rotation.** Select a room, courtyard, staircase, entrance or exit. Click either circular arrow at opposite corners of the outline to turn the object 90° left or right around its centre and pin it in place. Entrance and exit corridors rotate around their centres. An exit with a treasury rotates with the hall. At build time the maze turns to face the entrance towards the player. **Random position** restores automatic orientation for the entrance and exit and keeps a regular room’s orientation. A pantry turns with its kitchen.
+
+**Staircases.** Each pair of adjacent floors starts with one staircase. Select any floor except the last and click **+ Stairs** to add another route to the next floor, up in a castle or down in a dungeon. The preview labels each staircase with its destination, such as “Exit to floor 2”. A green triangle marks the passage to the next floor and an orange triangle marks the passage to the previous floor. Stair numbers match on both floors. You can move, rotate or delete a staircase from either floor. At least one staircase must remain between adjacent floors.
+
+**Move the entrance and exit.** Both start in automatic positions. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. Coordinates in the tree refer to the doorway. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Use **Random position** to restore automatic placement.
+
+After a move or rotation the editor routes corridors around rooms and may reposition unpinned rooms. Drag a room along a straight corridor towards a junction. Within three blocks, the doorway snaps to the opening and the connecting corridor disappears from the preview. Release to pin the room or drag back to undo the snap. Exterior walls and corners may touch. Keep doorways and the space in front of windows clear. An invalid move keeps the previous position and orientation. Set a seed to reproduce the preview.
+
+**Remove courtyards.** Select a courtyard in the tree or on the model and click **Delete**. This also works for courtyards marked **Auto**. You can delete the last courtyard and save a plan with none. To bring back the full automatic set, select a floor and click **Restore automatic courtyards**. This option is available when there are no manually added courtyards.
+
+**Treasury.** On the last floor, choose **+ Room → Treasury**. Each plan can have only one treasury. To remove it, select **Treasury** in the tree or on the model and click **Delete**. The exit remains in the plan. The beacon and its shaft are omitted.
+
+**Corridors.** The floor editor uses standard corridor types 1–5 with interiors three to five blocks wide. After a move, the editor favours routes with fewer sections. It divides long straight runs evenly into sections of up to 15 interior blocks, with lengths differing by at most one block. Type 4 connects to the double doors of living rooms and spiral staircases. L-shaped type 5 corridors can lead to one or both entrances of a room or courtyard. If a doorway is blocked, move the pinned rooms farther apart. Deleting a room selects the next room on the floor, or the previous one at the end of the list.
+
+With **Interior** enabled, include a warehouse before the first **Overgrown** courtyard and between consecutive Overgrown courtyards. A warehouse on an earlier floor also works. Look for the return trapdoor in a warehouse beyond the courtyard. If none is reachable, check the treasury. If you remove the treasury, include a warehouse for the return trip.
 
 ### Castle and dungeon settings
 
@@ -191,6 +217,15 @@ python3 utils/check_mazes.py --floors 1-3 --seeds 1-2 --rooms 9
 ```
 
 ## Release notes
+
+### 0.14
+
+- Added a [3D floor editor](#design-a-floor-plan) with a tree of floors, rooms, mobs and their equipment, attacks and traits. Choose a room or mob type directly from the add menu.
+- Added dragging and rotation for rooms, courtyards, stairs, the entrance and the exit. **Random position** restores automatic placement. Corridors reroute as you move rooms and favour fewer, longer sections.
+- Added doorway controls and direction markers. You can add extra staircases, remove automatic courtyards and build a maze without a treasury.
+- Added **to ground** for castle foundations (`--fill-under ground`). The preview shows the foundation fading below the entrance.
+- Fixed a corridor that could keep a room from sliding flush against a junction. Fixed staircases that appeared to climb from both floors. Stair labels now show the destination floor.
+- Fixed red brick colours and cobweb rendering. The floor editor now remembers lighting, mobs, the inside view, the solution path and highlighted room types across restarts.
 
 ### 0.13.1
 

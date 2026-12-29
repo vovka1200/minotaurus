@@ -718,7 +718,8 @@ class GuiSettingsTests(unittest.TestCase):
         new = maze.SavedRoomPlan([[("library", None, 1)], [("warehouse", None, 1)]],
                                  seed=73, color="pink", structure="dungeon", stairs="oak")
 
-        def edit(gtk, root, plan, title, seed, appearance, save):
+        def edit(gtk, root, plan, title, seed, appearance, save, preview_settings):
+            preview_settings["lighting"] = False
             save(title, new)
 
         def run():
@@ -738,10 +739,14 @@ class GuiSettingsTests(unittest.TestCase):
                 patch.object(maze, "edit_room_plan", edit), \
                 patch.object(maze, "_start_gui_build", side_effect=OSError) as start:
             config = Path(folder) / "minotaurus"
-            maze._save_config(config / "settings.json", {"manual": True})
+            maze._save_config(config / "settings.json", {"manual": True, "highlights": ["bedroom"],
+                                                        "plan_preview": {"highlights": ["library"]}})
             path = config / "room-plan.json"
             maze.save_room_plans(path, {name: old, "Другой": old}, name)
             maze.run_gui()
+            settings = maze._load_gui_settings(config / "settings.json")
+            self.assertEqual(settings["plan_preview"], {"highlights": ["library"], "lighting": False})
+            self.assertEqual(settings["highlights"], ["bedroom"])
             plans, selected = maze.load_room_plans(path)
             self.assertEqual((list(plans), selected), ([name, "Другой"], name))
             command, = start.call_args.args
@@ -790,6 +795,8 @@ class GuiSettingsTests(unittest.TestCase):
             for key, (_, choices) in maze.APPEARANCE_FIELDS.items():
                 settings[key] = list(choices)[-1]
             settings["plan_structures"] = {"План 1": "castle", "План 2": "dungeon"}
+            settings["plan_preview"] = dict(inside=False, lighting=True, monsters=False,
+                                            solution=True, highlights=["library", "bedroom"])
             for seed in ("", "-17"):
                 settings["seed"] = seed
                 maze._save_config(path, settings)
@@ -804,7 +811,8 @@ class GuiSettingsTests(unittest.TestCase):
                 self.assertEqual(maze._load_gui_settings(path), defaults)
             maze._save_config(path, dict(floors=1, rooms=60, manual="false", seed="bad",
                                          world=None, wall=[], wood="unknown", roof_exit=True,
-                                         plan_structures={"План": "unknown", "План 2": []}))
+                                         plan_structures={"План": "unknown", "План 2": []},
+                                         plan_preview=dict(inside="false", solution=1, highlights=[None])))
             self.assertEqual(maze._load_gui_settings(path), dict(defaults, floors=1, roof_exit=True))
 
 
@@ -1861,6 +1869,29 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(all(set(data[3::4]) == {0, 255} for data in sprites))
         self.assertNotEqual(sprites[-1], sprites[-2])
 
+    def test_cobweb_texture_and_light(self):
+        from preview import resources
+        from preview.maze_preview import MazeView, PLANT_IDS, plant_pixels
+
+        with patch.object(resources, "pixels", return_value=()):
+            web = plant_pixels("cobweb")
+        self.assertEqual(len(web), 16*16*4)
+        self.assertEqual(set(web[3::4]), {0, 255})
+        self.assertGreater(web[3::4].count(0), 128)
+        self.assertGreater(len({web[i:i+3] for i in range(0, len(web), 4) if web[i+3]}), 1)
+        with patch.object(resources, "pixels", return_value=((10, 20, 30),) + (None,)*255) as pixels:
+            self.assertEqual(plant_pixels("cobweb"), bytes((10, 20, 30, 255)) + bytes(255*4))
+            pixels.assert_called_once_with("block/cobweb")
+
+        section = MazeView.prepare_sections({0: {"bedroom": [
+            (x, 3, 0, 31, light, "cobweb") for x, light in enumerate((0, 14))
+        ]}})[0]
+        dark, warm = section.lit[0]
+        self.assertEqual(dark[:3], (0, 3, 0))
+        self.assertEqual(dark[-1], PLANT_IDS["cobweb"])
+        self.assertLess(dark[4][0], warm[4][0])
+        self.assertGreater(warm[4][0], warm[4][2])
+
     def test_installed_preview_resources(self):
         from preview import resources
         from preview.interior import block_parts, frame_parts
@@ -2048,12 +2079,27 @@ class PreviewTests(unittest.TestCase):
             y = -2 * h if dungeon else 0
             stairs = [dict(type=kind, face="east", origin=(10 * i, 0), y=y + i * h, dungeon=dungeon)
                       for i, kind in enumerate(maze.SPIRAL_STAIRCASE_TYPES)]
-            lower, upper = ("entrance", "exit") if dungeon else ("exit", "entrance")
+            lower, upper = ("stair_exit", "stair_entrance") if dungeon else ("stair_entrance", "stair_exit")
             self.assertEqual(maze._stair_markers(stairs), {
                 y: {lower: (1, y + 0.5, 0.5)},
                 y + h: {upper: (1, y + h + 0.5, 0.5), lower: (11, y + h + 0.5, 0.5)},
                 y + 2*h: {upper: (12.5, y + 2*h + 0.5, -1)},
             })
+
+    def test_stair_labels_show_destination_and_stair_number(self):
+        from preview.maze_preview import MazeView
+
+        for step in (maze.FLOOR_HEIGHT, -maze.FLOOR_HEIGHT):
+            view = MazeView.__new__(MazeView)
+            view.floors = {2*step: {}, 0: {}, step: {}}
+            view.update_sections = view.recenter = view.redraw = Mock()
+            view.set_floor(step)
+            cr = Mock()
+            cr.text_extents.return_value = (0, 0, 120, 14, 120, 0)
+            view.draw_marker(cr, "stair_exit", 250, 150, 500, 300)
+            cr.show_text.assert_called_with(maze.tr("Выход на 1-й этаж", "Exit to floor 1"))
+            view.draw_marker(cr, "stair_entrance:2", 250, 150, 500, 300)
+            cr.show_text.assert_called_with(maze.tr("Выход на 3-й этаж · №2", "Exit to floor 3 · #2"))
 
     def test_floor_preview_replaces_global_exit_with_stair(self):
         from preview.maze_preview import MazeView
@@ -2066,12 +2112,13 @@ class PreviewTests(unittest.TestCase):
         model = view.prepare_blocks([(0, 0, 0, 31, "stone"), (4, 7, 4, 31, "stone")])
         markers = {"entrance": (1, 0.5, 1), "exit": (3, 7.5, 3)}
         view.set_prepared(model, markers, floors={0: {}, 7: {}},
-                          stair_markers={"0": {"exit": (2, 0.5, 2)}})
+                          stair_markers={"0": {"stair_entrance": (2, 0.5, 2)}})
         for floor in (None, 0, None):
             view.set_floor(floor)
             view.draw_labels(view.area, Mock())
         calls = view.draw_marker.call_args_list
-        self.assertEqual([call.args[1] for call in calls], ["entrance", "exit"] * 3)
+        self.assertEqual([call.args[1] for call in calls],
+                         ["entrance", "exit", "entrance", "stair_entrance", "entrance", "exit"])
         self.assertNotEqual(calls[1].args[2:4], calls[3].args[2:4])
         self.assertEqual(calls[1].args[2:4], calls[5].args[2:4])
 
@@ -2441,6 +2488,17 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(view.draw_marker.call_args.args[2:4], (400, 300))
         self.assertEqual(cr.line_to.call_count, 3)
 
+    def test_red_brick_materials(self):
+        from preview.maze_preview import BRICK_COLOR, BRICK_TEXELS, block_color, block_texture
+
+        self.assertGreater(BRICK_COLOR[0], BRICK_COLOR[1] + 50)
+        self.assertGreater(len({green-red for red, green, _ in BRICK_TEXELS}), 1)
+        for material in ("bricks", "brick_stairs", "brick_slab", "brick_wall"):
+            self.assertEqual(block_texture(material), block_texture("bricks"))
+            self.assertNotEqual(block_texture(material), block_texture("stone_bricks"))
+            red, green, blue = block_color(material)
+            self.assertGreater(red, max(green, blue))
+
     def test_building_palette_at_both_zoom_levels(self):
         from preview.maze_preview import PLANK_COLORS, TEXTURES, block_color, block_texture
 
@@ -2574,7 +2632,8 @@ class PreviewTests(unittest.TestCase):
 
         cr = Mock()
         cr.text_extents.return_value = (0, 0, 120, 14, 120, 0)
-        x, y, margin = MazeView.draw_marker(cr, "roof_exit", 5, 5, 400, 300, [(60, 62, 40)])
+        view = MazeView.__new__(MazeView)
+        x, y, margin = view.draw_marker(cr, "roof_exit", 5, 5, 400, 300, [(60, 62, 40)])
         cr.show_text.assert_called_once_with("Выход на крышу")
         self.assertGreaterEqual(x, margin)
         self.assertGreaterEqual(abs(y - 62), 32)
