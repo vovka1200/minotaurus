@@ -13012,8 +13012,6 @@ def _window_header(root, ui):
     def show_help(action, parameter):
         dialog = Gtk.Dialog(title=tr("Справка Minotaurus", "Minotaurus help"), transient_for=root, modal=True)
         dialog.set_default_size(580, 510)
-        close = dialog.add_button(tr("Закрыть", "Close"), Gtk.ResponseType.CLOSE)
-        button_icon(close, "window-close").grab_focus()
         scroll = Gtk.ScrolledWindow(vexpand=True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
@@ -14077,7 +14075,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             except ValueError:
                 return False
         panel_3d.set_model(report, keep_camera=True)
-        show_caption(shown, key, point)
+        show_caption(key, point)
         return True
 
     pane = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, vexpand=True, wide_handle=True)
@@ -14101,10 +14099,9 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     left.add(tools)
     details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     left.add(details)
-    head = Gtk.Box(spacing=8)
     caption = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
-    head.add(caption)
-    right.add(head)
+    caption.set_no_show_all(True)
+    right.add(caption)
     area = Gtk.DrawingArea(hexpand=True, vexpand=True)
     view = FloorView(area, select_model, move, _monster_tooltip, preview_join)
     panel_3d = PreviewPanel(right, view, single_floor=True, **(preview_settings or {}))
@@ -14539,15 +14536,16 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         if refresh or shown != display:
             render(display, fit)
         view.set_active(key)
-        show_caption(display, key)
+        show_caption(key)
 
-    def show_caption(display, key, point=None):
-        text = tr("Этаж {0} · 3D", "Floor {0} · 3D").format(display+1)
-        if key in view.anchors:
-            x, z = point or view.anchors[key]
-            name = store[paths[current[:2]]][0].split("  ·  ")[0]
-            text += f"   ·   {name}    X {x}   Z {z}"
-        caption.set_text(text)
+    def show_caption(key, point=None):
+        if key not in view.anchors:
+            caption.hide()
+            return
+        x, z = point or view.anchors[key]
+        name = store[paths[current[:2]]][0].split("  ·  ")[0]
+        caption.set_text(f"{name}    X {x}   Z {z}")
+        caption.show()
 
     selection = tree.get_selection()
     handler = selection.connect("changed", selected)
