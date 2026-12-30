@@ -1021,6 +1021,25 @@ class FloorEditorTests(unittest.TestCase):
         self.assertEqual(read().positions, [{}, {"exit": point}])
         self.assertEqual(read().facings, [{}, {"exit": "south"}])
 
+    def test_double_click_room_in_tree_centres_view_without_size_menu(self):
+        tree, view, read, _ = self.editor(self.plan())
+        from gi.repository import Gdk, Gtk
+        self.show_tree(tree)
+        path = Gtk.TreePath((0, 0))
+        tree.set_cursor(path)
+        area = tree.get_cell_area(path, tree.get_column(0))
+        event = Gdk.Event.new(Gdk.EventType.DOUBLE_BUTTON_PRESS)
+        event.button = 1
+        event.x, event.y = area.x + area.width / 2, area.y + area.height / 2
+        view.yaw, view.pitch, view.zoom = 0.6, 0.8, 2
+        before = read().positions
+        with patch.object(Gtk.Menu, "popup_at_rect") as popup:
+            self.assertTrue(tree.emit("button-press-event", event))
+            popup.assert_not_called()
+        self.assertEqual(view.pivot, (32, 0, -25))
+        self.assertEqual((view.yaw, view.pitch, view.zoom), (0.6, 0.8, 2))
+        self.assertEqual(read().positions, before)
+
     def test_room_size_menu_in_tree(self):
         rows = [("library", (9, 7), 1), ("bedroom", None, 1)]
         tree, view, read, _ = self.editor(maze.DesignedPlan([rows], [{}], [], False))
@@ -1345,6 +1364,37 @@ class FloorEditorTests(unittest.TestCase):
             u, v = view.plane_projection(400, 300, 10)(4, 10)
             self.assertAlmostEqual(u, 230)
             self.assertAlmostEqual(v, 200 if pitch else 150)
+
+    def test_double_click_centres_room_without_moving_or_refitting(self):
+        view = FloorView.__new__(FloorView)
+        view.area = area = Mock()
+        area.get_allocated_width.return_value = 800
+        area.get_allocated_height.return_value = 600
+        view.double_click = "double"
+        view.select, view.move = Mock(), Mock()
+        view.room_buttons, view.marker_hits = {}, {}
+        view.set_blocks([(0, 0, 0, 31, "stone"), (25, 0, 25, 31, "stone")])
+        cells = {(x, z) for x in range(3, 11) for z in range(-4, 2)}
+        view.set_rooms([dict(design_key=(0, "0"), footprint=cells, anchor=(6, -2))])
+        view.pivot = 1, 0, 2
+        view.yaw, view.pitch, view.zoom = 0.6, 0.8, 2
+        project = view.plane_projection(800, 600, view.scale(800, 600))
+        x, y = project(4, -3)
+        event = SimpleNamespace(button=1, type=None, x=x, y=y)
+        # GTK emits a regular press before the double press.
+        view.press(area, event)
+        event.type = view.double_click
+        view.press(area, event)
+        self.assertIsNone(view.dragging)
+        view.release(area, event)
+        view.move.assert_not_called()
+        self.assertEqual(view.pivot, (6.5, 0, -1.5))
+        self.assertEqual((view.yaw, view.pitch, view.zoom), (0.6, 0.8, 2))
+
+        event.x, event.y = 0, 0
+        view.press(area, event)
+        self.assertEqual(view.zoom, 1)
+        self.assertEqual((view.yaw, view.pitch), view.default_angles)
 
     def test_rotate_below_floor_and_move_room(self):
         _, view, read, _ = self.editor(self.plan())

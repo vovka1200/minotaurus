@@ -49,6 +49,13 @@ class FloorView(MazeView):
         self.yaw, self.pitch = 0, math.pi/2
         self.redraw()
 
+    def center_room(self, key):
+        if not self.footprints.get(key):
+            return
+        xs, zs = zip(*self.footprints[key])
+        self.pivot = (min(xs)+max(xs))/2, 0, (min(zs)+max(zs))/2
+        self.redraw()
+
     def add_room_controls(self, overlay, rotate, size_menu, resize_shapes, apply_resize):
         from gi.repository import Gdk, Gtk
 
@@ -260,9 +267,13 @@ class FloorView(MazeView):
         return cx+dx, cz+dz
 
     def press(self, area, event):
-        if event.button == 1 and self.blocks and event.type != self.double_click:
+        if event.button == 1 and self.blocks:
+            double = event.type == self.double_click
+            if double:
+                # GTK already sent the second press as a possible drag.
+                self.dragging = self.origin = self.pressed_monster = None
             key = self.marker_at(event.x, event.y)
-            if key is None and self.monster_at(event.x, event.y):
+            if not double and key is None and self.monster_at(event.x, event.y):
                 return super().press(area, event)
             point = self.plane(area, event.x, event.y)
             if point is None:
@@ -271,6 +282,9 @@ class FloorView(MazeView):
             if key is None:
                 key = next((k for k, cells in self.footprints.items() if (round(x), round(z)) in cells), None)
             if key is not None:
+                if double:
+                    self.center_room(key)
+                    return
                 self.select(key)
                 if key[1] == "treasury":
                     key = key[0], "exit"

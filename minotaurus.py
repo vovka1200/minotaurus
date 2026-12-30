@@ -13083,6 +13083,8 @@ def _window_header(root, ui):
                 "Отпустите кнопку мыши, чтобы применить размер и закрепить комнату. Щелчок открывает меню "
                 "размеров. Если для комнаты или коридоров мало места, "
                 "редактор оставит прежний размер и превью и покажет причину.\n\n"
+                "Дважды щёлкните по комнате на модели или в дереве, чтобы перенести точку вращения "
+                "в центр комнаты. Масштаб и ракурс сохранятся. "
                 "Перетащите комнату, лестницу или подпись входа и выхода. "
                 "Под деревом в разделе «Проходы» отметьте нужные двери комнаты или двора. "
                 "Последний проход закрыть нельзя. При повороте двери поворачиваются вместе с помещением. "
@@ -13119,6 +13121,8 @@ def _window_header(root, ui):
                 "sizes. Release to apply the size and pin the room. Click either arrow to open the size menu. "
                 "If there is too little space for the room or its corridors, "
                 "the editor keeps the previous size and preview and explains why.\n\n"
+                "Double-click a room on the model or in the tree to rotate around its centre. "
+                "The zoom and viewing angle stay the same. "
                 "Drag a room, staircase, entrance label or exit label to pin it. "
                 "Under Passages, choose which doors of the selected room or courtyard to keep open. "
                 "At least one must stay open. The doors rotate with the room. "
@@ -14608,7 +14612,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
     view.add_room_controls(panel_3d.overlay, rotate, resize_room, resize_shapes, apply_resize)
 
     def click_item(tree, event):
-        if event.button != 1 or event.type != Gdk.EventType.BUTTON_PRESS:
+        if event.button != 1 or event.type not in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.DOUBLE_BUTTON_PRESS):
             return False
         hit = tree.get_path_at_pos(int(event.x), int(event.y))
         if not hit:
@@ -14616,6 +14620,9 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
         path, column, _, _ = hit
         if store[path][5] is None:
             return False
+        if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            view.center_room(anchor_key(store[path][1]))
+            return True
         column.cell_set_cell_data(store, store.get_iter(path), False, False)
         area = tree.get_cell_area(path, column)
         x = area.x
