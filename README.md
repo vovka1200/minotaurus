@@ -108,7 +108,7 @@ For manual installation, copy the entire `dist/minotaurus` folder into your worl
 | **Highlight rooms** | Locate specific room types |
 | **Mobs, traps and chests** | Inspect spawns, trap positions and chest contents |
 
-Select a floor to dim the others. The preview places labels outside rooms when space allows. Each arrow points to the outer corner of the marked block’s top face. The shaft slopes up at 45° to the screen horizontal, to the left or right depending on which side of the room the block is on. Hover over a marker to see details, click to pin the tooltip and press **Esc** to close it. In **Statistics**, search for an item or click a column heading to sort. Counts are grouped by room type across all floors.
+Select a floor to dim the others. The preview places labels outside rooms when space allows. Each arrow points to the outer corner of the marked block’s top face. The preview checks all four diagonals at 45° to the screen horizontal and chooses the shortest route to the outer edge of the maze with room for the label. When a floor is selected, only that floor counts. Hover over a marker to see details, click to pin the tooltip and press **Esc** to close it. In **Statistics**, search for an item or click a column heading to sort. Counts are grouped by room type across all floors.
 
 ## Design a floor plan
 

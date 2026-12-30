@@ -593,7 +593,7 @@ def marker_anchor(role, x, y, z, boxes):
 
 
 def project_marker(role, x, y, z, boxes, project):
-    """Place the shaft at 45 degrees to the horizontal in screen space."""
+    """Project the fixed corner and pick a preferred diagonal for ties."""
     (ax, ay, az), centre = marker_anchor(role, x, y, z, boxes)
     px, py = project(ax, az, ay)
     if centre is None:
@@ -621,20 +621,23 @@ def label_span(x, y, dx, dy, axes, margin, height):
 
 
 def label_position(x, y, width, height, margin, half_text, angle, labels, rooms):
-    """Fit the label on a ray, allowing the shaft to join either rounded end."""
+    """Find the nearest outer edge along the four screen diagonals."""
     window = ((1, 0, margin, width-margin), (0, 1, 18, height-18))
     occupied = [((1, 0, u-r, u+r), (0, 1, v-16, v+16)) for u, v, r in labels]
     # Leave enough shaft visible between the arrowhead and the text.
-    occupied.append(((1, 0, x-13, x+13), (0, 1, y-12, y+12)))
+    tip = ((1, 0, x-13, x+13), (0, 1, y-12, y+12))
+    occupied.append(tip)
 
-    def placement(direction, obstacles):
-        dx, dy = math.cos(direction), math.sin(direction)
+    def placement(dx, dy, obstacles, minimum):
         best = None
         for offset in (0, half_text, -half_text):
             visible = label_span(x+offset, y, dx, dy, window, 0, 0)
             if not visible:
                 continue
             start, end = visible
+            start = max(start, minimum)
+            if start > end:
+                continue
             spans = (label_span(x+offset, y, dx, dy, axes, margin, 16) for axes in obstacles)
             for low, high in sorted(span for span in spans if span):
                 if low > start:
@@ -647,20 +650,29 @@ def label_position(x, y, width, height, margin, half_text, angle, labels, rooms)
                     best = score, joint+offset, y+dy*start, joint
         return best
 
+    # A gap between rooms is still inside the maze. Follow each shaft
+    # to its last intersection with any projected room on the visible floors.
+    rays = []
+    for turn in range(4):
+        direction = angle + turn*math.pi/2
+        dx, dy = math.cos(direction), math.sin(direction)
+        spans = (label_span(x, y, dx, dy, axes, 0, 0) for axes in rooms)
+        edge = max((span[1] for span in spans if span), default=0)
+        rays.append((round(edge, 6), dx, dy))
+    rays.sort(key=lambda ray: ray[0])
+
     obstacles = [*occupied, *rooms]
-    direct = placement(angle, obstacles) or placement(angle, occupied)
-    if direct:
-        return direct[1:]
-    # At the window edge even the short end of the label can be off screen.
-    for avoid in (obstacles, occupied):
-        options = []
-        for turn in (1, -1, 2, -2, 3, -3, 4):
-            candidate = placement(angle + turn*math.pi/4, avoid)
-            if candidate:
-                score, *coords = candidate
-                options.append((score + 40*abs(turn), coords))
-        if options:
-            return min(options)[1]
+    # If the outer edges are off screen, try gaps before covering a room.
+    for outside, avoid in ((True, obstacles), (False, obstacles), (False, occupied), (False, [tip])):
+        best = None
+        for edge, dx, dy in rays:
+            if best and edge > best[0]:
+                break
+            candidate = placement(dx, dy, avoid, edge if outside else 0)
+            if candidate and (not best or candidate[0] < best[1] - 1e-6):
+                best = edge, *candidate
+        if best:
+            return best[2:]
     cx = min(width-margin, max(margin, x))
     return cx, min(height-18, max(18, y+40)), cx
 

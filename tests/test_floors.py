@@ -2316,6 +2316,44 @@ class PreviewTests(unittest.TestCase):
                 self.assertGreater(side*(cx-px), 0)
                 self.assertAlmostEqual(side*(joint-px), py-cy)
 
+    def test_marker_chooses_nearest_outer_edge_across_room_gaps(self):
+        import math
+        from preview.maze_preview import label_position
+
+        # The central room alone would allow a label in any direction.
+        # Three more rooms beyond the gaps leave only one short diagonal.
+        directions = list(product((-1, 1), repeat=2))
+        for dx, dy in directions:
+            with self.subTest(direction=(dx, dy)):
+                rooms = [((1, 0, 370, 430), (0, 1, 270, 330))]
+                for sx, sy in directions:
+                    if (sx, sy) != (dx, dy):
+                        u, v = 400+160*sx, 300+160*sy
+                        rooms.append(((1, 0, u-30, u+30), (0, 1, v-30, v+30)))
+                cx, cy, joint = label_position(400, 300, 800, 600, 40, 24, -math.pi/4, [], rooms)
+                self.assertAlmostEqual(dx*(joint-400), dy*(cy-300))
+                self.assertGreater(dy*(cy-300), 46)
+                self.assertLess(dy*(cy-300), 100)
+
+    def test_marker_prefers_unobstructed_side_when_edges_are_equally_close(self):
+        import math
+        from preview.maze_preview import label_position
+
+        rooms = [((1, 0, 100, 500), (0, 1, 100, 300))]
+        cx, cy, joint = label_position(300, 240, 600, 400, 40, 24, -math.pi/4, [(380, 320, 60)], rooms)
+        self.assertLess(joint, 300)
+        self.assertGreater(cy, 300+16)
+        self.assertAlmostEqual(300-joint, cy-240)
+
+    def test_marker_tries_another_diagonal_if_nearest_edge_is_off_screen(self):
+        import math
+        from preview.maze_preview import label_position
+
+        rooms = [((1, 0, 100, 500), (0, 1, 10, 170))]
+        cx, cy, joint = label_position(300, 60, 600, 400, 40, 24, -math.pi/4, [], rooms)
+        self.assertGreater(cy, 170+16)
+        self.assertAlmostEqual(abs(joint-300), cy-60)
+
     def test_marker_shared_border(self):
         import cairo
         import math
