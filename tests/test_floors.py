@@ -792,10 +792,24 @@ class GuiSettingsTests(unittest.TestCase):
                 seed = controls["Seed"]
                 seed.set_text("12345")
                 controls["Цвет декора"].set_active_id("blue")
-                build = next(w for w in self.widgets(root)
-                             if isinstance(w, Gtk.Button) and w.get_label() == "Генерировать")
+                layout = root.get_child()
+                toolbar = layout.get_child_at(0, 0)
+                self.assertIsInstance(layout.get_child_at(0, 1), Gtk.ScrolledWindow)
+                self.assertIsInstance(layout.get_child_at(1, 0), Gtk.Notebook)
+                actions = [w for w in toolbar if isinstance(w, Gtk.Button)]
+                self.assertTrue(all(w.get_image() and not w.get_label() for w in actions))
+                self.assertEqual([w.get_sensitive() for w in actions], [True, False, False, False])
+                export_icon, _ = actions[-1].get_image().get_icon_name()
+                self.assertEqual(export_icon, "minotaurus-zip-symbolic")
+                info = Gtk.IconTheme.get_default().lookup_icon(export_icon, 16, 0)
+                self.assertIsNotNone(info)
+                _, symbolic = info.load_symbolic_for_context(actions[-1].get_style_context())
+                self.assertTrue(symbolic)
                 picker.set_active_id("en")
-                self.assertEqual(build.get_label(), "Generate")
+                self.assertEqual([w.get_tooltip_text() for w in actions],
+                                 ["Generate", "Stop", "Install", "Export to ZIP"])
+                for action in actions:
+                    self.assertEqual(action.get_accessible().get_name(), action.get_tooltip_text())
                 self.assertEqual(picker.get_tooltip_text(), "Interface language")
                 self.assertEqual(controls["Выбор плана"].get_active_id(), name)
                 self.assertEqual(controls["Цвет декора"].get_active_text(), "Blue")
@@ -806,7 +820,8 @@ class GuiSettingsTests(unittest.TestCase):
                 self.assertEqual(ROOM_NAMES["bedroom"], "Bedroom")
                 self.assertEqual(os.environ["MINOTAURUS_GUI_LANGUAGE"], "en")
                 picker.set_active_id("ru")
-                self.assertEqual(build.get_label(), "Генерировать")
+                self.assertEqual([w.get_tooltip_text() for w in actions],
+                                 ["Генерировать", "Остановить", "Инсталлировать", "Экспортировать в ZIP"])
                 self.assertEqual(controls["Цвет декора"].get_active_text(), "Синий")
                 self.assertEqual(seed.get_text(), "12345")
                 picker.set_active_id("en")
@@ -845,7 +860,7 @@ class GuiSettingsTests(unittest.TestCase):
             try:
                 buttons = [w for w in self.widgets(root) if isinstance(w, Gtk.Button)]
                 next(b for b in buttons if b.get_tooltip_text() == "Редактировать план").clicked()
-                next(b for b in buttons if b.get_label() == "Генерировать").clicked()
+                next(b for b in buttons if b.get_tooltip_text() == "Генерировать").clicked()
             finally:
                 root.destroy()
 

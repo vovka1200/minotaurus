@@ -13028,6 +13028,8 @@ def _window_header(root, ui):
                 "Choose Русский or English from the flag menu in the window header. "
                 "The language changes immediately and the app remembers your choice.")),
             (tr("Генерация", "Generation"), tr(
+                "Кнопки генерации, остановки, установки и экспорта в ZIP находятся над «Настройками». "
+                "Наведите указатель на значок, чтобы увидеть название кнопки.\n\n"
                 "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, "
                 "корзина удаляет план. В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт"
                 " (от {0} до {1} в зависимости от числа этажей). Перетащите ползунок или введите "
@@ -13037,6 +13039,8 @@ def _window_header(root, ui):
                 " с планом. Для повторения планировки используйте тот же Seed и настройки. Оставьте Seed пустым "
                 "для случайного варианта. Нажмите «Генерировать». Датапак сохранится в dist/minotaurus/. Чтобы "
                 "прервать сборку, нажмите «Остановить».",
+                "The toolbar above Settings contains Generate, Stop, Install and Export to ZIP. "
+                "Hover over an icon to see its name.\n\n"
                 "Choose Plan to use a saved layout. Use + to add a plan, the pencil to edit it or the trash icon "
                 "to delete it. In Random mode choose the floor count and minimum number of rooms ({0}–{1}, "
                 "depending on floor count). Drag the slider or type a number on the right and press Enter. "
@@ -14839,14 +14843,18 @@ def run_gui() -> None:
     header.pack_end(language)
     root.set_titlebar(header)
     root.add(layout)
+    Gtk.IconTheme.get_default().append_search_path(str(PROJECT_DIR / "assets/icons"))
+    toolbar = Gtk.Box(spacing=6)
+    toolbar.get_style_context().add_class(Gtk.STYLE_CLASS_TOOLBAR)
+    layout.attach(toolbar, 0, 0, 1, 1)
     panel.set_size_request(330, -1)
     panel.set_hexpand(False)
-    sidebar = Gtk.ScrolledWindow()
+    sidebar = Gtk.ScrolledWindow(vexpand=True)
     sidebar.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
     sidebar.add(panel)
-    layout.attach(sidebar, 0, 0, 1, 1)
+    layout.attach(sidebar, 0, 1, 1, 1)
     tabs = Gtk.Notebook(hexpand=True, vexpand=True)
-    layout.attach(tabs, 1, 0, 1, 1)
+    layout.attach(tabs, 1, 0, 1, 2)
 
     from preview.maze_preview import MazeView, PreviewPanel, prepare_preview
     preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=10)
@@ -14956,16 +14964,17 @@ def run_gui() -> None:
     ui.name(selector, Text("Выбор плана", "Select plan"))
     plan_bar.add(plan_field)
 
-    def plan_button(icon, label):
+    def icon_button(bar, icon, label, *, sensitive=True):
         button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        button.set_sensitive(sensitive)
         ui.tooltip(button, label)
         ui.name(button, label)
-        plan_bar.add(button)
+        bar.add(button)
         return button
 
-    edit = plan_button("document-edit-symbolic", Text("Редактировать план", "Edit plan"))
-    create = plan_button("list-add-symbolic", Text("Создать план", "Create plan"))
-    delete = plan_button("user-trash-symbolic", Text("Удалить план", "Delete plan"))
+    edit = icon_button(plan_bar, "document-edit-symbolic", Text("Редактировать план", "Edit plan"))
+    create = icon_button(plan_bar, "list-add-symbolic", Text("Создать план", "Create plan"))
+    delete = icon_button(plan_bar, "user-trash-symbolic", Text("Удалить план", "Delete plan"))
     plan_summary = Gtk.Label(xalign=0)
     panel.attach(plan_bar, 0, 4, 2, 1)
     panel.attach(plan_summary, 0, 5, 2, 1)
@@ -15223,7 +15232,7 @@ def run_gui() -> None:
     footer.pack_start(status, False, False, 0)
     footer.pack_start(progress, False, False, 0)
     footer.pack_start(percent, False, False, 0)
-    layout.attach(footer, 0, 1, 2, 1)
+    layout.attach(footer, 0, 2, 2, 1)
 
     pulsing = False
 
@@ -15449,26 +15458,17 @@ def run_gui() -> None:
         job = executor.submit(collect_result, active_process, staging, updates)
         GLib.timeout_add(50, check_result, job, updates)
 
-    def action_button(label, icon, sensitive=False):
-        button = Gtk.Button(sensitive=sensitive)
-        ui.set(button, "label", label)
-        return button_icon(button, icon)
-
-    build = action_button(Text("Генерировать", "Generate"), "media-playback-start", True)
+    build = icon_button(toolbar, "media-playback-start-symbolic", Text("Генерировать", "Generate"))
     build.get_style_context().add_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION)
     build.connect("clicked", start)
-    stop = action_button(Text("Остановить", "Stop"), "media-playback-stop")
+    stop = icon_button(toolbar, "media-playback-stop-symbolic", Text("Остановить", "Stop"), sensitive=False)
     stop.connect("clicked", stop_generation)
-    install = action_button(Text("Инсталлировать", "Install"), "folder-download")
+    toolbar.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+    install = icon_button(toolbar, "folder-download-symbolic", Text("Инсталлировать", "Install"), sensitive=False)
     install.connect("clicked", install_world)
-    export = action_button(Text("Экспортировать в ZIP", "Export to ZIP"), "package-x-generic")
+    export = icon_button(toolbar, "minotaurus-zip-symbolic", Text("Экспортировать в ZIP", "Export to ZIP"),
+                         sensitive=False)
     export.connect("clicked", export_zip)
-    actions = Gtk.Grid(column_spacing=6, row_spacing=5, column_homogeneous=True, row_homogeneous=True)
-    actions.attach(build, 0, 0, 1, 1)
-    actions.attach(stop, 1, 0, 1, 1)
-    actions.attach(install, 0, 1, 1, 1)
-    actions.attach(export, 1, 1, 1, 1)
-    panel.attach(actions, 0, 11, 2, 1)
     try:
         plans, selected = load_room_plans(plan_path)
     except (OSError, ValueError, TypeError) as error:

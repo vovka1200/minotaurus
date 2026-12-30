@@ -78,6 +78,8 @@ On first launch the app selects Russian for a Russian system locale and English 
 
 **Use a test world or make a backup first.** Building replaces existing blocks. Removing the maze cannot restore them. You need permission to run commands in the world.
 
+The toolbar above **Settings** has four icons, from left to right — **Generate**, **Stop**, **Install** and **Export to ZIP**. Hover over an icon to see its name.
+
 1. Choose **Random** and **Castle**. Keep the default floor and room counts. Enter `42` as the seed to reproduce the same layout with the same settings.
 2. Click **Generate**. Inspect the result in **3D preview** and **Statistics**. Generation writes the datapack to `dist/minotaurus/`.
 3. Click **Install** and select the world folder containing `level.dat`. The app installs the maze shown in the preview. If you change settings, generate again before installing. To save the previewed datapack without selecting a world, click **Export to ZIP**. Place the ZIP file in the world's `datapacks` folder without extracting it.
