@@ -127,14 +127,14 @@ The first four buttons above the tree add a floor, room, staircase or mob. **Cop
 To build a two-floor castle with a kitchen and a library, follow these steps.
 
 1. Select the first floor in the tree. Click **Add room** and choose **Kitchen** from the menu. The room type is fixed once added. Add a pantry on the same floor. Each pantry needs its own kitchen.
-2. Click **Add floor** and add a library there. Select the room to set its dimensions or leave the size random.
+2. Click **Add floor** and add a library there. In the tree, click **Random ▾** to the right of the library name to choose its dimensions. You can also select the row and press **Enter**. Rooms with a fixed size have no arrow.
 3. Add a garden courtyard or a fountain. Once you add a courtyard manually, the generator uses only the courtyards you specify.
 4. Select a room, click **Add mob** and choose a mob type from the menu. The type is fixed once added. Expand the mob to edit its weapons, armor, attacks and trait. Enable **Add mobs** on the main panel. Bedrooms do not summon mobs. Natural spawning still follows Minecraft rules.
 5. Choose materials, set a plan seed, save and generate. Changing the seed on the main panel affects one build. Edit the plan to change its saved seed.
 
 **Position rooms in the 3D cutaway.** Select a room in the tree or on the model. Drag it with the left mouse button to pin its X/Z coordinates to the block grid. Use **Top view** for precise placement. Right drag rotates the model, scrolling zooms and dragging empty space moves the rotation centre along the floor at a fixed height. Click **Reset view** to fit the floor or highlighted rooms.
 
-Rooms and stairs start in random positions. Moving a staircase updates both floors. A pantry moves with its kitchen. Select **Random position** to restore automatic placement for just the selected object. With the same seed and plan it may return to its original position. Use **Copy** to duplicate floors with their rooms or rooms with their mobs. Copies start unpinned.
+Rooms and stairs start in random positions. Moving a staircase updates both floors. A pantry moves with its kitchen. Each movable object has two position icons in its row. Click the **shuffle arrows** for random placement or the **crosshair** to restore the last manual position, even after saving and reopening the plan. If you have never set a position, the crosshair pins the current one. The active icon is highlighted. Use **Copy** to duplicate floors with their rooms or rooms with their mobs. Copies start unpinned.
 
 The floor editor uses the same controls as the main preview for **Inside**, **Lighting**, **Mobs, traps and chests**, **Highlight rooms** and **Solution path**. The editor remembers these settings across plans and app restarts, even if you click **Cancel**. The main preview keeps its own settings.
 
@@ -152,7 +152,7 @@ Door choices are saved in the plan and rotate with the room. With only one openi
 
 **Staircases.** Each pair of adjacent floors starts with one staircase. Select any floor except the last and click **Add stairs** to add another route to the next floor, up in a castle or down in a dungeon. The preview labels each staircase with its destination, such as “Exit to floor 2”. A green triangle marks the passage to the next floor and an orange triangle marks the passage to the previous floor. Stair numbers match on both floors. You can move, rotate or delete a staircase from either floor. At least one staircase must remain between adjacent floors.
 
-**Move the entrance and exit.** Both start in automatic positions. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. Coordinates in the tree refer to the doorway. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Use **Random position** to restore automatic placement.
+**Move the entrance and exit.** Both start in automatic positions. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. The coordinates above the preview refer to the doorway. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Use **Random position** to restore automatic placement.
 
 After a move or rotation the editor routes corridors around rooms and may reposition unpinned rooms. Drag a room along a straight corridor towards a junction. Within three blocks, the doorway snaps to the opening and the connecting corridor disappears from the preview. Release to pin the room or drag back to undo the snap. Exterior walls and corners may touch. Keep doorways and the space in front of windows clear. An invalid move keeps the previous position and orientation. Set a seed to reproduce the preview.
 

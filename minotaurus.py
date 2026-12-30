@@ -8701,13 +8701,15 @@ class DesignedPlan(list):
     """Room rows with optional X/Z anchors and orientations for each floor's objects."""
 
     def __init__(self, floors, positions, auto_yards=None, treasury=True, facings=None, stair_keys=None,
-                 passages=None):
+                 passages=None, saved_positions=None):
         super().__init__(floors)
         plan_count(self)
         if not isinstance(treasury, bool):
             raise ValueError(tr("Неверная настройка сокровищницы", "Invalid treasury setting"))
         self.treasury = treasury
-        if not isinstance(positions, list) or len(positions) != len(self):
+        # Inactive manual placements are editor state. Only positions affect generation.
+        self.saved_positions = [{} for _ in self] if saved_positions is None else saved_positions
+        if any(not isinstance(data, list) or len(data) != len(self) for data in (positions, self.saved_positions)):
             raise ValueError(tr("Неверные позиции этажей", "Invalid floor positions"))
         self.facings = [{} for _ in self] if facings is None else facings
         if not isinstance(self.facings, list) or len(self.facings) != len(self):
@@ -8756,9 +8758,14 @@ class DesignedPlan(list):
             if (not isinstance(directions, dict) or not keys.issuperset(directions)
                     or any(face not in DIR_ORDER for face in directions.values())):
                 raise ValueError(tr("Неверный поворот комнаты", "Invalid room rotation"))
-            if not isinstance(pins, dict) or not keys.issuperset(pins):
+            saved = self.saved_positions[level]
+            if any(not isinstance(data, dict) or not keys.issuperset(data) for data in (pins, saved)):
                 raise ValueError(tr("Неизвестный объект на плане", "Unknown object on plan"))
-            for point in pins.values():
+            for entry in saved.values():
+                if (not isinstance(entry, (tuple, list)) or len(entry) != 2 or
+                        entry[1] is not None and entry[1] not in DIR_ORDER):
+                    raise ValueError(tr("Неверная сохранённая позиция", "Invalid saved position"))
+            for point in [*pins.values(), *(entry[0] for entry in saved.values())]:
                 if (not isinstance(point, (list, tuple)) or len(point) != 2 or
                         not all(type(v) is int and abs(v) <= 512 for v in point)):
                     raise ValueError(tr("Координаты должны быть в пределах ±512", "Coordinates must be within ±512"))
@@ -13053,7 +13060,9 @@ def _window_header(root, ui):
                 "На панели над деревом первые четыре кнопки добавляют этаж, комнату, лестницу и монстра. "
                 "Наведите указатель на значок, чтобы увидеть название команды.\n\n"
                 "Выберите этаж в дереве. Нажмите «Добавить комнату» и выберите тип комнаты или двора. "
-                "После добавления тип изменить нельзя. Перетащите комнату, лестницу или подпись входа и выхода. "
+                "После добавления тип изменить нельзя. Если справа есть стрелка ▾, нажмите на размер "
+                "и выберите ширину и длину или «Случайный».\n\n"
+                "Перетащите комнату, лестницу или подпись входа и выхода. "
                 "Под деревом в разделе «Проходы» отметьте нужные двери комнаты или двора. "
                 "Последний проход закрыть нельзя. При повороте двери поворачиваются вместе с помещением. "
                 "Двор-лабиринт с двумя проходами нужно пройти по пути к лестнице или выходу. "
@@ -13065,7 +13074,9 @@ def _window_header(root, ui):
                 "После переноса редактор старается соединить комнаты "
                 "меньшим числом коридоров типов 1–5, удлиняя прямые участки. Подведите комнату по прямому "
                 "коридору к перекрёстку. Дверь совместится с проходом, и лишний коридор исчезнет. "
-                "«Случайная позиция» возвращает автоматический выбор места. У выделенной комнаты зелёный "
+                "В дереве нажмите на перекрещённые стрелки, чтобы выбрать случайную позицию, или на прицел, "
+                "чтобы вернуть последнюю ручную позицию. Если её ещё нет, прицел закрепит текущее место. "
+                "У выделенной комнаты зелёный "
                 "треугольник указывает внутрь, оранжевый — наружу. Ромб означает проход в обе стороны. "
                 "Единственный проход комнаты считается входом. Подпись у лестницы показывает, "
                 "на какой этаж она ведёт. Во внутреннем виде доступны "
@@ -13078,7 +13089,9 @@ def _window_header(root, ui):
                 "The first four buttons above the tree add a floor, room, staircase or mob. "
                 "Hover over an icon to see its command name.\n\n"
                 "Select a floor in the tree. Click Add room and choose a room or courtyard type. "
-                "The type is fixed once added. Drag a room, staircase, entrance label or exit label to pin it. "
+                "The type is fixed once added. If you see ▾ on the right, click the size to choose "
+                "dimensions or Random.\n\n"
+                "Drag a room, staircase, entrance label or exit label to pin it. "
                 "Under Passages, choose which doors of the selected room or courtyard to keep open. "
                 "At least one must stay open. The doors rotate with the room. "
                 "You must cross each two-door maze on the way to the stairs or the exit. "
@@ -13088,8 +13101,10 @@ def _window_header(root, ui):
                 "Click an arrow at either corner of the outline to rotate "
                 "the selected room, entrance or exit 90° and pin it in place. After a move, the editor favours fewer, longer "
                 "corridor sections using types 1–5. Drag a room along a straight corridor towards a junction "
-                "to snap its door to the opening and remove the connecting corridor. Random position "
-                "restores automatic placement. Selected rooms show green triangles pointing in, orange triangles "
+                "to snap its door to the opening and remove the connecting corridor. In the tree, click the shuffle "
+                "arrows for random placement or the crosshair to restore the last manual position. If you have "
+                "never set one, the crosshair pins the current position. "
+                "Selected rooms show green triangles pointing in, orange triangles "
                 "pointing out and diamonds for two-way passages. A room’s only doorway counts as an entrance. "
                 "Each staircase label shows which floor it leads to. "
                 "Inside view supports lighting and tooltips for mobs, traps and "
@@ -13687,6 +13702,7 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
         positions = None
         if isinstance(plan, dict):
             positions = plan.get("positions")
+            saved_positions = plan.get("saved_positions")
             facings = plan.get("facings")
             stair_keys = plan.get("stair_keys")
             passages = plan.get("passages")
@@ -13720,7 +13736,8 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
         plan_count(plan)
         floors = [[_plan_row(row) for row in rows] for rows in plan]
         if positions is not None:
-            floors = DesignedPlan(floors, positions, auto_yards, treasury, facings, stair_keys, passages)
+            floors = DesignedPlan(floors, positions, auto_yards, treasury, facings, stair_keys, passages,
+                                  saved_positions)
         plans[name] = SavedRoomPlan(floors, seed, expansion=expansion, **appearance)
     selected = data.get("selected")
     return plans, selected if selected in plans else next(iter(plans), None)
@@ -13734,6 +13751,8 @@ def save_room_plans(path: Path, plans: dict[str, SavedRoomPlan], selected: str |
         fields = asdict(replace(plan, floors=list(plan.floors)))
         if isinstance(plan.floors, DesignedPlan):
             fields.update(_plan_payload(plan.floors))
+            if any(plan.floors.saved_positions):
+                fields["saved_positions"] = plan.floors.saved_positions
         data["plans"][name] = fields
     _save_config(path, data)
 
@@ -13847,6 +13866,7 @@ class _PlanRoom:
     size: RoomSize = None
     monsters: list[_PlanMonster] = field(default_factory=list)
     position: tuple[int, int] | None = None
+    saved_position: tuple[tuple[int, int], str | None] | None = None
     facing: str | None = None
     passages: list[int] | None = None
 
@@ -13952,12 +13972,13 @@ def _editor_trapdoor_route(plans, level, seed, dungeon):
 
 
 def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
-    from gi.repository import GLib, Pango
+    from gi.repository import Gdk, GLib, Pango
     from preview.floor_view import FloorView
     from preview.maze_preview import PreviewPanel, prepare_preview, preview_data
 
     floors = [_editable_floor(rows) for rows in plan]
     pins = copy.deepcopy(getattr(plan, "positions", [{} for _ in floors]))
+    saved = copy.deepcopy(getattr(plan, "saved_positions", [{} for _ in floors]))
     facings = copy.deepcopy(getattr(plan, "facings", [{} for _ in floors]))
     passages = copy.deepcopy(getattr(plan, "passages", [{} for _ in floors]))
     stair_keys = copy.deepcopy(getattr(plan, "stair_keys", [["stairs"] for _ in floors[1:]]))
@@ -13966,6 +13987,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     for level, rooms in enumerate(floors):
         for index, room in enumerate(rooms):
             room.position = pins[level].pop(str(index), None)
+            room.saved_position = saved[level].pop(str(index), None)
             room.facing = facings[level].pop(str(index), None)
             room.passages = passages[level].pop(str(index), None)
     current = (0,)
@@ -13979,18 +14001,21 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
 
     def read():
         positions = [dict(p) for p in pins]
+        inactive = [dict(p) for p in saved]
         directions = [dict(f) for f in facings]
         openings = [dict(p) for p in passages]
         for level, rooms in enumerate(floors):
             for index, room in enumerate(rooms):
                 if room.position is not None:
                     positions[level][str(index)] = room.position
+                elif room.saved_position is not None:
+                    inactive[level][str(index)] = room.saved_position
                 if room.facing is not None:
                     directions[level][str(index)] = room.facing
                 if room.passages is not None:
                     openings[level][str(index)] = room.passages.copy()
         return DesignedPlan([[r.entry() for r in rooms] for rooms in floors], positions, auto_yards,
-                            treasury, directions, [keys.copy() for keys in stair_keys], openings)
+                            treasury, directions, [keys.copy() for keys in stair_keys], openings, inactive)
 
     def number():
         value = seed.get_text().strip()
@@ -14032,6 +14057,17 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     def position(level, key):
         return floors[level][int(key)].position if key.isdigit() else pins[level].get(key)
 
+    def saved_position(level, key):
+        return floors[level][int(key)].saved_position if key.isdigit() else saved[level].get(key)
+
+    def remember(level, key, placement):
+        if key.isdigit():
+            floors[level][int(key)].saved_position = placement
+        elif placement is None:
+            saved[level].pop(key, None)
+        else:
+            saved[level][key] = placement
+
     def set_position(level, key, point):
         if key.isdigit():
             floors[level][int(key)].position = point
@@ -14055,6 +14091,8 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         nonlocal layout
         old = position(*key)
         old_face = facing(*key)
+        if point is None and old is not None:
+            remember(*key, (old, old_face))
         set_position(*key, point)
         if face or (key[1] in ("entrance", "exit") and point is None):
             set_facing(*key, face)
@@ -14068,7 +14106,21 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 rebuild(current)
             status.set_text(str(error))
             return
+        if point is not None:
+            remember(*key, None)
         rebuild(current, calculate=False, fit=False)
+
+    def choose_position(node, manual):
+        key = anchor_key(node)
+        if manual == (position(*key) is not None):
+            return
+        if not manual:
+            move(key, None)
+        elif previous := saved_position(*key):
+            point, face = previous
+            move(key, tuple(point), face=face)
+        elif key in view.anchors:
+            move(key, view.anchors[key])
 
     def rotate(steps):
         key = anchor_key(current)
@@ -14115,12 +14167,31 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     pane.set_position(390)
     bar = Gtk.Box(spacing=4)
     left.add(bar)
-    store = Gtk.TreeStore(str, object)
+    store = Gtk.TreeStore(str, object, str, str, bool, object)
     tree = Gtk.TreeView(model=store, headers_visible=False, enable_tree_lines=True)
     tree.get_accessible().set_name(tr("Состав плана", "Plan contents"))
-    cell = Gtk.CellRendererText(ypad=5, ellipsize=Pango.EllipsizeMode.END)
-    tree.append_column(Gtk.TreeViewColumn("", cell, text=0))
-    tree.set_tooltip_column(0)
+    column = Gtk.TreeViewColumn()
+
+    def position_icon(_, cell, model, row, manual):
+        state = model[row][5]
+        cell.set_visible(state is not None)
+        cell.set_sensitive(state == manual)
+
+    position_cells = {}
+    for manual, icon in ((False, "media-playlist-shuffle-symbolic"), (True, "find-location-symbolic")):
+        cell = Gtk.CellRendererPixbuf(icon_name=icon, xpad=5)
+        column.pack_start(cell, False)
+        column.set_cell_data_func(cell, position_icon, manual)
+        position_cells[manual] = cell
+
+    name_cell = Gtk.CellRendererText(ypad=5, ellipsize=Pango.EllipsizeMode.END)
+    column.pack_start(name_cell, True)
+    column.add_attribute(name_cell, "text", 0)
+    size_cell = Gtk.CellRendererText(ypad=5, xpad=8, xalign=1)
+    column.pack_end(size_cell, False)
+    column.set_attributes(size_cell, text=2, visible=4)
+    tree.append_column(column)
+    tree.set_tooltip_column(3)
     scroll = Gtk.ScrolledWindow(vexpand=True, min_content_width=320, shadow_type=Gtk.ShadowType.IN)
     scroll.add(tree)
     left.add(scroll)
@@ -14149,10 +14220,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     def edit(action):
         nonlocal clipboard, auto_yards, treasury
         level = current[0]
-        entrance = pins[0].get("entrance")
-        entrance_face = facings[0].get("entrance")
-        exit_point = pins[-1].get("exit")
-        exit_face = facings[-1].get("exit")
+        portals = [(data, data[0].get("entrance"), data[-1].get("exit")) for data in (pins, facings, saved)]
         rooms = floors[level]
         room = rooms[int(current[1])] if len(current) > 1 and current[1].isdigit() else None
         if action == "remove" and len(current) == 2:
@@ -14166,6 +14234,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             stair_keys.append(["stairs"])
             floors.append([])
             pins.append({})
+            saved.append({})
             facings.append({})
             passages.append({})
             target = (len(floors)-1,)
@@ -14194,8 +14263,10 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 duplicate = copy.deepcopy(rooms)
                 for entry in duplicate:
                     entry.position = None
+                    entry.saved_position = None
                 floors.insert(level+1, duplicate)
                 pins.insert(level+1, {})
+                saved.insert(level+1, {})
                 facings.insert(level+1, {})
                 passages.insert(level+1, {})
                 stair_keys.insert(level+1, ["stairs"])
@@ -14204,11 +14275,13 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 if level == len(floors)-1:
                     for key in stair_keys.pop():
                         pins[level-1].pop(key, None)
+                        saved[level-1].pop(key, None)
                         facings[level-1].pop(key, None)
                 else:
                     stair_keys.pop(level)
                 floors.pop(level)
                 pins.pop(level)
+                saved.pop(level)
                 facings.pop(level)
                 passages.pop(level)
                 target = (min(level, len(floors)-1),)
@@ -14218,6 +14291,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             index = keys.index(key)
             keys.remove(key)
             pins[owner].pop(key, None)
+            saved[owner].pop(key, None)
             facings[owner].pop(key, None)
             remaining = keys[min(index, len(keys)-1)]
             target = level, remaining if level == owner else remaining.replace("stairs", "back", 1)
@@ -14230,13 +14304,14 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             count = sum(r.kind not in MAZE_COURTYARD_TYPES for floor in floors for r in floor)
             remaining = _auto_yard_keys(count) if auto_yards is None else auto_yards
             auto_yards = [k for k in remaining if k != key]
-            for floor_pins in pins + facings + passages:
+            for floor_pins in pins + facings + passages + saved:
                 floor_pins.pop(key, None)
         elif len(current) == 2:
             index = int(current[1])
             if action == "copy":
                 duplicate = copy.deepcopy(room)
                 duplicate.position = None
+                duplicate.saved_position = None
                 rooms.insert(index+1, duplicate)
                 target = level, str(index+1)
             else:
@@ -14252,20 +14327,14 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 room.monsters.pop(index)
                 target = current[:2]
         if action == "floor" or len(current) == 1:
-            for floor_pins in pins:
-                floor_pins.pop("entrance", None)
-                floor_pins.pop("exit", None)
-            for directions in facings:
-                directions.pop("entrance", None)
-                directions.pop("exit", None)
-            if entrance_face is not None:
-                facings[0]["entrance"] = entrance_face
-            if exit_face is not None:
-                facings[-1]["exit"] = exit_face
-            if entrance is not None:
-                pins[0]["entrance"] = entrance
-            if exit_point is not None:
-                pins[-1]["exit"] = exit_point
+            for data, entrance, exit_point in portals:
+                for entries in data:
+                    entries.pop("entrance", None)
+                    entries.pop("exit", None)
+                if entrance is not None:
+                    data[0]["entrance"] = entrance
+                if exit_point is not None:
+                    data[-1]["exit"] = exit_point
         rebuild(target, fit=action == "floor" or len(current) < 3)
 
     def add_menu(title, icon, groups, add):
@@ -14333,6 +14402,63 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     reset = tool_button(tr("Случайная позиция", "Random position"), "media-playlist-shuffle",
                         lambda: move(anchor_key(current), None))
     bar.set_child_packing(reset, False, False, 0, Gtk.PackType.END)
+
+    def size_label(size):
+        return f"{size[0]} × {size[1]}" if size else tr("Случайный", "Random")
+
+    def open_sizes(tree, path, column):
+        node = store[path][1]
+        if len(node) != 2 or not node[1].isdigit():
+            return False
+        room = floors[node[0]][int(node[1])]
+        sizes = ROOM_SIZES[room.kind]
+        if len(sizes) == 1:
+            return False
+
+        def choose(_, size):
+            if room.size != size:
+                room.size = size
+                rebuild(node)
+
+        tree.set_cursor(path)
+        menu = Gtk.Menu()
+        menu.attach_to_widget(tree)
+        menu.connect("selection-done", lambda widget: widget.destroy())
+        for size in [None, *sizes]:
+            item = Gtk.CheckMenuItem(label=size_label(size), draw_as_radio=True, active=size == room.size)
+            item.connect("activate", choose, size)
+            menu.append(item)
+        menu.show_all()
+        menu.popup_at_rect(tree.get_bin_window(), tree.get_cell_area(path, column),
+                           Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, Gtk.get_current_event())
+        return True
+
+    def click_item(tree, event):
+        if event.button != 1 or event.type != Gdk.EventType.BUTTON_PRESS:
+            return False
+        hit = tree.get_path_at_pos(int(event.x), int(event.y))
+        if not hit:
+            return False
+        path, column, _, _ = hit
+        if store[path][5] is None:
+            return False
+        column.cell_set_cell_data(store, store.get_iter(path), False, False)
+        area = tree.get_cell_area(path, column)
+        x = area.x
+        for manual, cell in position_cells.items():
+            width = cell.get_preferred_width(tree).natural_size
+            if x <= event.x < x + width:
+                tree.set_cursor(path)
+                choose_position(store[path][1], manual)
+                return True
+            x += width
+        if not store[path][2]:
+            return False
+        width = size_cell.get_preferred_width(tree).natural_size
+        return event.x >= area.x + area.width - width and open_sizes(tree, path, column)
+
+    tree.connect("button-press-event", click_item)
+    tree.connect("row-activated", open_sizes)
 
     def picker(label, options, value, callback):
         field, combo = _labeled_combo(Gtk, label)
@@ -14439,17 +14565,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 restore_button(tr("Вернуть сокровищницу", "Restore treasury"), restore_treasury)
             details.show_all()
             return
-        if len(current) == 2:
-            def change_size(size):
-                room.size = size
-                rebuild(current)
-
-            sizes = ROOM_SIZES[room.kind]
-            if len(sizes) > 1:
-                options = {None: tr("Случайный", "Random")}
-                options.update({s: f"{s[0]} × {s[1]}" for s in sizes})
-                picker(tr("Размер", "Size"), options, room.size, change_size)
-        elif len(current) == 4:
+        if len(current) == 4:
             mob = room.monsters[current[2]]
             fields = _mob_fields(room, mob)
             if clipboard:
@@ -14614,15 +14730,38 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         elif layout:
             status.set_text("")
 
-        def append(node, name):
+        def append(node, name, size=""):
             parent = store.get_iter(paths[node[:-1]]) if len(node) > 1 else None
-            row = store.append(parent, [name, node])
+            tooltip = f"{name}  ·  {size}" if size else name
+            manual = None
+            if len(node) == 2:
+                key = anchor_key(node)
+                pin = position(*key)
+                manual = pin is not None
+                previous = saved_position(*key)
+                if manual:
+                    tooltip += tr("\nЗакреплено", "\nPinned")
+                else:
+                    tooltip += tr("\nСлучайная позиция", "\nRandom position")
+                    if previous:
+                        tooltip += tr("\nВернуть позицию", "\nRestore position")
+                        pin = previous[0]
+                    else:
+                        tooltip += tr("\nПрицел закрепит текущее место", "\nClick the crosshair to pin this position")
+                if pin is not None:
+                    tooltip += f"  ·  X {pin[0]}  Z {pin[1]}"
+            row = store.append(parent, [name, node, size, tooltip, bool(size), manual])
             paths[node] = store.get_path(row)
 
-        def item(level, key, label):
+        def item(level, key, label, room=None):
             node = level, key
-            pin = position(*anchor_key(node))
-            append(node, label + (f"  ·  X {pin[0]}  Z {pin[1]}" if pin else ""))
+            if room is None:
+                append(node, label)
+                return
+            sizes = ROOM_SIZES[room.kind]
+            size = size_label(sizes[0] if len(sizes) == 1 else room.size)
+            arrow = "  ▾" if len(sizes) > 1 else ""
+            append(node, label, size + arrow)
 
         def stairs(level, owner):
             keys = stair_keys[owner]
@@ -14644,10 +14783,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 if level:
                     stairs(level, level-1)
                 for i, room in enumerate(entries):
-                    sizes = ROOM_SIZES[room.kind]
-                    size = sizes[0] if len(sizes) == 1 else room.size
-                    label = f"{size[0]} × {size[1]}" if size else tr("Случайный", "Random")
-                    item(level, str(i), f"{kinds[room.kind]}  ·  {label}")
+                    item(level, str(i), kinds[room.kind], room)
                     for j, mob in enumerate(room.monsters if room.kind != "bedroom" else []):
                         node = level, str(i), j
                         append(node, MONSTER_LABELS[mob.kind])

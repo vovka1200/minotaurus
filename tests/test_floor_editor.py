@@ -840,10 +840,7 @@ class FloorEditorTests(unittest.TestCase):
         self.menu_choices(rooms)[maze.ROOM_LABELS["library"].capitalize()].clicked()
         self.assertEqual(view.active, (0, "0"))
         self.assertTrue(mobs.get_sensitive())
-        size, = pickers()
-        self.assertEqual(size.get_accessible().get_name(), maze.tr("Размер", "Size"))
-        size.set_active(1)
-        self.assertEqual(read()[0][0][:2], ("library", maze.ROOM_SIZES["library"][0]))
+        self.assertFalse(pickers())
         self.menu_choices(mobs)[maze.MONSTER_LABELS["pillager"]].clicked()
         self.assertFalse(pickers())
         self.assertEqual(read()[0][0][3][0][:3], ("pillager", 1, "crossbow"))
@@ -853,6 +850,121 @@ class FloorEditorTests(unittest.TestCase):
         self.assertFalse(mobs.get_sensitive())
         self.assertFalse(pickers())
         self.assertEqual([r[0] for r in read()[0]], ["library", "bedroom"])
+
+    def show_tree(self, tree):
+        from gi.repository import Gtk
+        window = Gtk.OffscreenWindow()
+        self.addCleanup(window.destroy)
+        tree.get_parent().remove(tree)
+        window.add(tree)
+        window.set_default_size(360, 400)
+        window.show_all()
+
+    def click_position(self, tree, node, manual):
+        from gi.repository import Gdk, Gtk
+        tree.expand_all()
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        model = tree.get_model()
+        paths = {}
+        model.foreach(lambda _, path, row: paths.update({model[row][1]: path.copy()}))
+        path = paths[node]
+        column = tree.get_column(0)
+        column.cell_set_cell_data(model, model.get_iter(path), False, False)
+        icons = column.get_cells()[:2]
+        self.assertEqual([cell.get_property("icon-name") for cell in icons],
+                         ["media-playlist-shuffle-symbolic", "find-location-symbolic"])
+        self.assertEqual([cell.get_sensitive() for cell in icons],
+                         [not model[path][5], model[path][5]])
+        area = tree.get_cell_area(path, column)
+        event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+        event.button = 1
+        event.x = area.x + icons[0].get_preferred_width(tree).natural_size * (int(manual) + 0.5)
+        event.y = area.y + area.height / 2
+        tree.emit("button-press-event", event)
+        self.assertEqual(model[path][5], manual)
+
+    def test_room_position_switch_remembers_latest_drag_after_reopening(self):
+        plan = maze.DesignedPlan([[("library", (7, 9), 1)]], [{}], [], False)
+        tree, view, read, _ = self.editor(plan)
+        self.show_tree(tree)
+        key = (0, "0")
+        initial = view.anchors[key]
+        self.click_position(tree, key, True)
+        self.assertEqual(read().positions[0]["0"], initial)
+        view.move(key, (32, -25))
+        self.assertNotIn("X 32", tree.get_model()[0, 0][0])
+        self.assertIn("X 32", tree.get_model()[0, 0][3])
+        self.click_position(tree, key, False)
+        self.assertEqual(read().positions, [{}])
+        self.assertEqual(view.anchors[key], initial)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plans.json"
+            maze.save_room_plans(path, {"A": maze.SavedRoomPlan(read())}, "A")
+            saved = maze.load_room_plans(path)[0]["A"].floors
+        tree, view, read, _ = self.editor(saved)
+        self.show_tree(tree)
+        self.assertEqual(view.anchors[key], initial)
+        self.click_position(tree, key, True)
+        self.assertEqual(view.anchors[key], (32, -25))
+        self.assertEqual(read().positions[0]["0"], (32, -25))
+
+    def test_position_switch_shared_by_both_stair_rows(self):
+        tree, view, read, _ = self.editor(maze.DesignedPlan([[], []], [{"stairs": [-24, 17]}, {}], []))
+        self.show_tree(tree)
+        self.click_position(tree, (1, "back"), False)
+        self.assertEqual(read().positions, [{}, {}])
+        self.click_position(tree, (0, "stairs"), True)
+        self.assertEqual(view.anchors[0, "stairs"], (-24, 17))
+        self.assertEqual(read().positions, [{"stairs": (-24, 17)}, {}])
+
+    def test_restore_rotated_exit_after_adding_floor(self):
+        tree, view, read, button = self.editor(maze.DesignedPlan([[]], [{}], [], False))
+        self.show_tree(tree)
+        view.select((0, "exit"))
+        button(maze.tr("Повернуть вправо на 90°", "Rotate right 90°")).clicked()
+        point = view.anchors[0, "exit"]
+        button(maze.tr("Случайная позиция", "Random position")).clicked()
+        button(maze.tr("Добавить этаж", "Add floor")).clicked()
+        self.click_position(tree, (1, "exit"), True)
+        self.assertEqual(read().positions, [{}, {"exit": point}])
+        self.assertEqual(read().facings, [{}, {"exit": "south"}])
+
+    def test_room_size_menu_in_tree(self):
+        rows = [("library", (9, 7), 1), ("bedroom", None, 1)]
+        tree, view, read, _ = self.editor(maze.DesignedPlan([rows], [{}], [], False))
+        from gi.repository import Gdk, Gtk
+        self.show_tree(tree)
+        column = tree.get_column(0)
+        library, bedroom = Gtk.TreePath((0, 0)), Gtk.TreePath((0, 1))
+        model = tree.get_model()
+        self.assertEqual(model[library][0], maze.ROOM_LABELS["library"].capitalize())
+        self.assertEqual(model[library][2], "9 × 7  ▾")
+        self.assertEqual(model[bedroom][2], "3 × 3")
+        area = tree.get_cell_area(library, column)
+        event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+        event.button = 1
+        event.x, event.y = area.x + area.width - 15, area.y + area.height / 2
+        with patch.object(Gtk.Menu, "popup_at_rect") as popup:
+            tree.row_activated(bedroom, column)
+            popup.assert_not_called()
+            tree.emit("button-press-event", event)
+            self.assertEqual(view.active, (0, "0"))
+            menu, = Gtk.Menu.get_for_attach_widget(tree)
+            choices = menu.get_children()
+            self.assertEqual([c.get_label() for c in choices if c.get_active()], ["9 × 7"])
+            before = view.footprints[view.active]
+            choices[1].activate()
+            menu.emit("selection-done")
+            self.assertEqual(read()[0][0], ("library", (5, 5), 1))
+            self.assertNotEqual(view.footprints[view.active], before)
+            self.assertEqual(model[library][2], "5 × 5  ▾")
+            tree.row_activated(library, column)
+            menu, = Gtk.Menu.get_for_attach_widget(tree)
+            menu.get_children()[0].activate()
+            menu.emit("selection-done")
+            self.assertEqual(read()[0], [("library", None, 1), rows[1]])
+            self.assertIn(maze.tr("Случайный", "Random"), model[library][2])
 
     def test_plan_tree_toolbar_uses_distinct_icons_in_one_row(self):
         tree, _, _, button = self.editor(self.plan())
