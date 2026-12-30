@@ -280,6 +280,27 @@ class SolutionTests(unittest.TestCase):
             self.assertEqual(cr.arc.call_count + cr.arc_negative.call_count, 1)
             cr.close_path.assert_called_once()
 
+    def test_straight_line_past_side_openings_and_narrowings(self):
+        cells = [(x, 0) for x in range(10)] + [(x, 1) for x in (2, 3, 4)] + [(x, -1) for x in (6, 7)]
+        blocks = {(x, -1, z): "stone" for x, z in cells}
+        regions = [("room", -2, 4, cells)]
+        markers = {"entrance": (0, 0.5, 0), "exit": (9, 0.5, 0)}
+        info = {}
+        check_route(blocks, regions, markers, {}, route_info=info)
+        line = info["solution_line"]
+        self.assertEqual(len(line), 10)
+        self.assertEqual({z for x, y, z, arrow in line}, {line[0][2]})
+
+    def test_shortest_route_avoids_extra_turns_towards_wider_areas(self):
+        cells = [(x, z) for x in range(9) for z in range(4)]
+        blocks = {(x, -1, z): "stone" for x, z in cells}
+        regions = [("room", -2, 4, cells)]
+        markers = {"entrance": (0, 0.5, 0), "exit": (8, 0.5, 3)}
+        path = solution_path(blocks, regions, markers)
+        directions = [(a-x, b-z) for (x, _, z), (a, _, b) in zip(path, path[1:])]
+        self.assertEqual(len(directions), 11)
+        self.assertEqual(sum(a != b for a, b in zip(directions, directions[1:])), 1)
+
     def test_even_passage_uses_axis_between_blocks(self):
         cells = [(x, z) for x in range(8) for z in range(4)]
         blocks = {(x, -1, z): "stone" for x, z in cells}

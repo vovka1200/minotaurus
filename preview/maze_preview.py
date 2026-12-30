@@ -878,27 +878,29 @@ def _route_costs(walkable):
 
 
 def _search_route(blocks, costs, start, end, tunnels, pickups):
-    # Minimise the number of pickups first, even if a tunnel is shorter.
-    first = start, False
-    queue = [(0, 0, first)]
+    # Prefer fewer pickups, then fewer steps, then fewer turns. Use proximity
+    # to the centre of a passage only to break ties between such routes.
+    first = start, False, (0, 0)
+    best = {first: (0, 0, 0, 0)}
+    queue = [(best[first], first)]
     previous = {first: None}
-    best = {first: (0, 0)}
 
-    def visit(step, count, distance):
-        if step not in best or (count, distance) < best[step]:
-            best[step] = count, distance
+    def visit(step, score):
+        if step not in best or score < best[step]:
+            best[step] = score
             previous[step] = state
-            heapq.heappush(queue, (count, distance, step))
+            heapq.heappush(queue, (score, step))
 
     while queue:
-        count, distance, state = heapq.heappop(queue)
-        if best[state] != (count, distance):
+        score, state = heapq.heappop(queue)
+        if best[state] != score:
             continue
-        current, carrying = state
+        count, distance, turns, cost = score
+        current, carrying, heading = state
         if current == end:
             path, chests = [], []
             while state:
-                pos, _ = state
+                pos = state[0]
                 state = previous[state]
                 if state and state[0] == pos:
                     chests.append(pickups[pos])
@@ -906,9 +908,10 @@ def _search_route(blocks, costs, start, end, tunnels, pickups):
                     path.append(pos)
             return path[::-1], chests[::-1]
         if not carrying and current in pickups:
-            visit((current, True), count + 1, distance)
+            visit((current, True, heading), (count + 1, distance, turns, cost))
         x, y, z = current
         for dx, dz in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            turn = heading != (dx, dz) and distance > 0
             for dy in (0, 1, -1):
                 step = x + dx, y + dy, z + dz
                 if step not in costs:
@@ -917,12 +920,12 @@ def _search_route(blocks, costs, start, end, tunnels, pickups):
                 entering = step in tunnels and current not in tunnels
                 if entering and not carrying:
                     continue
-                next_state = step, carrying and not entering
+                next_state = step, carrying and not entering, (dx, dz)
                 if dy:
                     a, b, c = current if dy > 0 else step
                     if not _route_clear(blocks.get((a, b + 2, c))):
                         continue
-                visit(next_state, count, distance + costs[step])
+                visit(next_state, (count, distance + 1, turns + turn, cost + costs[step]))
     return [], []
 
 
@@ -947,14 +950,16 @@ def _solution_line(path, regions, walkable):
         left, right = space(-1), space(1)
         return (right-left)/2 if abs(right-left) == 1 and max(left, right) < 3 else 0
 
-    # Ignore isolated openings in a side wall. Keep the two ends of each
-    # edge on the same axis, then intersect the offset legs at each corner.
+    # Shift to a shared passage axis only if it holds from corner to
+    # corner. Side openings must not move individual vertices.
     offsets = []
-    for p, q, direction in zip(path, path[1:], directions):
+    for direction, edges in groupby(directions):
         dx, dz = direction
-        shift = middle(p, direction)
-        distance = 0.24 + (shift if shift == middle(q, direction) else 0)
-        offsets.append((-dz*distance, dx*distance))
+        length = sum(1 for _ in edges)
+        leg = path[len(offsets):len(offsets)+length+1]
+        shifts = {middle(point, direction) for point in leg}
+        distance = 0.24 + (shifts.pop() if len(shifts) == 1 else 0)
+        offsets.extend([(-dz*distance, dx*distance)] * length)
 
     line = []
     columns = defaultdict(list)
@@ -967,7 +972,7 @@ def _solution_line(path, regions, walkable):
             # Join the outgoing and returning lanes across the turnaround.
             points = [(a, b), (c, d)]
         elif directions[after] == (dx, dz):
-            points = [((a+c)/2, (b+d)/2)]
+            points = [(a, b)]
         else:
             points = [(a+c, b+d)]
         for u, v in points:
