@@ -484,7 +484,7 @@ class FloorEditorTests(unittest.TestCase):
 
         def button(label):
             return next(w for w in children(pane) if isinstance(w, Gtk.Button)
-                        and label in (w.get_tooltip_text(), w.get_label()))
+                        and label in (w.get_tooltip_text(), w.get_label(), w.get_accessible().get_name()))
         return tree, view, read, button
 
     def test_stair_height_and_opening_follow_current_floor(self):
@@ -875,6 +875,30 @@ class FloorEditorTests(unittest.TestCase):
             self.assertIsNone(fallback.get_image())
             self.assertEqual(fallback.get_label(), add)
             fallback.destroy()
+
+    def test_preview_toolbar_uses_icon_toggles_in_one_row(self):
+        _, view, _, button = self.editor(self.plan())
+        from gi.repository import Gtk
+
+        bar = button(maze.tr("Сбросить вид", "Reset view")).get_parent()
+        self.assertEqual(bar.get_orientation(), Gtk.Orientation.HORIZONTAL)
+        self.assertEqual(button(maze.tr("Выделить помещения ▾", "Highlight rooms ▾")).get_parent(), bar)
+        for title in (maze.tr("Внутри", "Inside"), maze.tr("Освещение", "Lighting"),
+                      maze.tr("Монстры, ловушки и сундуки", "Mobs, traps and chests"),
+                      maze.tr("Путь решения", "Solution path")):
+            toggle = button(title)
+            self.assertEqual(toggle.get_parent(), bar)
+            self.assertIsInstance(toggle, Gtk.ToggleButton)
+            self.assertNotIsInstance(toggle, Gtk.CheckButton)
+            self.assertFalse(toggle.get_label())
+            self.assertIsNotNone(toggle.get_image())
+            self.assertIn(title, toggle.get_tooltip_text())
+        inside = button(maze.tr("Внутри", "Inside"))
+        for active in (False, True):
+            inside.set_active(active)
+            self.assertEqual(view.inside, active)
+            self.assertEqual(button(maze.tr("Освещение", "Lighting")).get_sensitive(), active)
+            self.assertEqual(button(maze.tr("Монстры, ловушки и сундуки", "Mobs, traps and chests")).get_sensitive(), active)
 
     def test_floor_preview_settings_survive_reopening_on_another_floor(self):
         settings = {}

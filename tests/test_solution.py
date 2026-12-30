@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import minotaurus as maze
-from preview.maze_preview import MazeView, add_highlight_controls, check_route, preview_data, solution_path, surface_blocks
+from preview.maze_preview import MazeView, PreviewPanel, check_route, preview_data, solution_path, surface_blocks
 
 
 class SolutionTests(unittest.TestCase):
@@ -136,14 +136,15 @@ class SolutionTests(unittest.TestCase):
             self.skipTest("GTK 3 unavailable")
         if not Gtk.init_check()[0]:
             self.skipTest("Display unavailable")
-        preview = Gtk.Box()
+        preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.addCleanup(preview.destroy)
         view = MazeView(Gtk.DrawingArea())
-        update, _ = add_highlight_controls(preview, view)
-        bar, warning = preview.get_children()
-        check = next(w for w in bar.get_children() if isinstance(w, Gtk.CheckButton))
+        panel = PreviewPanel(preview, view)
+        bar, warning, overlay, hint = preview.get_children()
+        check = next(w for w in bar.get_children() if isinstance(w, Gtk.ToggleButton)
+                     and w.get_accessible().get_name() == maze.tr("Путь решения", "Solution path"))
         view.solution_warning = "Missing trapdoor"
-        update({"warehouse": 1})
+        panel.update_types({"warehouse": 1})
         preview.show_all()
         self.assertTrue(check.get_sensitive())
         self.assertFalse(warning.get_visible())
@@ -154,7 +155,7 @@ class SolutionTests(unittest.TestCase):
         self.assertFalse(warning.get_visible())
         check.clicked()
         view.solution_warning = ""
-        update({"warehouse": 1})
+        panel.update_types({"warehouse": 1})
         self.assertFalse(warning.get_visible())
 
     def test_route_between_floors(self):

@@ -13155,6 +13155,7 @@ def _window_header(root):
                 " for supplies and equipment. If the plan includes a treasury, look for it on the last floor. Use the Statistics tab to "
                 "check item counts and the 3D preview to inspect individual chests and possible traps.")),
             (tr("3D-превью и статистика", "3D preview and statistics"), tr(
+                "Наведите указатель на значок над превью, чтобы узнать назначение кнопки. "
                 "Сдвигайте модель левой кнопкой мыши, вращайте правой. Сдвиг меняет точку вращения. Меняйте "
                 "масштаб колёсиком. Двойной щелчок левой кнопкой сбрасывает вид. В меню «Выделить помещения» "
                 "можно отметить несколько типов сразу. Зелёная стрелка показывает вход, оранжевая — выход, синяя "
@@ -13167,10 +13168,11 @@ def _window_header(root):
                 "с ним на складе. Если до лаза нет доступного склада с люком, появится предупреждение. Между "
                 "этажами стрелки указывают на проёмы лестниц. Подземелье открывается в режиме «Внутри». "
                 "При взгляде строго сверху срез на высоте двух блоков над полом показывает окна и проходы. "
-                "Включите «Освещение», чтобы увидеть свет от факелов и фонарей. Отметьте «Монстры, "
+                "В режиме «Внутри» включите «Освещение», чтобы увидеть свет от факелов и фонарей. Включите «Монстры, "
                 "ловушки и сундуки», чтобы найти ловушки и осмотреть добычу. Наведите указатель на сундук или "
                 "монстра для подробностей. Щелчок закрепляет подсказку, Esc закрывает её. На вкладке «Статистика» "
                 "нажмите заголовок столбца для сортировки.",
+                "Hover over an icon above the preview to see what it does. "
                 "Drag with the left mouse button to pan or the right button to rotate. Scroll to zoom. Select a "
                 "floor or highlight rooms to inspect the layout. Solution path checks the route from entrance to exit. "
                 "The translucent line runs just right of centre so you can see the return path. Each room has "
@@ -13179,7 +13181,7 @@ def _window_header(root):
                 "If a tunnel requires a trapdoor, a purple arrow marks the warehouse "
                 "chest. A warning appears if you cannot reach a trapdoor before the tunnel. Inside hides nearby "
                 "walls. From directly above, the cutaway shows windows and doorways two blocks above the floor. "
-                "Enable Mobs, traps and chests and hover over a marker to see details. Click to pin the tooltip "
+                "Turn on Inside to enable Lighting and Mobs, traps and chests. Hover over a marker to see details. Click to pin the tooltip "
                 "and press Esc to close it. Click a column heading in Statistics to sort.")),
             (tr("Установка", "Installation"), tr(
                 "Выберите папку мира кнопкой с иконкой папки. Если в ней нет файла <tt>level.dat</tt>, программа "
@@ -14560,7 +14562,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             store.clear()
             paths.clear()
             for level, entries in enumerate(floors):
-                append((level,), tr("Этаж {0}  ·  {1}", "Floor {0}  ·  {1}").format(level+1, len(entries)))
+                append((level,), tr("Этаж {0}", "Floor {0}").format(level+1))
                 if level:
                     stairs(level, level-1)
                 for i, room in enumerate(entries):

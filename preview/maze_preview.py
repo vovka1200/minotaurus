@@ -70,22 +70,37 @@ ROOM_NAMES = {
 }
 
 
-def add_highlight_controls(preview, view, selected=(), *, single_floor=False, show_solution=False):
+def _preview_toggle(icon, title, description):
     from gi.repository import Gtk
 
-    bar = Gtk.Box(spacing=10)
-    preview.pack_start(bar, False, False, 0)
+    button = Gtk.ToggleButton()
+    button.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
+    button.set_tooltip_text(f"{title}\n{description}")
+    button.get_accessible().set_name(title)
+    return button
+
+
+def add_highlight_controls(bar, warning, view, selected=(), *, single_floor=False, show_solution=False):
+    from gi.repository import Gtk, Pango
+
     floor = Gtk.ComboBoxText()
     floor.set_tooltip_text(tr("Выделить этаж. Остальные этажи останутся едва видны", "Highlight a floor and dim the others"))
     if not single_floor:
         bar.pack_start(floor, False, False, 0)
     menu = button_icon(Gtk.MenuButton(label=tr("Выделить помещения ▾", "Highlight rooms ▾")), "edit-select-all")
     bar.pack_start(menu, False, False, 0)
-    solution = Gtk.CheckButton(label=tr("Путь решения", "Solution path"))
+    title = tr("Снять выделение", "Clear highlights")
+    clear = Gtk.Button.new_from_icon_name("edit-clear-symbolic", Gtk.IconSize.BUTTON)
+    clear.set_tooltip_text(title)
+    clear.get_accessible().set_name(title)
+    bar.pack_start(clear, False, False, 0)
+    legend = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+    bar.pack_start(legend, True, True, 0)
+    solution = _preview_toggle(
+        "emoji-flags-symbolic", tr("Путь решения", "Solution path"),
+        tr("Проверить проходимость и показать путь от входа до выхода",
+           "Check whether the maze can be completed and show the route"))
     bar.pack_start(solution, False, False, 0)
-
-    warning = Gtk.Label(xalign=0, wrap=True, no_show_all=True)
-    preview.pack_start(warning, False, False, 0)
 
     def update_warning():
         message = view.solution_warning if view.show_solution else ""
@@ -97,19 +112,8 @@ def add_highlight_controls(preview, view, selected=(), *, single_floor=False, sh
         update_warning()
         view.redraw()
 
-    solution.set_tooltip_text(tr("Проверить проходимость и показать путь от входа до выхода",
-                                 "Check whether the maze can be completed and show the route"))
     solution.connect("toggled", toggle_solution)
     solution.set_active(show_solution)
-    legend = Gtk.Label(xalign=0, wrap=True)
-    bar.pack_start(legend, True, True, 0)
-    if single_floor:
-        title = tr("Вид сверху", "Top view")
-        top = button_icon(Gtk.Button(label=title, tooltip_text=title), "view-grid")
-        top.connect("clicked", lambda _: view.top_view())
-        bar.pack_end(top, False, False, 0)
-    clear = button_icon(Gtk.Button(label=tr("Снять выделение", "Clear highlights")), "edit-clear")
-    bar.pack_end(clear, False, False, 0)
     popup = Gtk.Popover.new(menu)
     menu.set_popover(popup)
     grid = Gtk.Grid(column_spacing=16, row_spacing=4, border_width=12)
@@ -122,6 +126,7 @@ def add_highlight_controls(preview, view, selected=(), *, single_floor=False, sh
     def refresh(*_):
         active = [k for k in get_highlights() if not single_floor or checks[k].get_sensitive()]
         legend.set_text(", ".join(ROOM_NAMES[kind] for kind in active))
+        legend.set_tooltip_text(legend.get_text() or None)
         clear.set_sensitive(bool(get_highlights()) or floor.get_active() > 0)
         view.highlight(active)
 
@@ -174,16 +179,19 @@ class PreviewPanel:
 
     def __init__(self, preview, view, highlights=(), *, single_floor=False, inside=True,
                  lighting=True, monsters=True, solution=False):
-        from gi.repository import Gtk
+        from gi.repository import GObject, Gtk
 
         self.view = view
         self.single_floor = single_floor
+        controls = Gtk.Box(spacing=5)
+        preview.pack_start(controls, False, False, 0)
+        warning = Gtk.Label(xalign=0, wrap=True, no_show_all=True)
+        preview.pack_start(warning, False, False, 0)
         self.update_types, self.get_highlights = add_highlight_controls(
-            preview, view, highlights, single_floor=single_floor, show_solution=solution)
+            controls, warning, view, highlights, single_floor=single_floor, show_solution=solution)
         self.overlay = Gtk.Overlay()
         view.attach(self.overlay)
         preview.pack_start(self.overlay, True, True, 0)
-        controls = Gtk.Box(spacing=8)
         hint = Gtk.Label(label=tr("ЛКМ — перенос · ПКМ — поворот · Колесо — масштаб",
                                   "Left drag to pan · Right drag to rotate · Scroll to zoom"),
                          xalign=0, wrap=True)
@@ -192,27 +200,34 @@ class PreviewPanel:
         reset = button_icon(Gtk.Button(label=tr("Сбросить вид", "Reset view")), "view-refresh")
         reset.connect("clicked", self.reset)
         controls.pack_end(reset, False, False, 0)
-        inside_check = self.inside = Gtk.CheckButton(label=tr("Внутри", "Inside"))
-        inside_check.set_tooltip_text(tr("Скрывать ближние стены, потолок при взгляде сверху и пол при взгляде снизу", "Hide nearby walls, the ceiling when looking down and the floor when looking up"))
-        inside_check.connect("toggled", lambda button: view.set_inside(button.get_active()))
-        lighting_check = Gtk.CheckButton(label=tr("Освещение", "Lighting"))
-        lighting_check.set_tooltip_text(tr("Показать свет от окон, фонарей, факелов и других источников внутри помещений", "Show light from windows, lanterns, torches and other sources"))
-        lighting_check.set_sensitive(False)
-        inside_check.connect("toggled", lambda button: lighting_check.set_sensitive(button.get_active()))
-        lighting_check.connect("toggled", lambda button: view.set_lighting(button.get_active()))
-        show_monsters = Gtk.CheckButton(label=tr("Монстры, ловушки и сундуки", "Mobs, traps and chests"))
-        show_monsters.set_tooltip_text(tr("Выделить монстров, ловушки и сундуки. Без сида показаны возможные места плит", "Highlight mobs, traps and chests. Without a seed, trap locations are approximate."))
-        show_monsters.set_sensitive(False)
-        inside_check.connect("toggled", lambda button: show_monsters.set_sensitive(button.get_active()))
-        show_monsters.connect("toggled", lambda button: view.set_monsters(button.get_active()))
-        controls.pack_start(inside_check, False, False, 0)
-        controls.pack_start(lighting_check, False, False, 0)
-        controls.pack_start(show_monsters, False, False, 0)
-        preview.pack_end(controls, False, False, 0)
         if single_floor:
-            inside_check.set_active(inside)
-            lighting_check.set_active(lighting)
-            show_monsters.set_active(monsters)
+            title = tr("Вид сверху", "Top view")
+            top = button_icon(Gtk.Button(label=title, tooltip_text=title), "view-grid")
+            top.connect("clicked", lambda _: view.top_view())
+            controls.pack_end(top, False, False, 0)
+        self.inside = _preview_toggle(
+            "view-reveal-symbolic", tr("Внутри", "Inside"),
+            tr("Скрывать ближние стены, потолок при взгляде сверху и пол при взгляде снизу",
+               "Hide nearby walls, the ceiling when looking down and the floor when looking up"))
+        lighting_button = _preview_toggle(
+            "display-brightness-symbolic", tr("Освещение", "Lighting"),
+            tr("Показать свет от окон, фонарей, факелов и других источников внутри помещений",
+               "Show light from windows, lanterns, torches and other sources"))
+        monsters_button = _preview_toggle(
+            "face-devilish-symbolic", tr("Монстры, ловушки и сундуки", "Mobs, traps and chests"),
+            tr("Выделить монстров, ловушки и сундуки. Без сида показаны возможные места плит",
+               "Highlight mobs, traps and chests. Without a seed, trap locations are approximate."))
+        self.inside.connect("toggled", lambda button: view.set_inside(button.get_active()))
+        lighting_button.connect("toggled", lambda button: view.set_lighting(button.get_active()))
+        monsters_button.connect("toggled", lambda button: view.set_monsters(button.get_active()))
+        controls.pack_start(self.inside, False, False, 0)
+        for button in (lighting_button, monsters_button):
+            self.inside.bind_property("active", button, "sensitive", GObject.BindingFlags.SYNC_CREATE)
+            controls.pack_start(button, False, False, 0)
+        if single_floor:
+            self.inside.set_active(inside)
+            lighting_button.set_active(lighting)
+            monsters_button.set_active(monsters)
 
     def get_settings(self):
         return dict(inside=self.view.inside, lighting=self.view.lighting, monsters=self.view.monsters,

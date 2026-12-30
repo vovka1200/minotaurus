@@ -97,6 +97,8 @@ For manual installation, copy the entire `dist/minotaurus` folder into your worl
 
 ## Explore the preview
 
+Hover over an icon in the toolbar above the preview to see its name and function. Turn on **Inside** to enable **Lighting** and **Mobs, traps and chests**.
+
 | Control | Action |
 | --- | --- |
 | Left drag / right drag | Pan / rotate |
