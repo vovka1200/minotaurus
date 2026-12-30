@@ -338,7 +338,7 @@ class MinotaurTests(unittest.TestCase):
             self.assertGreaterEqual(min((x-u)**2 + (z-v)**2 for (x, z), (u, v) in combinations(points, 2)), 25)
 
     def test_lichen_on_inner_perimeter_follows_wall_cut(self):
-        from preview.maze_preview import surface_blocks
+        from preview.maze_preview import ABOVE_PLAN, surface_blocks
 
         cells = [(x, z) for x in range(1, 43) for z in range(-21, 21)]
         for dungeon in (False, True):
@@ -347,6 +347,7 @@ class MinotaurTests(unittest.TestCase):
             surface_blocks(lines, "", [(maze.MINOTAUR_YARD, -2, 5, cells)], inside=inside)
             sides = set()
             for mask, rooms in inside.items():
+                mask &= ~ABOVE_PLAN
                 for x, y, z, _, _, material in rooms[maze.MINOTAUR_YARD]:
                     if material != "glow_lichen" or not mask:
                         continue

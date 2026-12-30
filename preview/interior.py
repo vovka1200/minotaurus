@@ -35,9 +35,9 @@ DYE_COLORS = {
 }
 
 
-def box(x, y, z, width, height, depth, color=None, *, emissive=False):
+def box(x, y, z, width, height, depth, color=None, *, emissive=False, faces=63):
     """Centre relative to the bottom centre of the anchor cell, in pixels."""
-    mask = BOX | 63 | ((width-1) << 6) | ((height-1) << 11) | ((depth-1) << 16)
+    mask = BOX | faces | ((width-1) << 6) | ((height-1) << 11) | ((depth-1) << 16)
     if emissive:
         mask |= EMISSIVE
     return x/16, y/16-0.5, z/16, mask, color
@@ -46,10 +46,10 @@ def box(x, y, z, width, height, depth, color=None, *, emissive=False):
 def oriented(facing):
     dx, dz = DIRECTIONS[facing]
 
-    def part(u, y, v, w, h, d, color=None, *, emissive=False):
+    def part(u, y, v, w, h, d, color=None, *, emissive=False, faces=63):
         if dx:
             w, d = d, w
-        return box(u*dz+v*dx, y, v*dz-u*dx, w, h, d, color, emissive=emissive)
+        return box(u*dz+v*dx, y, v*dz-u*dx, w, h, d, color, emissive=emissive, faces=faces)
 
     return part
 
@@ -606,8 +606,11 @@ def block_parts(material, state):
     elif material == "flower_pot" or material.startswith("potted_"):
         yield from pot_parts(None if material == "flower_pot" else material.removeprefix("potted_"))
     elif material == "decorated_pot":
-        yield box(0, 6.5, 0, 14, 13, 14, (161, 82, 57))
-        yield box(0, 14.5, 0, 8, 3, 8, (111, 58, 42))
+        # The neck and flared lip sit above the full-height body.
+        yield box(0, 8, 0, 14, 16, 14, material, faces=15)
+        yield box(0, 8, 0, 14, 16, 14, "decorated_pot_base", faces=48)
+        yield box(0, 16.5, 0, 6, 1, 6, "decorated_pot_neck", faces=15)
+        yield box(0, 18.5, 0, 8, 3, 8, "decorated_pot_neck")
     elif material == "lectern":
         yield part(0, 1, 0, 16, 2, 16, WOOD)
         yield part(0, 8, 0, 8, 12, 8, WOOD)
@@ -665,17 +668,8 @@ def block_parts(material, state):
     elif material == "glow_lichen":
         for side in DIRECTIONS:
             if side + "=true" in state:
-                patch = oriented(side)
-                if resources.pixels("block/glow_lichen"):
-                    # Только лицевая плоскость, на 0,1 пикселя перед кладкой.
-                    x, y, z, mask, tint = patch(0, 8, 8.4, 16, 16, 1, material, emissive=True)
-                    front = {"east": 2, "west": 1, "south": 8, "north": 4}[side]
-                    yield x, y, z, (mask & ~63) | front, tint
-                    continue
-                # Ветви соседних пятен сходятся на границах блоков.
-                for u, y, w, h in ((-4, 9, 8, 4), (3, 7, 10, 3), (-1, 13, 3, 6),
-                                   (0, 3, 3, 6), (4, 11, 3, 2), (-5, 4, 2, 2)):
-                    yield patch(u, y, 7.5, w, h, 1, (116, 164, 146), emissive=True)
+                # Only the face 0.1 pixel in front of the supporting wall.
+                yield oriented(side)(0, 8, 8.4, 16, 16, 1, material, emissive=True, faces=WALL[side])
     elif material == "ladder":
         for u in (-6, 6):
             yield part(u, 8, -7, 2, 16, 2, WOOD)

@@ -25,10 +25,14 @@ def emission(material, state):
     return SOURCES.get(material, 0)
 
 
-def room_light(blocks, occupied, sources, cells, bottom, top):
+def room_light(blocks, occupied, sources, cells, bottom, top, *, daylight=()):
     """Flood air and transparent cells. Solid surfaces receive but stop light."""
     footprint = set(map(tuple, cells))
     levels = {p: sources[p] for p in occupied if p in sources}
+    # Open parts of a courtyard admit daylight sideways under a partial overhang.
+    for x, z in daylight:
+        for y in range(bottom+1, top+1):
+            levels[x, y, z] = OUTDOORS
     if not levels:
         return levels
     queue = deque(levels)

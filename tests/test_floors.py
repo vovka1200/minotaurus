@@ -696,7 +696,7 @@ class ArmorLootTests(unittest.TestCase):
 
 
 class GuiSettingsTests(unittest.TestCase):
-    def test_save_selected_plan_before_generation(self):
+    def gui_modules(self):
         try:
             import gi
             gi.require_version("Gtk", "3.0")
@@ -707,26 +707,243 @@ class GuiSettingsTests(unittest.TestCase):
         if not Gtk.init_check()[0]:
             self.skipTest("Нужен дисплей")
 
-        def widgets(parent):
-            yield parent
-            if isinstance(parent, Gtk.Container):
-                for child in parent.get_children():
-                    yield from widgets(child)
+        return GLib, Gtk
 
+    def widgets(self, parent):
+        from gi.repository import Gtk
+
+        yield parent
+        if isinstance(parent, Gtk.Container):
+            for child in parent.get_children():
+                yield from self.widgets(child)
+
+    def test_inline_controls_follow_settings(self):
+        GLib, Gtk = self.gui_modules()
+        windows = []
+
+        def labels(control):
+            field = control.get_parent()
+            result = []
+            for child in field.get_children():
+                if isinstance(child, Gtk.Label):
+                    self.assertTrue(field.get_overlay_pass_through(child))
+                    result.append(child.get_text())
+            return result
+
+        def run():
+            root, = windows
+            try:
+                controls = {w.get_accessible().get_name(): w for w in self.widgets(root)
+                            if isinstance(w, (Gtk.ComboBoxText, Gtk.Scale, Gtk.Switch))}
+                entries = {w.get_accessible().get_name(): w for w in self.widgets(root)
+                           if isinstance(w, Gtk.Entry)}
+                floors = controls["Этажей"]
+                rooms = controls["Минимум комнат"]
+                floors.set_value(maze.GUI_MAX_FLOORS)
+                self.assertIn("Минимум комнат · всего 109", labels(rooms))
+                rooms.set_value(109)
+                floors.set_value(1)
+                self.assertEqual(entries["Минимум комнат"].get_text(), "30")
+                fill = controls["Заполнять"]
+                fill.set_value(maze.FILL_TO_GROUND)
+                self.assertEqual(entries["Заполнять"].get_text(), "до земли")
+                self.assertEqual(labels(controls["Тип"]), ["Тип"])
+                controls["Тип"].set_active_id("dungeon")
+                self.assertFalse(fill.is_sensitive())
+                modes = {w.get_label(): w for w in self.widgets(root)
+                         if isinstance(w, Gtk.RadioButton) and w.get_label() in maze.DIFFICULTIES.values()}
+                self.assertEqual(set(modes), set(maze.DIFFICULTIES.values()))
+                self.assertTrue(modes["Легко"].get_active())
+                self.assertFalse(modes["Сложно"].is_sensitive())
+                controls["Добавить монстров"].set_active(True)
+                self.assertTrue(modes["Сложно"].is_sensitive())
+                modes["Сложно"].clicked()
+                self.assertEqual([k for k, v in modes.items() if v.get_active()], ["Сложно"])
+                controls["Добавить монстров"].set_active(False)
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"):
+            path = Path(folder) / "minotaurus/settings.json"
+            maze._save_config(path, {"difficulty": "easy"})
+            maze.run_gui()
+            self.assertEqual(maze._load_gui_settings(path)["difficulty"], "hard")
+
+    def test_settings_history_groups_related_changes_and_restores_plan_overrides(self):
+        GLib, Gtk = self.gui_modules()
+        from gi.repository import Gdk
+        windows = []
+
+        def run():
+            root, = windows
+            try:
+                widgets = list(self.widgets(root))
+                controls = {w.get_accessible().get_name(): w for w in widgets
+                            if isinstance(w, (Gtk.Button, Gtk.ComboBoxText, Gtk.Scale, Gtk.Switch))}
+                entries = {w.get_accessible().get_name(): w for w in widgets if isinstance(w, Gtk.Entry)}
+                undo, redo = controls["Отменить действие"], controls["Повторить действие"]
+                floors, rooms = controls["Этажей"], controls["Минимум комнат"]
+                manual = next(w for w in widgets if isinstance(w, Gtk.RadioButton) and w.get_label() == "План")
+                seed, selector = entries["Seed"], controls["Выбор плана"]
+                structure, color = controls["Тип"], controls["Цвет декора"]
+                self.assertFalse(undo.get_sensitive() or redo.get_sensitive())
+                floors.set_value(1)
+                self.assertEqual(rooms.get_value(), maze.gui_room_limit(1))
+                undo.clicked()
+                self.assertEqual((floors.get_value(), rooms.get_value()), (maze.GUI_MAX_FLOORS, 109))
+                self.assertFalse(undo.get_sensitive())
+                seed.set_text("7")
+                seed.set_text("73")
+                self.assertFalse(redo.get_sensitive())
+                manual.clicked()
+                self.assertEqual(seed.get_text(), "11")
+                structure.set_active_id("dungeon")
+                selector.set_active_id("B")
+                self.assertEqual((seed.get_text(), color.get_active_id()), ("22", "blue"))
+                undo.clicked()
+                self.assertEqual((selector.get_active_id(), seed.get_text(), color.get_active_id()), ("A", "11", "red"))
+                self.assertEqual(structure.get_active_id(), "dungeon")
+                undo.clicked()
+                self.assertEqual(structure.get_active_id(), "castle")
+                undo.clicked()
+                self.assertFalse(manual.get_active())
+                self.assertEqual(seed.get_text(), "73")
+                event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+                event.state = Gdk.ModifierType.CONTROL_MASK
+                event.keyval = Gdk.KEY_Cyrillic_ya
+                self.assertTrue(root.emit("key-press-event", event))
+                self.assertEqual(seed.get_text(), "42")
+                self.assertFalse(undo.get_sensitive())
+                for _ in range(4):
+                    redo.clicked()
+                self.assertTrue(manual.get_active())
+                self.assertEqual((selector.get_active_id(), seed.get_text(), color.get_active_id()), ("B", "22", "blue"))
+                self.assertFalse(redo.get_sensitive())
+                controls["Добавить монстров"].set_active(True)
+                hard = next(w for w in widgets if isinstance(w, Gtk.RadioButton) and w.get_label() == "Сложно")
+                hard.clicked()
+                undo.clicked()
+                self.assertFalse(hard.get_active())
+                self.assertTrue(controls["Добавить монстров"].get_active())
+                undo.clicked()
+                self.assertFalse(controls["Добавить монстров"].get_active())
+                entries["Папка мира"].set_text("world")
+                undo.clicked()
+                self.assertEqual(entries["Папка мира"].get_text(), "")
+                self.assertFalse(hard.get_active())
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"):
+            config = Path(folder) / "minotaurus"
+            maze._save_config(config / "settings.json", {"floors": maze.GUI_MAX_FLOORS, "rooms": 109, "seed": "42"})
+            plans = {"A": maze.SavedRoomPlan([[]], seed=11, color="red"),
+                     "B": maze.SavedRoomPlan([[]], seed=22, color="blue")}
+            maze.save_room_plans(config / "room-plan.json", plans, "A")
+            maze.run_gui()
+            self.assertEqual(maze._load_gui_settings(config / "settings.json")["plan_structures"], {"A": "dungeon"})
+            self.assertEqual(maze.load_room_plans(config / "room-plan.json")[1], "B")
+
+    def test_language_switch_preserves_plan_and_updates_existing_widgets(self):
+        import os
+        from preview.maze_preview import MARKER_STYLES, ROOM_NAMES
+
+        GLib, Gtk = self.gui_modules()
+        windows = []
+        name = "План 1"
+
+        def run():
+            root, = windows
+            try:
+                picker = next(w for w in root.get_titlebar().get_children() if isinstance(w, Gtk.ComboBox))
+                self.assertEqual([(row[0], row[2]) for row in picker.get_model()],
+                                 [("ru", "Русский"), ("en", "English")])
+                self.assertTrue(all(row[1] for row in picker.get_model()))
+                controls = {w.get_accessible().get_name(): w for w in self.widgets(root)
+                            if isinstance(w, (Gtk.ComboBoxText, Gtk.Entry))}
+                seed = controls["Seed"]
+                seed.set_text("12345")
+                controls["Цвет декора"].set_active_id("blue")
+                layout = root.get_child()
+                toolbar = layout.get_child_at(0, 0)
+                self.assertIsInstance(layout.get_child_at(0, 1), Gtk.ScrolledWindow)
+                self.assertIsInstance(layout.get_child_at(1, 0), Gtk.Notebook)
+                actions = [w for w in toolbar if isinstance(w, Gtk.Button)]
+                self.assertTrue(all(w.get_image() and not w.get_label() for w in actions))
+                self.assertEqual([w.get_sensitive() for w in actions], [True, False, False, False, True, False])
+                export_icon, _ = actions[3].get_image().get_icon_name()
+                theme = Gtk.IconTheme.get_default()
+                archive_icon = "org.gnome.ArchiveManager-symbolic"
+                expected_icon = archive_icon if theme.has_icon(archive_icon) else "package-x-generic-symbolic"
+                self.assertEqual(export_icon, expected_icon)
+                info = theme.lookup_icon(export_icon, 16, 0)
+                self.assertIsNotNone(info)
+                _, symbolic = info.load_symbolic_for_context(actions[3].get_style_context())
+                self.assertTrue(symbolic)
+                picker.set_active_id("en")
+                self.assertEqual([w.get_tooltip_text() for w in actions],
+                                 ["Generate", "Stop", "Install", "Export to ZIP",
+                                  "Undo (Ctrl+Z)", "Redo (Ctrl+Shift+Z / Ctrl+Y)"])
+                self.assertEqual([w.get_accessible().get_name() for w in actions],
+                                 ["Generate", "Stop", "Install", "Export to ZIP", "Undo", "Redo"])
+                self.assertEqual(picker.get_tooltip_text(), "Interface language")
+                self.assertEqual(controls["Выбор плана"].get_active_id(), name)
+                self.assertEqual(controls["Цвет декора"].get_active_text(), "Blue")
+                self.assertEqual(controls["Заполнять"].get_text(), "to ground")
+                self.assertEqual(seed.get_text(), "12345")
+                self.assertEqual(maze.MONSTER_LABELS["zombie"], "Zombie")
+                self.assertEqual(MARKER_STYLES["entrance"][0], "Entrance")
+                self.assertEqual(ROOM_NAMES["bedroom"], "Bedroom")
+                self.assertEqual(os.environ["MINOTAURUS_GUI_LANGUAGE"], "en")
+                picker.set_active_id("ru")
+                self.assertEqual([w.get_tooltip_text() for w in actions],
+                                 ["Генерировать", "Остановить", "Инсталлировать", "Экспортировать в ZIP",
+                                  "Отменить действие (Ctrl+Z)", "Повторить действие (Ctrl+Shift+Z / Ctrl+Y)"])
+                self.assertEqual(controls["Цвет декора"].get_active_text(), "Синий")
+                self.assertEqual(seed.get_text(), "12345")
+                picker.set_active_id("en")
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ), \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"):
+            config = Path(folder) / "minotaurus"
+            maze._save_config(config / "settings.json", {"manual": True, "fill_under": maze.FILL_TO_GROUND})
+            plan = maze.SavedRoomPlan([[("bedroom", None, 1)]], seed=73)
+            maze.save_room_plans(config / "room-plan.json", {name: plan}, name)
+            original = maze.tr("ru", "en")
+            try:
+                maze.localization.set_language("ru")
+                maze.run_gui()
+                self.assertEqual(json.loads((config / "settings.json").read_text())["language"], "en")
+            finally:
+                maze.localization.set_language(original)
+
+    def test_save_selected_plan_before_generation(self):
+        GLib, Gtk = self.gui_modules()
         name = "План 3"
         old = maze.SavedRoomPlan([[("bedroom", None, 1)]])
         new = maze.SavedRoomPlan([[("library", None, 1)], [("warehouse", None, 1)]],
                                  seed=73, color="pink", structure="dungeon", stairs="oak")
 
-        def edit(gtk, root, plan, title, seed, appearance, save):
+        def edit(gtk, root, plan, title, seed, appearance, save, preview_settings):
+            preview_settings["lighting"] = False
             save(title, new)
 
         def run():
             root, = windows
             try:
-                buttons = [w for w in widgets(root) if isinstance(w, Gtk.Button)]
+                buttons = [w for w in self.widgets(root) if isinstance(w, Gtk.Button)]
                 next(b for b in buttons if b.get_tooltip_text() == "Редактировать план").clicked()
-                next(b for b in buttons if b.get_label() == "Генерировать").clicked()
+                next(b for b in buttons if b.get_tooltip_text() == "Генерировать").clicked()
             finally:
                 root.destroy()
 
@@ -738,18 +955,86 @@ class GuiSettingsTests(unittest.TestCase):
                 patch.object(maze, "edit_room_plan", edit), \
                 patch.object(maze, "_start_gui_build", side_effect=OSError) as start:
             config = Path(folder) / "minotaurus"
-            maze._save_config(config / "settings.json", {"manual": True})
+            maze._save_config(config / "settings.json", {"manual": True, "highlights": ["bedroom"],
+                                                        "monsters": True, "difficulty": "hard",
+                                                        "plan_preview": {"highlights": ["library"]}})
             path = config / "room-plan.json"
             maze.save_room_plans(path, {name: old, "Другой": old}, name)
             maze.run_gui()
+            settings = maze._load_gui_settings(config / "settings.json")
+            self.assertEqual(settings["plan_preview"], {"highlights": ["library"], "lighting": False})
+            self.assertEqual(settings["highlights"], ["bedroom"])
             plans, selected = maze.load_room_plans(path)
             self.assertEqual((list(plans), selected), ([name, "Другой"], name))
             command, = start.call_args.args
+            self.assertEqual(command[command.index("--difficulty") + 1], "hard")
             self.assertEqual(json.loads(command[command.index("--room-plan") + 1]),
                              json.loads(json.dumps(new.floors)))
             for key in ("seed", *maze.APPEARANCE_FIELDS):
                 flag = "--" + key.replace("_", "-")
                 self.assertEqual(command[command.index(flag) + 1], str(getattr(new, key)))
+
+    def test_save_and_cancel_keep_plan_editor_open(self):
+        GLib, Gtk = self.gui_modules()
+        windows, states = [], []
+
+        def respond(dialog):
+            widgets = list(self.widgets(dialog.get_content_area()))
+            title, seed = [w for w in widgets if isinstance(w, Gtk.Entry)][:2]
+            structure = next(w for w in widgets if isinstance(w, Gtk.ComboBoxText))
+            tree = next(w for w in widgets if isinstance(w, Gtk.TreeView))
+            add = next(w for w in widgets if isinstance(w, Gtk.Button)
+                       and w.get_tooltip_text() == maze.tr("Добавить этаж", "Add floor"))
+            states.append((title.get_text(), seed.get_text(), structure.get_active_id(), len(tree.get_model())))
+            step = len(states)
+            if step == 1:
+                title.set_text("Draft")
+                add.clicked()
+                return Gtk.ResponseType.CANCEL
+            if step == 2:
+                title.set_text("First")
+                seed.set_text("73")
+                structure.set_active_id("dungeon")
+                add.clicked()
+            elif step == 3:
+                title.set_text("Other")  # Duplicate name, keep the previous save.
+                seed.set_text("42")
+                structure.set_active_id("castle")
+            elif step == 4:
+                return Gtk.ResponseType.CANCEL
+            elif step == 5:
+                title.set_text("Renamed")
+            elif step == 6:
+                seed.set_text("81")
+            else:
+                return Gtk.ResponseType.DELETE_EVENT
+            return Gtk.ResponseType.ACCEPT
+
+        def run():
+            root, = windows
+            try:
+                next(w for w in self.widgets(root) if isinstance(w, Gtk.Button)
+                     and w.get_tooltip_text() == maze.tr("Создать план", "Create plan")).clicked()
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"), \
+                patch.object(Gtk.Dialog, "run", respond), patch.object(maze, "initial_room_plan", return_value=[[]]):
+            config = Path(folder) / "minotaurus"
+            maze._save_config(config / "settings.json", {"manual": True})
+            path = config / "room-plan.json"
+            maze.save_room_plans(path, {"Other": maze.SavedRoomPlan([[]])}, "Other")
+            maze.run_gui()
+            self.assertEqual(len(states), 7)
+            self.assertEqual(states[0], states[1])
+            self.assertEqual(states[4], ("First", "73", "dungeon", 2))
+            self.assertEqual(states[-1], ("Renamed", "81", "dungeon", 2))
+            plans, selected = maze.load_room_plans(path)
+            self.assertEqual((set(plans), selected), ({"Other", "Renamed"}, "Renamed"))
+            self.assertEqual(plans[selected].seed, 81)
 
     def test_large_room_slider_values(self):
         with TemporaryDirectory() as folder:
@@ -790,6 +1075,8 @@ class GuiSettingsTests(unittest.TestCase):
             for key, (_, choices) in maze.APPEARANCE_FIELDS.items():
                 settings[key] = list(choices)[-1]
             settings["plan_structures"] = {"План 1": "castle", "План 2": "dungeon"}
+            settings["plan_preview"] = dict(inside=False, lighting=True, monsters=False,
+                                            solution=True, highlights=["library", "bedroom"])
             for seed in ("", "-17"):
                 settings["seed"] = seed
                 maze._save_config(path, settings)
@@ -804,7 +1091,8 @@ class GuiSettingsTests(unittest.TestCase):
                 self.assertEqual(maze._load_gui_settings(path), defaults)
             maze._save_config(path, dict(floors=1, rooms=60, manual="false", seed="bad",
                                          world=None, wall=[], wood="unknown", roof_exit=True,
-                                         plan_structures={"План": "unknown", "План 2": []}))
+                                         plan_structures={"План": "unknown", "План 2": []},
+                                         plan_preview=dict(inside="false", solution=1, highlights=[None])))
             self.assertEqual(maze._load_gui_settings(path), dict(defaults, floors=1, roof_exit=True))
 
 
@@ -1861,13 +2149,36 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(all(set(data[3::4]) == {0, 255} for data in sprites))
         self.assertNotEqual(sprites[-1], sprites[-2])
 
+    def test_cobweb_texture_and_light(self):
+        from preview import resources
+        from preview.maze_preview import MazeView, PLANT_IDS, plant_pixels
+
+        with patch.object(resources, "pixels", return_value=()):
+            web = plant_pixels("cobweb")
+        self.assertEqual(len(web), 16*16*4)
+        self.assertEqual(set(web[3::4]), {0, 255})
+        self.assertGreater(web[3::4].count(0), 128)
+        self.assertGreater(len({web[i:i+3] for i in range(0, len(web), 4) if web[i+3]}), 1)
+        with patch.object(resources, "pixels", return_value=((10, 20, 30),) + (None,)*255) as pixels:
+            self.assertEqual(plant_pixels("cobweb"), bytes((10, 20, 30, 255)) + bytes(255*4))
+            pixels.assert_called_once_with("block/cobweb")
+
+        section = MazeView.prepare_sections({0: {"bedroom": [
+            (x, 3, 0, 31, light, "cobweb") for x, light in enumerate((0, 14))
+        ]}})[0]
+        dark, warm = section.lit[0]
+        self.assertEqual(dark[:3], (0, 3, 0))
+        self.assertEqual(dark[-1], PLANT_IDS["cobweb"])
+        self.assertLess(dark[4][0], warm[4][0])
+        self.assertGreater(warm[4][0], warm[4][2])
+
     def test_installed_preview_resources(self):
         from preview import resources
         from preview.interior import block_parts, frame_parts
-        from preview.maze_preview import block_texture, GAME_TILES, CUTOUTS
+        from preview.maze_preview import block_texture, CUTOUTS
 
         self.assertEqual(resources.VERSION, maze.MC_VERSION)
-        if not GAME_TILES:
+        if resources.archive() is None:
             self.skipTest("Local vanilla resources unavailable")
         self.assertIn(block_texture("glass"), CUTOUTS)
         for suffix in ("button", "shelf", "pressure_plate"):
@@ -2048,12 +2359,27 @@ class PreviewTests(unittest.TestCase):
             y = -2 * h if dungeon else 0
             stairs = [dict(type=kind, face="east", origin=(10 * i, 0), y=y + i * h, dungeon=dungeon)
                       for i, kind in enumerate(maze.SPIRAL_STAIRCASE_TYPES)]
-            lower, upper = ("entrance", "exit") if dungeon else ("exit", "entrance")
+            lower, upper = ("stair_exit", "stair_entrance") if dungeon else ("stair_entrance", "stair_exit")
             self.assertEqual(maze._stair_markers(stairs), {
                 y: {lower: (1, y + 0.5, 0.5)},
                 y + h: {upper: (1, y + h + 0.5, 0.5), lower: (11, y + h + 0.5, 0.5)},
                 y + 2*h: {upper: (12.5, y + 2*h + 0.5, -1)},
             })
+
+    def test_stair_labels_show_destination_and_stair_number(self):
+        from preview.maze_preview import MazeView
+
+        for step in (maze.FLOOR_HEIGHT, -maze.FLOOR_HEIGHT):
+            view = MazeView.__new__(MazeView)
+            view.floors = {2*step: {}, 0: {}, step: {}}
+            view.update_sections = view.recenter = view.redraw = Mock()
+            view.set_floor(step)
+            cr = Mock()
+            cr.text_extents.return_value = (0, 0, 120, 14, 120, 0)
+            view.draw_marker(cr, "stair_exit", 250, 150, 500, 300)
+            cr.show_text.assert_called_with(maze.tr("Выход на 1-й этаж", "Exit to floor 1"))
+            view.draw_marker(cr, "stair_entrance:2", 250, 150, 500, 300)
+            cr.show_text.assert_called_with(maze.tr("Выход на 3-й этаж · №2", "Exit to floor 3 · #2"))
 
     def test_floor_preview_replaces_global_exit_with_stair(self):
         from preview.maze_preview import MazeView
@@ -2066,12 +2392,13 @@ class PreviewTests(unittest.TestCase):
         model = view.prepare_blocks([(0, 0, 0, 31, "stone"), (4, 7, 4, 31, "stone")])
         markers = {"entrance": (1, 0.5, 1), "exit": (3, 7.5, 3)}
         view.set_prepared(model, markers, floors={0: {}, 7: {}},
-                          stair_markers={"0": {"exit": (2, 0.5, 2)}})
+                          stair_markers={"0": {"stair_entrance": (2, 0.5, 2)}})
         for floor in (None, 0, None):
             view.set_floor(floor)
             view.draw_labels(view.area, Mock())
         calls = view.draw_marker.call_args_list
-        self.assertEqual([call.args[1] for call in calls], ["entrance", "exit"] * 3)
+        self.assertEqual([call.args[1] for call in calls],
+                         ["entrance", "exit", "entrance", "stair_entrance", "entrance", "exit"])
         self.assertNotEqual(calls[1].args[2:4], calls[3].args[2:4])
         self.assertEqual(calls[1].args[2:4], calls[5].args[2:4])
 
@@ -2170,14 +2497,213 @@ class PreviewTests(unittest.TestCase):
         self.assertIn((2, 4, 2), below)
         self.assertEqual(min(round(y) for x, y, z in below), 0)
         overhead = positions(math.pi/4, math.pi/2)
-        self.assertIn((4, 2, 2), overhead)
-        self.assertIn((2, 2, 4), overhead)
+        self.assertNotIn((4, 2, 2), overhead)
+        self.assertNotIn((2, 2, 4), overhead)
+        self.assertTrue(overhead[4, 1, 2] & 16)
+        self.assertTrue(overhead[2, 1, 4] & 16)
+        self.assertIn((2, 0, 3), overhead)
+        self.assertEqual(positions(0, math.pi/4), above)
         view.set_inside(False)
         self.assertEqual((view.blocks, view.selected), original)
 
+    def test_top_inside_slice_opens_door_and_preserves_threshold(self):
+        from preview.floor_view import FloorView
+        from preview.maze_preview import surface_blocks
+
+        cells = list(product(range(5), repeat=2))
+        commands = ["fill ~ ~-9 ~ ~4 ~-3 ~4 stone_bricks",
+                    "fill ~1 ~-7 ~1 ~3 ~-4 ~3 air",
+                    "fill ~2 ~-7 ~ ~2 ~-6 ~ air",
+                    "fill ~1 ~-7 ~4 ~2 ~-6 ~4 air",
+                    "setblock ~2 ~-7 ~2 chest",
+                    "fill ~4 ~-6 ~2 ~4 ~-5 ~2 iron_bars"]
+        inside = {}
+        blocks = surface_blocks(commands, "", [("warehouse", -9, -3, cells)], inside=inside)
+        view = FloorView.__new__(FloorView)
+        view.area = Mock()
+        view.room_buttons = {}
+        passages = {"warehouse": [(0, (2, -6.5, 0), (0, -1), "entrance"),
+                                  (0, (1.5, -6.5, 4), (0, 1), "exit")]}
+        view.set_prepared(view.prepare_blocks(blocks), sections=view.prepare_sections(inside), passages=passages)
+        view.set_floor(0)
+        view.set_inside(True)
+        view.highlight(["warehouse"])
+        view.top_view()
+        for lit in (False, True):
+            view.set_lighting(lit)
+            self.assertEqual(view.focus, view.selected)
+            floor = view.floors[0][32]
+            original = {b[:3]: b[4] for b in (floor.lit[0] if lit else floor.blocks)}
+            colors = {b[:3]: b[4] for b in view.focus}
+            for pos in ((2, -8, 0), (1, -8, 4), (2, -8, 4)):
+                self.assertTrue(all(c > base for c, base in zip(colors[pos], original[pos])))
+            self.assertEqual(colors[1, -8, 1], original[1, -8, 1])
+            faces = {b[:3]: b[3] for b in view.focus}
+            self.assertEqual([y for x, y, z in faces if (x, z) == (2, 0) and faces[x, y, z] & 16], [-8])
+            self.assertTrue(faces[1, -6, 0] & 16)
+            self.assertNotIn((1, -5, 0), faces)
+            window = [y for x, y, z in faces if round(x) == 4 and round(z) == 2 and y > -6.5]
+            self.assertTrue(window)
+            self.assertLess(max(window), -5.5)
+            self.assertIn((2, -7, 2), faces)
+        view.pitch -= 0.1
+        view.redraw()
+        self.assertEqual(next(b[4] for b in view.focus if b[:3] == (2, -8, 0)), original[2, -8, 0])
+        self.assertIn((2, -5, 0), [b[:3] for b in view.focus])
+        view.top_view()
+        view.set_inside(False)
+        self.assertIn((2, -3, 0), [b[:3] for b in view.focus])
+
+    def test_fixed_marker_corner_with_screen_space_arrow(self):
+        import math
+        from preview.maze_preview import MazeView, project_marker, room_boxes
+
+        cells = list(product(range(-5, 6), repeat=2))
+        boxes = list(room_boxes([("warehouse", -2, 4, cells)], [0]))
+        view = MazeView.__new__(MazeView)
+        view.pivot = 1, 3, 0
+        for view.yaw, view.pitch in ((0, math.pi/2), (0.6, 0.35), (-0.4, -0.5), (2.9, 0.08)):
+            project = view.plane_projection(800, 600, 22)
+            mid, _ = project(0, 0, 0.5)
+            px, py, angle = project_marker("trapdoor:2", 3, 0.5, -4, boxes, project)
+            self.assertEqual((px, py), project(3.5, -4.5, 0.5))
+            _, _, cx, cy, joint = view.marker_geometry("trapdoor:2", px, py, 800, 600, 55, 42,
+                                                       angle, [], [])
+            self.assertTrue(55 <= cx <= 745 and 18 <= cy <= 582)
+            self.assertLess(cy, py)
+            self.assertAlmostEqual(abs(joint-px), py-cy)
+            self.assertGreater((joint-px)*(px-mid), 0)
+
+    def test_left_chest_and_entrance_mirror_right_stair_label(self):
+        import math
+        from preview.maze_preview import MazeView, project_marker, room_boxes
+
+        view = MazeView.__new__(MazeView)
+        view.yaw, view.pitch = 0, math.pi/2
+        view.pivot = 0, 0, 0
+        project = view.plane_projection(600, 400, 10)
+        cells = list(product(range(-5, 6), repeat=2))
+        for role, kind, x, z, side in (("trapdoor", "warehouse", -4, -2, -1),
+                                      ("entrance", "corridor_type1", -5, 0, -1),
+                                      ("stair_entrance", "corridor_type4", 5, 0, 1)):
+            with self.subTest(role=role):
+                boxes = list(room_boxes([(kind, -2, 4, cells)], [0]))
+                px, py, angle = project_marker(role, x, 0.5, z, boxes, project)
+                self.assertEqual((px, py), project(x+side/2, z-0.5, 0.5))
+                _, _, cx, cy, joint = view.marker_geometry(role, px, py, 600, 400, 55, 42,
+                                                           angle, [], [])
+                self.assertLess(cy, py)
+                self.assertGreater(side*(cx-px), 0)
+                self.assertAlmostEqual(side*(joint-px), py-cy)
+
+    def test_marker_chooses_nearest_outer_edge_across_room_gaps(self):
+        import math
+        from preview.maze_preview import label_position
+
+        # The central room alone would allow a label in any direction.
+        # Three more rooms beyond the gaps leave only one short diagonal.
+        directions = list(product((-1, 1), repeat=2))
+        for dx, dy in directions:
+            with self.subTest(direction=(dx, dy)):
+                rooms = [((1, 0, 370, 430), (0, 1, 270, 330))]
+                for sx, sy in directions:
+                    if (sx, sy) != (dx, dy):
+                        u, v = 400+160*sx, 300+160*sy
+                        rooms.append(((1, 0, u-30, u+30), (0, 1, v-30, v+30)))
+                cx, cy, joint = label_position(400, 300, 800, 600, 40, 24, -math.pi/4, [], rooms)
+                self.assertAlmostEqual(dx*(joint-400), dy*(cy-300))
+                self.assertGreater(dy*(cy-300), 46)
+                self.assertLess(dy*(cy-300), 100)
+
+    def test_marker_prefers_unobstructed_side_when_edges_are_equally_close(self):
+        import math
+        from preview.maze_preview import label_position
+
+        rooms = [((1, 0, 100, 500), (0, 1, 100, 300))]
+        cx, cy, joint = label_position(300, 240, 600, 400, 40, 24, -math.pi/4, [(380, 320, 60)], rooms)
+        self.assertLess(joint, 300)
+        self.assertGreater(cy, 300+16)
+        self.assertAlmostEqual(300-joint, cy-240)
+
+    def test_marker_tries_another_diagonal_if_nearest_edge_is_off_screen(self):
+        import math
+        from preview.maze_preview import label_position
+
+        rooms = [((1, 0, 100, 500), (0, 1, 10, 170))]
+        cx, cy, joint = label_position(300, 60, 600, 400, 40, 24, -math.pi/4, [], rooms)
+        self.assertGreater(cy, 170+16)
+        self.assertAlmostEqual(abs(joint-300), cy-60)
+
+    def test_marker_shared_border(self):
+        import cairo
+        import math
+        from preview.maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 300)
+        cr = cairo.Context(surface)
+        x, y, _ = view.draw_marker(cr, "entrance", 250, 220, 500, 300, angle=-math.pi/2)
+        # The former white separator would cut across the green shaft at
+        # the bottom of the label. Compare both sides and the join itself.
+        pixels = surface.get_data()
+        def pixel(row):
+            offset = row*surface.get_stride() + round(x)*4
+            return bytes(pixels[offset:offset+4])
+        shaft = pixel(round(y)+18)
+        self.assertNotEqual(shaft, bytes(4))
+        for row in range(round(y)+10, round(y)+17):
+            self.assertEqual(pixel(row), shaft)
+
+    def test_marker_near_edge_can_join_the_end_of_the_label(self):
+        import math
+        from preview.floor_view import FloorView
+
+        view = FloorView.__new__(FloorView)
+        view.marker_hits = {}
+        view.dragging = None
+        view.marker_keys = {"entrance": (0, "entrance")}
+        x, y, cx, cy, joint = view.marker_geometry("entrance", 465, 200, 500, 300, 75, 59, -math.pi/2, [], [])
+        self.assertLessEqual(cx + 75, 500)
+        self.assertAlmostEqual(joint, x)
+        self.assertEqual(view.marker_at(joint, (y+cy)/2), (0, "entrance"))
+        self.assertEqual(view.marker_at(cx, cy), (0, "entrance"))
+
+    def test_marker_labels_avoid_rooms_on_the_selected_floor(self):
+        import math
+        from preview.maze_preview import MazeView, room_boxes
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = 600
+        view.area.get_allocated_height.return_value = 400
+        view.scale = lambda *_: 20
+        cells = list(product(range(-5, 6), repeat=2))
+        regions = [("warehouse", -2, 4, cells),
+                   ("library", 5, 11, list(product(range(-16, 17), range(-12, 13))))]
+        model = view.prepare_blocks([(0, 0, 0, 31, "stone")])
+        view.set_prepared(model, {"entrance": (0, 0.5, 5)}, floors={0: {}, 7: {}},
+                          room_boxes=list(room_boxes(regions, [0, 7])), solution_chests=[(0, 0, -4)])
+        view.show_solution = True
+        view.floor_y = 0
+        view.pitch = math.pi/2
+        cr = Mock()
+        cr.text_extents.return_value = (0, 0, 90, 14, 90, 0)
+        for view.yaw in (0, math.pi/2):
+            labels = []
+            def record(*args):
+                labels.append(MazeView.draw_marker(view, *args))
+                return labels[-1]
+            view.draw_marker = record
+            view.draw_labels(view.area, cr)
+            self.assertEqual(len(labels), 2)
+            for x, y, margin in labels:
+                self.assertTrue(margin <= x <= 600-margin and 18 <= y <= 382)
+                self.assertTrue(abs(x-300) >= 110+margin or abs(y-200) >= 110+18)
+                self.assertLess(math.hypot(x-300, y-200), 200)
+
     def test_interior_entities_and_highlights(self):
         from preview.interior import BOX, PAINTING_SIZES
-        from preview.maze_preview import MazeView, surface_blocks
+        from preview.maze_preview import ABOVE_PLAN, MazeView, surface_blocks
 
         for variant, width, height in maze.BIG_PAINTINGS:
             self.assertEqual(PAINTING_SIZES[variant], (width, height))
@@ -2210,7 +2736,7 @@ class PreviewTests(unittest.TestCase):
         self.assertCountEqual([b for b in model if b[3] & BOX],
                               [b for section in sections.values() for b in section.blocks if b[3] & BOX])
         painting = [block for block in blocks if block[-1] == "painting"]
-        self.assertCountEqual(sections[8].blocks, MazeView.prepare_blocks(painting)[0])
+        self.assertCountEqual(sections[8 | ABOVE_PLAN].blocks, MazeView.prepare_blocks(painting)[0])
 
     def test_painting_miniatures(self):
         from preview.interior import entity_parts
@@ -2235,7 +2761,7 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(sum(1+((p[3] >> 6) & 31) for p in parts), 16*w*4*h)
 
     def test_wall_decor_follows_support_and_table_frame_stays(self):
-        from preview.maze_preview import surface_blocks
+        from preview.maze_preview import ABOVE_PLAN, surface_blocks
 
         commands = [
             'execute align xyz positioned ~1.03125 ~2.5 ~2.5 run summon minecraft:item_frame '
@@ -2252,13 +2778,13 @@ class PreviewTests(unittest.TestCase):
         region = ("bedroom", -2, 4, list(product(range(5), repeat=2)))
         surface_blocks(commands, "", [region], inside=inside)
         names = {mask: sorted(b[-1] for b in layer["bedroom"]) for mask, layer in inside.items()}
-        self.assertEqual(names, {0: ["item_frame", "stone"], 1: ["wall_torch"],
-                                 2: ["item_frame", "oak_shelf", "red_wall_banner"]})
-        frame = next(b[3] for b in inside[2]["bedroom"] if b[-1] == "item_frame")
+        self.assertEqual(names, {0: ["item_frame"], ABOVE_PLAN: ["stone"], 1: ["wall_torch"],
+                                 2: ["oak_shelf", "red_wall_banner"], ABOVE_PLAN | 2: ["item_frame"]})
+        frame = next(b[3] for b in inside[ABOVE_PLAN | 2]["bedroom"] if b[-1] == "item_frame")
         self.assertGreater(len({p[-1] for p in frame}), 5)
 
     def test_inside_barracks_hides_ceiling_stairs(self):
-        from preview.maze_preview import surface_blocks
+        from preview.maze_preview import ABOVE_PLAN, surface_blocks
 
         inside = {}
         room = maze._room_geometry("barracks", "east", (0, 0), 13, 8)
@@ -2267,17 +2793,17 @@ class PreviewTests(unittest.TestCase):
         surface_blocks(commands, "", [("barracks", -2, 5, room["footprint"])], inside=inside)
         self.assertEqual(sum(b[-1] == "stone_brick_stairs" for b in inside[16]["barracks"]),
                          2 * 13 + 2 * 6)
-        self.assertIn("iron_chain", {b[-1] for b in inside[0]["barracks"]})
+        self.assertIn("iron_chain", {b[-1] for b in inside[ABOVE_PLAN]["barracks"]})
 
     def test_inside_pantry_hides_ice_and_snow_ceiling(self):
-        from preview.maze_preview import surface_blocks
+        from preview.maze_preview import ABOVE_PLAN, surface_blocks
 
         inside = {}
         pantry = maze._room_geometry("pantry", "east", (0, 0))
         commands = maze.pantry_structure_commands("east", (0, 0), maze.roll_pantry_layout(random.Random(3)))
         surface_blocks(commands, "", [("pantry", -2, 4, pantry["footprint"])], inside=inside)
         def materials(mask):
-            return {b[-1] for b in inside[mask]["pantry"]}
+            return {b[-1] for key, layer in inside.items() if key & ~ABOVE_PLAN == mask for b in layer["pantry"]}
 
         self.assertTrue({"stone_bricks", "snow_block"} <= materials(16))
         self.assertIn("snow_block", materials(32))
@@ -2441,6 +2967,17 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(view.draw_marker.call_args.args[2:4], (400, 300))
         self.assertEqual(cr.line_to.call_count, 3)
 
+    def test_red_brick_materials(self):
+        from preview.maze_preview import BRICK_COLOR, BRICK_TEXELS, block_color, block_texture
+
+        self.assertGreater(BRICK_COLOR[0], BRICK_COLOR[1] + 50)
+        self.assertGreater(len({green-red for red, green, _ in BRICK_TEXELS}), 1)
+        for material in ("bricks", "brick_stairs", "brick_slab", "brick_wall"):
+            self.assertEqual(block_texture(material), block_texture("bricks"))
+            self.assertNotEqual(block_texture(material), block_texture("stone_bricks"))
+            red, green, blue = block_color(material)
+            self.assertGreater(red, max(green, blue))
+
     def test_building_palette_at_both_zoom_levels(self):
         from preview.maze_preview import PLANK_COLORS, TEXTURES, block_color, block_texture
 
@@ -2470,17 +3007,16 @@ class PreviewTests(unittest.TestCase):
         for layer in (model, highlights["courtyard_type1"]):
             self.assertEqual(sum(block[-1] == block_texture("oak_leaves") for block in layer), 2)
 
-    def test_lichen_uses_game_texture_on_wall(self):
+    def test_lichen_on_wall(self):
         from preview import resources
         from preview.interior import EMISSIVE
         from preview.maze_preview import CUTOUTS, MazeView, TEXELS, block_texture, surface_blocks
 
         pixels = resources.pixels("block/glow_lichen")
-        if not pixels:
-            self.skipTest("Нет текстуры лишайника в локальной игре")
         tile = block_texture("glow_lichen")
         self.assertIn(tile, CUTOUTS)
-        self.assertEqual(TEXELS[tile], resources.normalized(pixels)[1])
+        if pixels:
+            self.assertEqual(TEXELS[tile], resources.normalized(pixels)[1])
         for side, front in (("north", 4), ("south", 8), ("east", 2), ("west", 1)):
             groups = {}
             blocks = surface_blocks([f"setblock ~ ~ ~ minecraft:glow_lichen[{side}=true]"],
@@ -2491,6 +3027,79 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(part[-1], tile)
             self.assertEqual(part[3] & 63, front)
             self.assertTrue(part[3] & EMISSIVE)
+
+    def test_lichen_without_game_resources(self):
+        from preview import resources
+        from preview.maze_preview import game_tiles
+
+        with patch.object(resources, "pixels", return_value=()):
+            _, tiles, _, texels = game_tiles()
+        tile = texels[tiles["glow_lichen"]]
+        self.assertEqual(len(tile), 256)
+        self.assertIn((0, 0, 0), tile)
+        self.assertGreater(len(set(tile)), 3)
+        self.assertEqual(tile[:16], tile[-16:])
+        self.assertEqual(tile[::16], tile[15::16])
+
+    def test_cairo_lichen_only_inside_at_low_zoom(self):
+        try:
+            import cairo
+        except ImportError:
+            self.skipTest("Cairo unavailable")
+        from preview.interior import block_parts
+        from preview.maze_preview import MazeView
+
+        parts = list(block_parts("glow_lichen", "[north=true]"))
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = view.area.get_allocated_height.return_value = 32
+        sections = view.prepare_sections({0: {"yard": [(0, 0, 0, parts, 0, "glow_lichen")]}})
+        view.set_prepared(view.prepare_blocks([(0, 0, -1, 4, "stone")]), sections=sections)
+        view.yaw = view.pitch = 0
+        view.set_inside(True)
+        view.scale = lambda w, h: 8
+        view.draw_labels = Mock()
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 32, 32)
+        view.draw(view.area, cairo.Context(surface))
+        pixels = surface.get_data().cast("I")
+        center = {bool(pixels[y*32+x]) for y in range(12, 20) for x in range(12, 20)}
+        self.assertEqual(center, {True, False})
+
+    def test_decorated_pot_shape_and_textures(self):
+        from preview.maze_preview import MazeView, TEXELS, block_texture, surface_blocks
+
+        blocks = surface_blocks(['setblock ~ ~ ~ minecraft:decorated_pot{item:{id:"minecraft:gold_ingot"}}'], "")
+        model, *_ = MazeView.prepare_blocks(json.loads(json.dumps(blocks)))
+        def dimensions(part):
+            return tuple(1 + ((part[3] >> shift) & 31) for shift in (6, 11, 16))
+
+        body, shoulder, neck, rim = model
+        self.assertEqual(dimensions(body), (14, 16, 14))
+        self.assertEqual((body[3] & 63, shoulder[3] & 63), (15, 48))
+        self.assertEqual(dimensions(neck), (6, 1, 6))
+        self.assertEqual(dimensions(rim), (8, 3, 8))
+        self.assertEqual((neck[1]*16+8, rim[1]*16+8), (16.5, 18.5))
+        self.assertEqual(body[-1], block_texture("decorated_pot"))
+        self.assertEqual(len({part[-1] for part in model}), 3)
+        for *_, tile in model:
+            self.assertGreater(len(set(TEXELS[tile])), 1)
+
+    def test_decorated_pot_entity_uvs(self):
+        from preview import resources
+        from preview.maze_preview import _pot_tiles
+
+        def pixels(name, width=16, height=16):
+            channel = 1 if name.endswith("_side") else 2
+            return tuple((x, y, channel) for y in range(height) for x in range(width))
+
+        with patch.object(resources, "pixels", side_effect=pixels):
+            tiles = _pot_tiles()
+        self.assertEqual(tiles["decorated_pot"][1], (1, 0, 1))
+        self.assertEqual(tiles["decorated_pot_base"][16+1], (0, 5, 2))
+        self.assertEqual(tiles["decorated_pot_base"][14*16+14], (13, 18, 2))
+        self.assertEqual(tiles["decorated_pot_neck"][5], (6, 20, 2))
+        self.assertEqual(tiles["decorated_pot_neck"][16+4], (8, 21, 2))
+        self.assertEqual(tiles["decorated_pot_neck"][11*16+4], (8, 31, 2))
 
     def test_cairo_leaf_transparency(self):
         try:
@@ -2574,7 +3183,8 @@ class PreviewTests(unittest.TestCase):
 
         cr = Mock()
         cr.text_extents.return_value = (0, 0, 120, 14, 120, 0)
-        x, y, margin = MazeView.draw_marker(cr, "roof_exit", 5, 5, 400, 300, [(60, 62, 40)])
+        view = MazeView.__new__(MazeView)
+        x, y, margin = view.draw_marker(cr, "roof_exit", 5, 5, 400, 300, [(60, 62, 40)])
         cr.show_text.assert_called_once_with("Выход на крышу")
         self.assertGreaterEqual(x, margin)
         self.assertGreaterEqual(abs(y - 62), 32)
