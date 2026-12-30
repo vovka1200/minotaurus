@@ -5,10 +5,36 @@ from collections import defaultdict
 
 from localization import tr
 
-from .maze_preview import MazeView
+from .maze_preview import MazeView, PLAIN, visible_faces
+
+
+def _outlines(cells):
+    """Trace outer walls and holes once in plan coordinates, before camera projection."""
+    edges = defaultdict(list)
+    for x, z in cells:
+        for a, b in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            if (x+a, z+b) not in cells:
+                edges[x+(a+b)/2, z+(b-a)/2].append((x+(a-b)/2, z+(b+a)/2))
+    while edges:
+        point = start = next(iter(edges))
+        path = [start]
+        while True:
+            end = edges[point].pop()
+            if not edges[point]:
+                del edges[point]
+            if end == start:
+                break
+            if len(path) > 1 and (path[-2][0] == point[0] == end[0] or path[-2][1] == point[1] == end[1]):
+                path.pop()
+            path.append(end)
+            point = end
+        yield path
 
 
 class FloorView(MazeView):
+    other_floors = conflict = ()
+    conflict_timer = None
+
     def __init__(self, area, select, move, monster_tooltip, preview_join):
         self.room_buttons = {}
         self.corners = ()
@@ -46,8 +72,17 @@ class FloorView(MazeView):
         self.pivot = cx-dx, 0, cz-dz
 
     def top_view(self):
-        self.yaw, self.pitch = 0, math.pi/2
+        self.fit_floor(0, math.pi/2)
+
+    def fit_floor(self, yaw, pitch):
+        self.yaw, self.pitch = yaw, pitch
+        self.origin = self.pending_fit = None
+        self.zoom = 1
+        # Keep highlights visible, but frame the full floor even after a room close-up.
+        x, _, z = self.center
+        self.pivot = x, 0, z
         self.redraw()
+        self.fit_blocks(self.blocks)
 
     def center_room(self, key):
         if not self.footprints.get(key):
@@ -56,7 +91,7 @@ class FloorView(MazeView):
         self.pivot = (min(xs)+max(xs))/2, 0, (min(zs)+max(zs))/2
         self.redraw()
 
-    def add_room_controls(self, overlay, rotate, size_menu, resize_shapes, apply_resize):
+    def add_room_controls(self, overlay, rotate, size_menu, resize_shapes, apply_resize, randomize):
         from gi.repository import Gdk, Gtk
 
         self.resize_shapes = resize_shapes
@@ -76,7 +111,8 @@ class FloorView(MazeView):
             ("right", "object-rotate-right-symbolic", tr("Повернуть вправо на 90°", "Rotate right 90°"),
              lambda _: rotate(1)),
             ("top", "view-fullscreen-symbolic", title_size, size_menu),
-            ("bottom", "view-fullscreen-symbolic", title_size, size_menu),
+            ("bottom", "media-playlist-shuffle-symbolic",
+             tr("Случайный сид комнаты", "Randomize room seed"), randomize),
         ):
             button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
             button.set_no_show_all(True)
@@ -84,7 +120,7 @@ class FloorView(MazeView):
             button.get_accessible().set_name(title)
             button.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
             button.connect("clicked", callback)
-            if action in ("top", "bottom"):
+            if action == "top":
                 button.add_events(Gdk.EventMask.POINTER_MOTION_MASK)
                 button.connect("button-press-event", self.resize_press)
                 button.connect("motion-notify-event", self.resize_drag)
@@ -117,7 +153,10 @@ class FloorView(MazeView):
         self.resize_start = self.resize_options = self.resize_preview = None
         self.corners = self.outer_corners(self.footprints[key]) if key in self.anchors else ()
         for button, action in self.room_buttons.items():
-            button.set_visible(bool(self.corners) and (action in ("left", "right") or resizable))
+            visible = action in ("left", "right") or (action == "top" and resizable)
+            if action == "bottom" and key:
+                visible = key[1].isdigit() or key[1].startswith("yard:")
+            button.set_visible(bool(self.corners) and visible)
         self.redraw()
 
     def resize_press(self, button, event):
@@ -128,17 +167,16 @@ class FloorView(MazeView):
         self.resize_options = None
         return True
 
-    def resize_targets(self, action):
-        fixed = "bottom" if action == "top" else "top"
+    def resize_targets(self):
         current = self.control_corners(self.corners)
-        x, z = current[action]
-        fx, fz = current[fixed]
+        x, z = current["top"]
+        fx, fz = current["bottom"]
         targets = {}
         for size, cells in self.resize_shapes():
             corners = self.control_corners(self.outer_corners(cells))
             # Translate each permitted shape so the opposite handle stays put.
-            dx, dz = int(fx-corners[fixed][0]), int(fz-corners[fixed][1])
-            a, b = corners[action]
+            dx, dz = int(fx-corners["bottom"][0]), int(fz-corners["bottom"][1])
+            a, b = corners["top"]
             shifted = {(u+dx, v+dz) for u, v in cells}
             targets[a+dx-x, b+dz-z] = size, shifted
         return targets
@@ -153,7 +191,7 @@ class FloorView(MazeView):
             # One legal step can be smaller than GTK's usual drag threshold.
             if max(abs(du), abs(dv)) < min(4, max(2, scale/2)):
                 return True
-            self.resize_options = self.resize_targets(self.room_buttons[button])
+            self.resize_options = self.resize_targets()
         if self.resize_options and scale and abs(self.pitch) >= math.radians(1):
             delta = self.floor_delta(du/scale, dv/scale)
             nearest = min(self.resize_options, key=lambda point: math.dist(point, delta))
@@ -212,7 +250,62 @@ class FloorView(MazeView):
         rect.y = round(v-size.height/2)
         return True
 
+    def set_other_floors(self, shells):
+        # A plain open shell keeps the room shapes readable from above and below.
+        floor, wall = (0.50, 0.72, 0.88), (0.12, 0.38, 0.59)
+        blocks = {}
+        openings = set()
+        for room, base, bottom, top in shells:
+            # The plan's Y origin is the first air block above the walking surface.
+            for x, z in room["footprint"]:
+                for y in range(bottom, base):
+                    blocks[x, y, z] = floor
+                if (x, z) not in room["interior"]:
+                    for y in range(base, top+1):
+                        blocks[x, y, z] = wall
+            for door in room["doors"]:
+                if door["used"] or door["role"]:
+                    openings.add((base, door["cell"]))
+                    openings.update((base, cell) for cell in door.get("extra_cells", ()))
+        # Both adjoining sections can contribute the same wall.
+        for base, (x, z) in openings:
+            for height in (0, 1):
+                blocks.pop((x, base+height, z), None)
+        self.other_floors = [(x, y, z, mask, blocks[x, y, z], PLAIN)
+                             for x, y, z, mask in visible_faces(blocks)]
+        self.background_radius = max((math.hypot(*pos) for pos in blocks), default=0) + 1
+
+    def render_layers(self):
+        if self.other_floors:
+            yield 4, self.other_floors, 0.23
+        yield from super().render_layers()
+
+    def clear_conflict(self):
+        if self.conflict_timer is not None:
+            from gi.repository import GLib
+            GLib.source_remove(self.conflict_timer)
+            self.conflict_timer = None
+        self.conflict = ()
+
+    def flash_conflict(self, floors):
+        from gi.repository import GLib
+
+        def finish():
+            self.conflict_timer = None
+            self.conflict = ()
+            self.redraw()
+            return False
+
+        self.clear_conflict()
+        self.conflict = tuple((base, top, path) for (base, top), cells in floors.items()
+                              for path in _outlines(cells))
+        self.conflict_timer = GLib.timeout_add(1000, finish)
+        self.redraw()
+
     def set_rooms(self, rooms, marker_keys=None, junctions=None):
+        self.clear_conflict()
+        self.other_floors = ()
+        self.background_radius = 0
         self.dragging = None
         self.offset = (0, 0)
         self.joined = None
@@ -351,9 +444,38 @@ class FloorView(MazeView):
     def draw_labels(self, area, cr):
         self.marker_hits.clear()
         cells = self.resize_preview[1] if self.resize_preview else self.footprints.get(self.active)
-        if cells:
+        if cells or self.conflict:
             width, height = area.get_allocated_width(), area.get_allocated_height()
             project = self.plane_projection(width, height, self.scale(width, height))
+        if self.conflict:
+            cr.save()
+            cr.new_path()
+            for base, top, path in self.conflict:
+                y = top+0.5 if self.pitch >= 0 else base-0.5
+                cr.move_to(*project(*path[0], y))
+                for point in path[1:]:
+                    cr.line_to(*project(*point, y))
+                cr.close_path()
+            cr.set_source_rgba(1, 0.08, 0.05, 0.35)
+            cr.fill_preserve()
+            cr.set_source_rgb(1, 0.08, 0.05)
+            cr.set_line_width(3)
+            cr.stroke()
+            # Keep the obstruction visible even with the camera level with the floor.
+            s, c = math.sin(self.yaw), math.cos(self.yaw)
+            for base, top, path in self.conflict:
+                for a, b in zip(path, path[1:] + path[:1]):
+                    if (b[1]-a[1])*s - (b[0]-a[0])*c <= 0:
+                        continue
+                    cr.move_to(*project(*a, base-0.5))
+                    cr.line_to(*project(*b, base-0.5))
+                    cr.line_to(*project(*b, top+0.5))
+                    cr.line_to(*project(*a, top+0.5))
+                    cr.close_path()
+            cr.set_source_rgba(0.85, 0, 0, 0.53)
+            cr.fill()
+            cr.restore()
+        if cells:
             dx, dz = self.offset
             cr.save()
             for x, z in cells:

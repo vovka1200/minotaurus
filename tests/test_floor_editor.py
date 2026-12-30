@@ -29,6 +29,7 @@ class FloorEditorTests(unittest.TestCase):
         plan.positions[1]["exit"] = [64, -32]
         plan.facings[0].update({"0": "south", "stairs": "west", "entrance": "north"})
         plan.facings[1].update({"0": "north", "exit": "south"})
+        plan.room_seeds = [{"0": 0, "2": 18}, {"1": 47}]
         with TemporaryDirectory() as folder:
             path = Path(folder) / "plans.json"
             maze.save_room_plans(path, {"A": maze.SavedRoomPlan(plan)}, "A")
@@ -36,10 +37,37 @@ class FloorEditorTests(unittest.TestCase):
             saved = plans[name].floors
             self.assertEqual(saved.positions, plan.positions)
             self.assertEqual(saved.facings, plan.facings)
+            self.assertEqual(saved.room_seeds, plan.room_seeds)
             payload = json.loads(json.dumps(maze._plan_payload(saved)))
             worker = maze.DesignedPlan(**payload)
             self.assertEqual(maze._design_layout(worker, 17, "red", False),
                              maze._design_layout(plan, 17, "red", False))
+
+    def test_room_seed_changes_only_one_maze_in_all_build_directions(self):
+        kind = maze.MAZE_YARD_FUNCTION_NAME
+        plan = maze.DesignedPlan([[(kind, (5, 7), 2)]], [{"0": (5, 10), "1": (45, 10)}], [], False)
+
+        def build(seed):
+            plan.room_seeds[0]["0"] = seed
+            _, variants = maze._build_maze_variants(42, "east", None, room_plan=plan)
+            return {face: [r for r in rooms if r["type"] == kind] for face, rooms in variants.items()}
+
+        before, after = build(0), build(7)
+        for face in maze.DIR_ORDER:
+            first, second = before[face]
+            changed, other = after[face]
+            self.assertEqual(changed["room_seed"], 7)
+            self.assertEqual(first["doors"], changed["doors"])
+            self.assertEqual(second, other)
+            self.assertNotEqual(maze._maze_room_commands([first], random.Random(42)),
+                                maze._maze_room_commands([changed], random.Random(42)))
+            self.assertEqual(maze._maze_room_commands([changed], random.Random(42)),
+                             maze._maze_room_commands([changed], random.Random(17)))
+
+    def test_room_seeds_validate_floor_keys_and_values(self):
+        for seeds in ([], [None], [{"exit": 1}], [{"1": 0}], [{"0": True}], [{"0": "7"}]):
+            with self.subTest(seeds=seeds), self.assertRaises(ValueError):
+                maze.DesignedPlan([[("library", None, 1)]], [{}], room_seeds=seeds)
 
     def test_multiple_stairs_saved_and_built_on_both_floors(self):
         keys = [["stairs", "stairs:2"]]
@@ -303,6 +331,144 @@ class FloorEditorTests(unittest.TestCase):
                       "1": [-14, -23], "2": [-6, 13]}, {"exit": [34, -29], "0": [33, 4]}]
         facings = [{"stairs": "east", "0": "west", "1": "north"}, {"exit": "west", "0": "east"}]
         return maze.DesignedPlan(rows, positions, [], facings=facings)
+
+    def stacked_plan(self):
+        plan = self.overgrown_plan()
+        plan[0][1:] = [("warehouse", (10, 10), 1), (maze.MAZE_YARD5_FUNCTION_NAME, (28, 28), 1)]
+        plan.positions[0].update({"stairs": (86, 8), "1": (-14, -25), "2": (-7, 12)})
+        plan.positions[1]["exit"] = (29, -25)
+        plan.room_seeds[0]["2"] = 5706294832557267491
+        return plan
+
+    def test_other_floor_and_blocked_treasury_flash(self):
+        plan = self.stacked_plan()
+        _, view, read, _ = self.editor(plan, "3")
+        import cairo
+        from gi.repository import GLib
+
+        key = (0, "2")
+        view.select(key)
+        view.top_view()
+        view.pivot = 0, 0, 0
+        view.scale = lambda *_: 4
+        area = Mock()
+        area.get_allocated_width.return_value = area.get_allocated_height.return_value = 500
+
+        def render():
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 500)
+            with patch.object(MazeView, "draw_labels"):
+                view.draw(area, cairo.Context(surface))
+            def pixel(x, z):
+                import sys
+                offset = 4*((250+4*z)*500 + 250+4*x)
+                return int.from_bytes(surface.get_data()[offset:offset+4], sys.byteorder)
+            return pixel
+
+        self.assertNotIn((1, "0"), view.footprints)
+        normal = render()
+        self.assertEqual(normal(-7, 12) >> 24, 255)
+        self.assertEqual(normal(33, 13) >> 24, 255)  # The current corridor stays clear.
+        self.assertTrue(0 < normal(33, 4) >> 24 < 64)
+        with patch.object(GLib, "timeout_add", return_value=123) as timer:
+            view.move(key, (24, -23))  # The treasury still needs its own shaft.
+            delay, expire = timer.call_args.args
+            self.assertEqual(delay, 1000)
+            self.assertEqual({(bottom, top) for bottom, top, _ in view.conflict},
+                             {(maze.FLOOR_HEIGHT-3, maze.FLOOR_HEIGHT+8)})
+            flash = render()
+            for point in ((14, -18), (21, -25)):
+                color = flash(*point)
+                self.assertGreater((color >> 16) & 255, color & 255)
+            self.assertEqual(flash(-7, 12), normal(-7, 12))
+            self.assertFalse(expire())
+        self.assertEqual(render()(21, -25), normal(21, -25))
+        self.assertEqual(read().positions, plan.positions)
+
+        view.move(key, (-14, -25))  # Same-floor collision with the warehouse.
+        self.assertTrue(view.conflict)
+        view.select((1, "0"))
+        self.assertFalse(view.conflict)
+        self.assertIsNone(view.conflict_timer)
+        self.assertNotIn(key, view.footprints)
+        view.pivot = 0, 0, 0
+        self.assertTrue(0 < render()(-7, 12) >> 24 < 64)
+
+    def test_move_courtyard_under_corridor_then_under_entire_maze(self):
+        from preview.lighting import OUTDOORS
+        _, view, read, _ = self.editor(self.stacked_plan(), "3")
+        key = 0, "2"
+        view.select(key)
+
+        def levels():
+            section = view.floors[0][32]
+            start, end = section.ranges[maze.MAZE_YARD5_FUNCTION_NAME]
+            return set(section.levels[start:end])
+
+        self.assertEqual(levels(), {OUTDOORS})
+        for point in ((-6, 12), (13, 12), (33, 4)):
+            view.move(key, point)
+            self.assertEqual(view.anchors[key], point)
+            self.assertFalse(view.conflict or view.solution_warning)
+            if point == (13, 12):
+                self.assertIn(OUTDOORS, levels())
+                self.assertLess(min(levels()), OUTDOORS)
+        self.assertNotIn(OUTDOORS, levels())
+        self.assertEqual(read().positions[0]["2"], (33, 4))
+
+    def test_overlapping_manual_yards_preserve_upper_floor_and_route(self):
+        plan = self.stacked_plan()
+        plan.positions[0]["2"] = (33, 4)
+        _, variants = maze._build_maze_variants(3, "east", None, room_plan=plan, fill_under=1)
+        for face, rooms in variants.items():
+            with self.subTest(face=face):
+                yard = next(r for r in rooms if r["type"] == maze.MAZE_YARD5_FUNCTION_NAME)
+                arena = next(r for r in rooms if r["type"] == maze.MINOTAUR_YARD)
+                self.assertTrue(yard["footprint"] <= arena["footprint"])
+                blocks = block_map(maze._maze_variant_commands(rooms, 3, face, 4, fill_under=1))
+                self.assertTrue(all((x, 5, z) in blocks and (x, 6, z) in blocks for x, z in yard["footprint"]))
+                markers = {d["role"]: (d["cell"][0], r["y"]+0.5, d["cell"][1])
+                           for r in rooms for d in r["doors"] if d["role"]}
+                regions = [(r["type"], *maze._vertical_bounds(r), r["footprint"]) for r in rooms]
+                self.assertTrue(solution_path(blocks, regions, markers))
+
+    def test_partial_cover_clears_only_up_to_nearest_floor(self):
+        for face in maze.DIR_ORDER:
+            yard = maze._room_geometry(maze.COURTYARD5_FUNCTION_NAME, face, (0, 0), 15, 15,
+                                       maze.COURTYARD_EXITS)
+            upper = {cell for cell in yard["interior"] if cell[0] % 3 == 0}
+            higher = {cell for cell in yard["interior"] if cell[0] % 3 == 1}
+            maze._courtyard_clearance([[yard], [dict(type="bedroom", footprint=upper)],
+                                       [dict(type="bedroom", footprint=higher)]])
+            lines = ["fill ~-20 ~5 ~-20 ~20 ~13 ~20 minecraft:stone"]
+            lines.extend(maze._room_build_commands(yard, random.Random(3)))
+            blocks = block_map(lines)
+            for x, z in yard["interior"]:
+                first = 5 if (x, z) in upper else 12 if (x, z) in higher else 14
+                self.assertEqual([y for y in range(5, 14) if (x, y, z) in blocks], list(range(first, 14)))
+
+    def test_other_floors_are_plain_shells_at_their_actual_heights(self):
+        from preview.maze_preview import PLAIN
+
+        for structure, step in (("castle", maze.FLOOR_HEIGHT), ("dungeon", -maze.FLOOR_HEIGHT)):
+            tree, view, _, _ = self.editor(self.overgrown_plan(), "3", structure=structure)
+            with self.subTest(structure=structure):
+                blocks = {(x, y, z) for x, y, z, *_ in view.other_floors}
+                self.assertEqual({b[-1] for b in view.other_floors}, {PLAIN})
+                self.assertIn((33, step-2, 4), blocks)  # Subfloor and walkable floor.
+                self.assertIn((33, step-1, 4), blocks)
+                self.assertNotIn((33, step, 4), blocks)
+                self.assertNotIn((33, step+1, 4), blocks)  # No maze or furniture.
+                self.assertIn((13, step+4, 4), blocks)
+                self.assertNotIn((13, step+5, 4), blocks)
+                self.assertNotIn((13, step, 5), blocks)
+                self.assertNotIn((13, step+1, 5), blocks)  # West door.
+                # The landing shares a wall with the corridor but must not duplicate the shaft.
+                self.assertNotIn((8, -23), {(x, z) for x, y, z in blocks})
+                view.set_inside(True)
+                view.highlight(["warehouse"])
+                self.assertIs(next(view.render_layers())[1], view.other_floors)
+                tree.set_cursor((1,))
+                self.assertIn((-6, -step-1, 13), {b[:3] for b in view.other_floors})
 
     def test_overgrown_before_stairs_in_both_directions(self):
         plan = self.overgrown_plan()
@@ -1049,16 +1215,29 @@ class FloorEditorTests(unittest.TestCase):
         library, bedroom = Gtk.TreePath((0, 0)), Gtk.TreePath((0, 1))
         model = tree.get_model()
         self.assertEqual(model[library][0], maze.ROOM_LABELS["library"].capitalize())
-        self.assertEqual(model[library][2], "9 × 7  ▾")
+        self.assertEqual(model[library][2], "9 × 7")
         self.assertEqual(model[bedroom][2], "3 × 3")
-        area = tree.get_cell_area(library, column)
+        arrow, = (cell for cell in column.get_cells()
+                  if isinstance(cell, Gtk.CellRendererText) and cell.get_property("text") == "▾")
+        for path, enabled in ((bedroom, False), (library, True)):
+            column.cell_set_cell_data(model, model.get_iter(path), False, False)
+            self.assertTrue(arrow.get_visible())
+            self.assertEqual(arrow.get_sensitive(), enabled)
+        column.cell_set_cell_data(model, model.get_iter_first(), False, False)
+        self.assertFalse(arrow.get_visible())
+
         event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
         event.button = 1
-        event.x, event.y = area.x + area.width - 15, area.y + area.height / 2
+        def click_arrow(path):
+            area = tree.get_cell_area(path, column)
+            event.x, event.y = area.x + area.width - 7, area.y + area.height / 2
+            tree.emit("button-press-event", event)
+
         with patch.object(Gtk.Menu, "popup_at_rect") as popup:
+            click_arrow(bedroom)
             tree.row_activated(bedroom, column)
             popup.assert_not_called()
-            tree.emit("button-press-event", event)
+            click_arrow(library)
             self.assertEqual(view.active, (0, "0"))
             menu, = Gtk.Menu.get_for_attach_widget(tree)
             choices = menu.get_children()
@@ -1068,13 +1247,62 @@ class FloorEditorTests(unittest.TestCase):
             menu.emit("selection-done")
             self.assertEqual(read()[0][0], ("library", (5, 5), 1))
             self.assertNotEqual(view.footprints[view.active], before)
-            self.assertEqual(model[library][2], "5 × 5  ▾")
+            self.assertEqual(model[library][2], "5 × 5")
             tree.row_activated(library, column)
             menu, = Gtk.Menu.get_for_attach_widget(tree)
             menu.get_children()[0].activate()
             menu.emit("selection-done")
             self.assertEqual(read()[0], [("library", None, 1), rows[1]])
             self.assertIn(maze.tr("Случайный", "Random"), model[library][2])
+
+    def test_shuffle_room_keeps_manual_dimensions_and_supports_undo(self):
+        kind = maze.MAZE_YARD_FUNCTION_NAME
+        rows = [(kind, (5, 7), 1), ("bedroom", None, 1)]
+        plan = maze.DesignedPlan([rows], [{"0": (5, 10)}], [], False)
+        _, view, read, button = self.editor(plan)
+        key = 0, "0"
+        view.select(key)
+        view.top_view()
+        shuffle = button(maze.tr("Случайный сид комнаты", "Randomize room seed"))
+        self.assertEqual(view.room_buttons[shuffle], "bottom")
+        self.assertEqual(shuffle.get_image().get_icon_name()[0], "media-playlist-shuffle-symbolic")
+        cells = view.footprints[key]
+        doors = view.selected_passages()
+        with patch.object(maze.random, "getrandbits", return_value=0):
+            shuffle.clicked()
+        self.assertEqual(read().room_seeds, [{"0": 0}])
+        self.assertEqual(read().positions, plan.positions)
+        self.assertEqual(read()[0], rows)
+        self.assertEqual(view.footprints[key], cells)
+        self.assertNotEqual(view.selected_passages(), doors)
+        self.assertEqual(self.fields.seed.get_text(), "42")
+        self.assertEqual((view.yaw, view.pitch), (0, math.pi/2))
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertEqual(read().room_seeds, [{}])
+        self.assertEqual(view.selected_passages(), doors)
+        button(maze.tr("Повторить действие", "Redo")).clicked()
+        self.assertEqual(read().room_seeds, [{"0": 0}])
+        view.select((0, "1"))
+        self.assertTrue(shuffle.get_visible())
+        view.select((0, "entrance"))
+        self.assertFalse(shuffle.get_visible())
+
+    def test_shuffle_room_random_size_and_failed_reroll(self):
+        plan = maze.DesignedPlan([[("library", None, 1)]], [{}], [], False)
+        _, view, read, button = self.editor(plan)
+        key = 0, "0"
+        view.select(key)
+        shuffle = button(maze.tr("Случайный сид комнаты", "Randomize room seed"))
+        before = len(view.footprints[key])
+        with patch.object(maze.random, "getrandbits", return_value=1):
+            shuffle.clicked()
+        self.assertIsNone(read()[0][0][1])
+        self.assertNotEqual(before, len(view.footprints[key]))
+        cells = view.footprints[key]
+        with patch.object(maze, "_design_layout", side_effect=ValueError("blocked")):
+            shuffle.clicked()
+        self.assertEqual(read().room_seeds, [{"0": 1}])
+        self.assertEqual(view.footprints[key], cells)
 
     def test_resize_room_from_outline(self):
         rows = [("library", (9, 7), 1), ("bedroom", None, 1)]
@@ -1093,7 +1321,7 @@ class FloorEditorTests(unittest.TestCase):
         next(item for item in menu if item.get_label() == "5 × 5").activate()
         menu.emit("selection-done")
         self.assertEqual(read()[0][0], ("library", (5, 5), 1))
-        self.assertEqual(tree.get_model()[0, 0][2], "5 × 5  ▾")
+        self.assertEqual(tree.get_model()[0, 0][2], "5 × 5")
         self.assertEqual((view.yaw, view.pitch), (0, math.pi/2))
         for key in ((0, "1"), (0, "entrance")):
             view.select(key)
@@ -1101,10 +1329,10 @@ class FloorEditorTests(unittest.TestCase):
         tree.set_cursor((0,))
         self.assertFalse(resize.get_visible())
 
-    def drag_size(self, view, action, dx, dz, expected):
-        button = next(b for b, name in view.room_buttons.items() if name == action)
+    def drag_size(self, view, dx, dz, expected):
+        button = next(b for b, name in view.room_buttons.items() if name == "top")
         self.assertTrue(button.get_visible())
-        fixed = "bottom" if action == "top" else "top"
+        fixed = "bottom"
         corner = view.control_corners(view.corners)[fixed]
         before = view.footprints[view.active]
         view.scale = lambda *_: 16
@@ -1125,19 +1353,19 @@ class FloorEditorTests(unittest.TestCase):
         self.assertIsNone(view.resize_preview)
         return cells
 
-    def test_drag_both_handles_snaps_to_library_sizes_after_rotation(self):
+    def test_drag_resize_handle_snaps_to_library_sizes_after_rotation(self):
         plan = maze.DesignedPlan([[("library", (7, 7), 1)]], [{}], [], False, facings=[{"0": "east"}])
         _, view, read, _ = self.editor(plan)
         view.select((0, "0"))
         view.yaw, view.pitch = -0.3, 0.8
-        for action, dx, dz, size in (("top", 1.6, -0.4, (7, 9)), ("bottom", 2.2, 1.7, (9, 7))):
-            preview = self.drag_size(view, action, dx, dz, size)
+        for dx, dz, size in ((1.6, -0.4, (7, 9)), (-2.2, -1.7, (9, 7))):
+            preview = self.drag_size(view, dx, dz, size)
             self.assertEqual(view.footprints[view.active], preview)
             self.assertEqual(read()[0][0][1], size)
             self.assertEqual(read().positions[0]["0"], view.anchors[view.active])
             self.assertEqual((view.yaw, view.pitch), (-0.3, 0.8))
         view.yaw = -math.pi/2
-        preview = self.drag_size(view, "top", 2, 2, (11, 9))
+        preview = self.drag_size(view, 2, 2, (11, 9))
         self.assertEqual(view.footprints[view.active], preview)
 
     def test_drag_warehouse_by_one_block_rejects_blocked_side(self):
@@ -1148,11 +1376,15 @@ class FloorEditorTests(unittest.TestCase):
         view.select((0, "0"))
         view.top_view()
         before = view.footprints[view.active]
-        self.drag_size(view, "bottom", 0, 1, (10, 8))
+        view.yaw = math.pi
+        self.drag_size(view, 0, 1, (10, 8))
+        view.top_view()
         self.assertEqual(read()[0], rows)
         self.assertEqual(read().positions[0], pins)
         self.assertEqual(view.footprints[view.active], before)
-        preview = self.drag_size(view, "top", 0, -1, (10, 8))
+        self.assertTrue(view.conflict)
+        preview = self.drag_size(view, 0, -1, (10, 8))
+        self.assertFalse(view.conflict)
         self.assertEqual(read()[0][0][1], (10, 8))
         self.assertEqual(view.footprints[view.active], preview)
 
@@ -1178,7 +1410,7 @@ class FloorEditorTests(unittest.TestCase):
         resize("10 × 8")
         self.assertEqual(view.footprints[key], before)
         self.assertEqual(view.active, key)
-        self.assertEqual(tree.get_model()[path][2], "10 × 7  ▾")
+        self.assertEqual(tree.get_model()[path][2], "10 × 7")
         self.assertEqual(read()[0], rows)
         resize("8 × 7")
         self.assertNotEqual(view.footprints[key], before)
@@ -1349,6 +1581,63 @@ class FloorEditorTests(unittest.TestCase):
         self.assertTrue(any(target[3] == "zombie" and target[0] == "library" for target in mobs.targets))
         self.assertTrue(any(target[3].endswith("chest") for section in view.floors[0].values()
                             for target in section.targets))
+
+    def test_switch_floors_restores_top_view_and_individual_rotation(self):
+        tree, view, _, button = self.editor(self.plan())
+        top = button(maze.tr("Вид сверху", "Top view"))
+        top.clicked()
+        view.pivot, view.zoom = (100, 0, -200), 12
+        tree.set_cursor((1,))
+        self.assertEqual((view.yaw, view.pitch), (0, math.pi/2))
+        self.assertEqual(view.pivot, (view.center[0], 0, view.center[2]))
+        view.yaw, view.pitch = 0.7, -0.5
+        tree.set_cursor((0,))
+        self.assertEqual((view.yaw, view.pitch), (0, math.pi/2))
+        self.assertEqual(view.pivot, (view.center[0], 0, view.center[2]))
+        self.assertIsNotNone(view.pending_fit)
+        view.yaw, view.pitch = -1.2, 0.3
+        tree.set_cursor((1,))
+        self.assertEqual((view.yaw, view.pitch), (0.7, -0.5))
+        top.clicked()
+        tree.set_cursor((0,))
+        self.assertEqual((view.yaw, view.pitch), (-1.2, 0.3))
+        tree.set_cursor((1,))
+        self.assertEqual((view.yaw, view.pitch), (0, math.pi/2))
+        self.assertFalse(button(maze.tr("Отменить действие", "Undo")).get_sensitive())
+        view.yaw, view.pitch = 0.9, 0.4
+        button(maze.tr("Скопировать", "Copy")).clicked()
+        self.assertEqual(view.floor_number, 3)
+        self.assertEqual((view.yaw, view.pitch), (0.9, 0.4))
+
+    def test_floor_rotation_follows_floor_after_deletion(self):
+        tree, view, _, button = self.editor(self.plan())
+        tree.set_cursor((1,))
+        view.yaw, view.pitch = 1.2, 0.6
+        tree.set_cursor((0,))
+        view.top_view()
+        button(maze.tr("Удалить", "Delete")).clicked()
+        self.assertEqual(view.floor_number, 1)
+        self.assertEqual((view.yaw, view.pitch), (1.2, 0.6))
+
+    def test_top_view_fits_whole_floor_after_zoom_and_pan(self):
+        _, view, _, button = self.editor(self.plan())
+        view.select((0, "0"))
+        view.highlight(["library"])
+        top = button(maze.tr("Вид сверху", "Top view"))
+        for inside, width, height in ((True, 800, 400), (False, 400, 800)):
+            view.set_inside(inside)
+            view.fit_highlight()
+            view.pivot, view.zoom = (100, 0, -200), 12
+            top.clicked()
+            self.assertEqual(view.pivot, (view.center[0], 0, view.center[2]))
+            self.assertEqual(view.active, (0, "0"))
+            self.assertEqual(view.highlighted, ("library",))
+            scale = view.scale(width, height)
+            project = view.plane_projection(width, height, scale)
+            for x, y, z, *_ in view.blocks:
+                u, v = project(x, z, y)
+                self.assertTrue(scale/2 <= u <= width-scale/2)
+                self.assertTrue(scale/2 <= v <= height-scale/2)
 
     def test_pan_keeps_rotation_on_floor(self):
         view = FloorView.__new__(FloorView)

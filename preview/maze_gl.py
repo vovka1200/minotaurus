@@ -155,7 +155,8 @@ class Renderer:
                         0x1908, 0x1401, ct.c_char_p(atlas))
         gl.glBindTexture(0x0DE1, 0)
         self.vao = ct.c_uint()
-        self.buffers = (ct.c_uint * 4)()
+        # Exterior, focused floor, selection, translucent foundations, editor background.
+        self.buffers = (ct.c_uint * 5)()
         gl.glGenVertexArrays(1, ct.byref(self.vao))
         gl.glGenBuffers(len(self.buffers), self.buffers)
         self.uploaded = [None] * len(self.buffers)
@@ -221,7 +222,7 @@ class Renderer:
         gl.glDisable(0x0BE2)  # Write premultiplied alpha for GTK composition.
         gl.glEnable(0x0B71)  # Depth test
         gl.glClearColor(*([ct.c_float(0)]*4))
-        gl.glClear(0x4000 | DEPTH_BUFFER)
+        gl.glClear(0x4000)
         if view.blocks or view.focus:
             gl.glUseProgram(self.program)
             gl.glBindVertexArray(self.vao)
@@ -231,6 +232,8 @@ class Renderer:
                 math.cos(view.yaw), math.sin(view.yaw), math.cos(view.pitch), math.sin(view.pitch))))
             # Keep the entire model inside the depth range when orbiting off-centre.
             depth_radius = view.diameter/2 + math.dist(view.pivot, view.center)
+            if view.background_radius:
+                depth_radius = max(depth_radius, view.background_radius + math.hypot(*view.pivot))
             gl.glUniform3f(self.locations["scale"], *map(ct.c_float, (
                 scale/w, scale/h, 1/depth_radius)))
             gl.glActiveTexture(0x84C0)
@@ -239,8 +242,9 @@ class Renderer:
             gl.glUniform1i(self.locations["firstPlant"], len(TEXTURES))
             gl.glUniform1f(self.locations["detail"], ct.c_float(texture_detail(scale/2)))
             for index, blocks, opacity in view.render_layers():
+                # The editable floor must also cover background floors nearer the camera.
+                gl.glClear(DEPTH_BUFFER)
                 if index:
-                    gl.glClear(DEPTH_BUFFER)
                     self.layer(index, blocks, opacity)
                 else:
                     self.draw_exterior(blocks, opacity, view.yaw, view.pitch)

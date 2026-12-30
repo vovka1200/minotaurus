@@ -271,7 +271,7 @@ class PreviewPanel:
         elif self.single_floor:
             self.view.fit_blocks(self.view.blocks)
 
-    def set_model(self, report, *, keep_camera=False):
+    def set_model(self, report, *, keep_camera=False, floor_angles=None):
         view = self.view
         if keep_camera and view.blocks:
             camera = view.pivot, view.yaw, view.pitch, view.zoom / view.diameter
@@ -288,18 +288,20 @@ class PreviewPanel:
             view.zoom = scale * view.diameter
             view.pending_fit = None
             view.redraw()
+        elif floor_angles is not None:
+            view.fit_floor(*floor_angles)
         else:
             self.reset()
 
 
-def preview_data(commands, regions, floor_ys, markers, wall, dungeon, *, stage=None):
+def preview_data(commands, regions, floor_ys, markers, wall, dungeon, *, stage=None, overhead=()):
     """Collect the same blocks, lighting, inventories and path locally or in a worker."""
     report = dict(groups={}, inside={}, inventories=[], solution=[], markers=markers, dungeon=dungeon,
                   counts=Counter(region[0] for region in regions), room_diameter=largest_room_diameter(regions))
     report["room_boxes"] = list(room_boxes(regions, floor_ys))
     report["blocks"] = surface_blocks(commands, "", regions, report["groups"],
                                       wall=wall, inside=report["inside"], floor_ys=floor_ys,
-                                      dungeon=dungeon, stage=stage, inventories=report["inventories"],
+                                      dungeon=dungeon, stage=stage, overhead=overhead, inventories=report["inventories"],
                                       markers=markers, solution=report["solution"], route_info=report)
     return report
 
@@ -1214,7 +1216,8 @@ def check_route(blocks, regions, markers, inventories, *, route_info=None):
 
 
 def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, floor_ys=None,
-                   dungeon=None, stage=None, inventories=None, markers=None, solution=None, route_info=None, wall="stone_bricks"):
+                   dungeon=None, stage=None, inventories=None, markers=None, solution=None, route_info=None,
+                   wall="stone_bricks", overhead=()):
     shapes, models, entities, mounts = {}, {}, [], {}
     monsters = defaultdict(list) if inside is not None else None
     chests = {}
@@ -1257,6 +1260,12 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
     if groups is not None or inside is not None:
         if stage:
             stage(94, Text("Предпросмотр · группировка помещений", "Preview · grouping rooms"))
+        # The editor supplies upper footprints separately from the detailed active floor.
+        highest = {}
+        if inside is not None and not dungeon and any(r[0].startswith("courtyard_") for r in regions):
+            for _, low, _, footprint in regions:
+                for x, z in footprint:
+                    highest[x, z] = max(low, highest.get((x, z), low))
         # A wall hidden by the neighbouring room becomes visible when highlighted.
         for index, (kind, bottom, top, cells) in enumerate(regions):
             # Keep shifted rooms, stairs and balconies on their planned floor.
@@ -1270,19 +1279,27 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
             }
             outdoors = kind.startswith(("bridge_", "balcony_"))
             room_sources = sources
+            daylight = ()
             if kind.startswith("courtyard_"):
                 # Для отдельных дворов без плана определяем подземелье по грунту и потолку.
                 underground = dungeon
                 if underground is None:
                     underground = any(blocks[pos] in ("mycelium", "dripstone_block") for pos in occupied)
                 outdoors = not underground
+                if inside is not None and outdoors:
+                    covered = {(x, z) for x, z in cells
+                               if (x, z) in overhead or highest[x, z] > bottom}
+                    if covered:
+                        outdoors = False
+                        daylight = set(map(tuple, cells)) - covered
                 if inside is not None and not outdoors:
                     # Решётки в выбоинах не являются окнами.
                     room_sources = {pos: sources[pos] for pos in occupied
                                     if pos in sources and blocks[pos] != "iron_bars"}
             levels = {}
             if inside is not None and not outdoors:
-                levels = lighting.room_light(blocks, occupied, room_sources, cells, bottom, top)
+                levels = lighting.room_light(blocks, occupied, room_sources, cells, bottom, top,
+                                             daylight=daylight)
             default = lighting.OUTDOORS if outdoors else 0
             decor = []
             for cell in cells:
@@ -1761,6 +1778,7 @@ def monster_card(text):
 
 class MazeView:
     center = (0, 0, 0)
+    background_radius = 0
     zoom_step = 1.15
     max_zoom = 1
     pending_fit = None
