@@ -13,7 +13,7 @@ from random import Random
 from localization import Bindings, Text, tr, translated_table
 
 from . import button_icon, lighting, resources
-from .monsters import MONSTER_LAYER, monster_model, outline, silhouette, trap_model
+from .monsters import MONSTER_LAYER, TRAP_LAYER, monster_model, outline, silhouette, trap_model
 from .interior import (BOX, EMISSIVE, TILTED, DYE_COLORS, bars, block_parts, entity_model,
                        railing, torch_axes, wall_mount)
 
@@ -748,10 +748,12 @@ def plan_thresholds(passages):
             for j in range(math.floor(z), math.ceil(z)+1)}
 
 
-def plan_block(block, wall, thresholds):
+def plan_block(block, wall, thresholds, shelf=False):
     # Pale thresholds stay distinct from walls of the same material.
     x, y, z, faces, color, tile = block
-    if (x, y, z) in thresholds:
+    if shelf and faces & 16:
+        color = tuple(c*0.55 for c in color)
+    elif (x, y, z) in thresholds:
         color = tuple(c*0.72 + 0.28 for c in color)
     elif wall:
         color = tuple(c*0.90 for c in color)
@@ -1307,7 +1309,8 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
                     for x, y, z, parts, mob, data, roof in monsters.get(tuple(cell), ()):
                         if (y == top + 1 if roof else bottom <= y <= top):
                             level = lighting.OUTDOORS if roof else levels.get((cell[0], y, cell[1]), default)
-                            layer = layers.setdefault(MONSTER_LAYER, {}).setdefault(kind, [])
+                            mask = TRAP_LAYER if mob == "trap" else MONSTER_LAYER
+                            layer = layers.setdefault(mask, {}).setdefault(kind, [])
                             layer.append((x, y, z, parts, level, mob, data))
                 for entry, direction, data in by_column.get(tuple(cell), ()):
                     if bottom <= entry[1] <= top:
@@ -1725,6 +1728,8 @@ class Section:
     ranges: dict
     levels: array
     targets: tuple = ()
+    target_points: tuple = ()
+    shelves: frozenset = frozenset()
 
     @cached_property
     def groups(self):
@@ -1946,14 +1951,17 @@ class MazeView:
             if cut is None and not focused:
                 continue
             for mask, section in sections.items():
-                if mask == MONSTER_LAYER and (cut is None or not self.monsters):
+                if mask == MONSTER_LAYER and cut is None:
+                    continue
+                if mask == TRAP_LAYER and (cut is None or not self.monsters):
                     continue
                 # A corner stays until both adjoining walls are hidden.
                 if hidden_section(mask, cut):
                     continue
                 blocks, groups = section.lit if cut is not None and self.lighting else (section.blocks, section.groups)
-                if cut == 16 and (mask & 15 or (mask == 32 and thresholds)):
-                    blocks = [plan_block(block, mask & 15, thresholds) for block in blocks]
+                if cut == 16 and (section.shelves or mask & 15 or (mask == 32 and thresholds)):
+                    blocks = [plan_block(block, mask & 15, thresholds, i in section.shelves)
+                              for i, block in enumerate(blocks)]
                     groups = {kind: blocks[a:b] for kind, (a, b) in section.ranges.items()}
                 if focused:
                     self.focus.extend(blocks)
@@ -1999,7 +2007,7 @@ class MazeView:
         if self.floors:
             groups = (section.groups for y, sections in self.floors.items()
                       if self.floor_y is None or y == self.floor_y
-                      for mask, section in sections.items() if mask != MONSTER_LAYER)
+                      for mask, section in sections.items() if mask not in (MONSTER_LAYER, TRAP_LAYER))
         else:
             groups = (self.groups,)
         for group in groups:
@@ -2013,7 +2021,7 @@ class MazeView:
         if not blocks and self.floor_y is not None:
             # Учитываем и скрытые стены, чтобы ракурс не влиял на центр этажа.
             blocks = [block for mask, section in self.floors[self.floor_y].items()
-                      if mask != MONSTER_LAYER for block in section.blocks]
+                      if mask not in (MONSTER_LAYER, TRAP_LAYER) for block in section.blocks]
         self.pivot = model_center(blocks) if blocks else self.center
 
     def fit_highlight(self):
@@ -2156,12 +2164,15 @@ class MazeView:
             blocks, levels = [], array("H")
             ranges = {}
             targets = []
+            points = []
+            shelves = set()
             for kind, layer in rooms.items():
                 start = len(levels)
                 for x, y, z, mask, level, material, *extra in layer:
                     if inventories and material.endswith("chest") and (x, y, z) in inventories:
                         extra = [inventories[x, y, z]]
                     if extra:
+                        points.append((x, y, z))
                         targets.append((kind, len(levels), len(levels)+len(mask), material, extra[0]))
                     blocks.append((x, y, z, mask, material))
                     # All parts of a furnishing share its anchor cell's light.
@@ -2171,10 +2182,12 @@ class MazeView:
                         count = len(shape_parts(mask >> FACE_BITS))
                     else:
                         count = 1
+                    if material in ("bookshelf", "chiseled_bookshelf"):
+                        shelves.update(range(len(levels), len(levels)+count))
                     levels.extend([level] * count)
                 ranges[kind] = (start, len(levels))
             model, *_ = cls.prepare_blocks(blocks)
-            sections[int(direction)] = Section(model, ranges, levels, tuple(targets))
+            sections[int(direction)] = Section(model, ranges, levels, tuple(targets), tuple(points), frozenset(shelves))
         return sections
 
     def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None,
@@ -2515,18 +2528,23 @@ class MazeView:
         self.draw_labels(area, cr)
 
     def monster_at(self, x, y):
+        hit = self.object_at(x, y)
+        if hit:
+            return self.monster_tooltip(*hit[:2])
+
+    def object_at(self, x, y):
         if not self.monster_hits or not self.monster_tooltip:
             return None
         import cairo
         hit = cairo.Context(cairo.RecordingSurface(cairo.CONTENT_ALPHA, None))
         hit.set_line_width(5)
-        for _, bounds, path, mob, data in self.monster_hits:
+        for _, bounds, path, mob, data, point in self.monster_hits:
             left, top, right, bottom = bounds
             if left-3 <= x <= right+3 and top-3 <= y <= bottom+3:
                 hit.new_path()
                 hit.append_path(path)
                 if hit.in_fill(x, y) or hit.in_stroke(x, y):
-                    return self.monster_tooltip(mob, data)
+                    return mob, data, point
         return None
 
     def draw_monsters(self, cr, angles, scale, width, height):
@@ -2537,16 +2555,17 @@ class MazeView:
             for mask, section in sections.items():
                 if hidden_section(mask, self.cut):
                     continue
-                for kind, start, end, mob, data in section.targets:
+                for i, (kind, start, end, mob, data) in enumerate(section.targets):
                     if self.selected and kind not in self.highlighted:
                         continue
                     depth = silhouette(cr, section.blocks[start:end], self.pivot, angles, scale, width, height)
                     if depth != -math.inf:
-                        hits.append((depth, cr.path_extents(), cr.copy_path(), mob, data))
+                        point = section.target_points[i] if section.target_points else None
+                        hits.append((depth, cr.path_extents(), cr.copy_path(), mob, data, point))
         self.monster_hits = sorted(hits, key=lambda entry: entry[0], reverse=True)
         if hits:
             cr.new_path()
-            for _, _, path, _, _ in hits:
+            for _, _, path, _, _, _ in hits:
                 cr.append_path(path)
             outline(cr)
 
@@ -2672,6 +2691,8 @@ class MazeView:
                 axes.append((nx, ny, min(values)-pad, max(values)+pad))
             rooms.append(axes)
         for role, (x, y, z) in markers.items():
+            if role in ("entrance", "exit") and not self.show_solution:
+                continue
             if self.floor_y is not None and min(self.floors, key=lambda h: abs(h+0.5-y)) != self.floor_y:
                 continue
             u, v = project(x, z, y)

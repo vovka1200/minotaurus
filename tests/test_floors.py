@@ -2393,6 +2393,13 @@ class PreviewTests(unittest.TestCase):
         markers = {"entrance": (1, 0.5, 1), "exit": (3, 7.5, 3)}
         view.set_prepared(model, markers, floors={0: {}, 7: {}},
                           stair_markers={"0": {"stair_entrance": (2, 0.5, 2)}})
+        view.draw_labels(view.area, Mock())
+        view.draw_marker.assert_not_called()
+        view.set_floor(0)
+        view.draw_labels(view.area, Mock())
+        self.assertEqual([call.args[1] for call in view.draw_marker.call_args_list], ["stair_entrance"])
+        view.draw_marker.reset_mock()
+        view.show_solution = True
         for floor in (None, 0, None):
             view.set_floor(floor)
             view.draw_labels(view.area, Mock())
@@ -2929,6 +2936,7 @@ class PreviewTests(unittest.TestCase):
         view.zoom = view.max_zoom / 1.15**6
         self.assertAlmostEqual(view.scale(500, 300) * diameter, 300 * 0.92)
         view.markers = {"exit": view.center}
+        view.show_solution = True
         view.draw_marker = Mock()
         view.press(view.area, Mock(button=1, x=25, y=50))
         view.drag(view.area, Mock(x=10, y=80))
@@ -2957,6 +2965,7 @@ class PreviewTests(unittest.TestCase):
         view.release(view.area, Mock(button=1))
         self.assertNotEqual(view.pivot, view.center)
         view.markers = {"exit": view.pivot}
+        view.show_solution = True
         view.draw_marker = Mock()
         view.press(view.area, Mock(button=3, x=400, y=250))
         view.drag(view.area, Mock(x=510, y=290))

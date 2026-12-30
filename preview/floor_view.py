@@ -6,6 +6,7 @@ from collections import defaultdict
 from localization import tr
 
 from .maze_preview import MazeView, PLAIN, visible_faces
+from .monsters import outline
 
 
 def _outlines(cells):
@@ -34,6 +35,11 @@ def _outlines(cells):
 class FloorView(MazeView):
     other_floors = conflict = ()
     conflict_timer = None
+    background_press = None
+    object_drag = None
+    object_offset = (0, 0)
+    object_targets = None
+    selected_mob = mob_button = None
 
     def __init__(self, area, select, move, monster_tooltip, preview_join):
         self.room_buttons = {}
@@ -102,14 +108,17 @@ class FloorView(MazeView):
         style = Gtk.CssProvider()
         style.load_from_data(b"""
             button { min-width: 24px; min-height: 24px; padding: 1px; border-radius: 50%;
-                     background: #103341; color: white; border: 2px solid #21e5ef; }
-            button:hover, button:focus { background: #006d79; border-color: white; }
+                     background: white; color: black; border: 2px solid black;
+                     box-shadow: none; -gtk-icon-shadow: none; }
+            button:hover, button:focus { background: white; border-color: #008ca0; }
         """)
         for action, icon, title, callback in (
             ("left", "object-rotate-left-symbolic", tr("Повернуть влево на 90°", "Rotate left 90°"),
              lambda _: rotate(-1)),
             ("right", "object-rotate-right-symbolic", tr("Повернуть вправо на 90°", "Rotate right 90°"),
              lambda _: rotate(1)),
+            ("mob", "object-rotate-right-symbolic", tr("Повернуть монстра на 90°", "Rotate mob 90°"),
+             lambda _: self.rotate_mob(self.selected_mob)),
             ("top", "view-fullscreen-symbolic", title_size, size_menu),
             ("bottom", "media-playlist-shuffle-symbolic",
              tr("Случайный сид комнаты", "Randomize room seed"), randomize),
@@ -126,7 +135,10 @@ class FloorView(MazeView):
                 button.connect("motion-notify-event", self.resize_drag)
                 button.connect("button-release-event", self.resize_release)
                 button.connect("grab-broken-event", self.cancel_resize)
-            self.room_buttons[button] = action
+            if action == "mob":
+                self.mob_button = button
+            else:
+                self.room_buttons[button] = action
             overlay.add_overlay(button)
         overlay.connect("get-child-position", self.position_room_button)
 
@@ -149,6 +161,7 @@ class FloorView(MazeView):
         return dict(left=ordered[0], right=ordered[-1], top=free[0], bottom=free[-1])
 
     def set_active(self, key, *, resizable=False):
+        self.selected_mob = None
         self.active = key
         self.resize_start = self.resize_options = self.resize_preview = None
         self.corners = self.outer_corners(self.footprints[key]) if key in self.anchors else ()
@@ -224,10 +237,28 @@ class FloorView(MazeView):
 
     def redraw(self, area=None):
         super().redraw(area)
-        if self.room_buttons and self.corners:
+        if self.mob_button is not None:
+            if not self.inside or not self.monsters or (self.selected and self.selected_mob
+                    and self.selected_mob[0]["type"] not in self.highlighted):
+                self.selected_mob = None
+            self.mob_button.set_visible(self.selected_mob is not None)
+        if (self.room_buttons and self.corners) or self.selected_mob:
             self.overlay.queue_allocate()
 
     def position_room_button(self, overlay, button, rect):
+        if button is self.mob_button and self.selected_mob:
+            width, height = overlay.get_allocated_width(), overlay.get_allocated_height()
+            scale = self.scale(width, height)
+            x, z = self.selected_mob[2]
+            # Anchor the arrow at the lower right of the projected footprint.
+            u, v = self.plane_projection(width, height, scale)(x, z, -.5)
+            radius = (1 if x % 1 else .5)*scale
+            extent = radius*(abs(math.cos(self.yaw)) + abs(math.sin(self.yaw)))
+            size = button.get_preferred_size()[1]
+            rect.width, rect.height = size.width, size.height
+            rect.x = round(min(u+extent+2, width-size.width))
+            rect.y = round(min(v+extent*abs(math.sin(self.pitch))+2, height-size.height))
+            return True
         if button not in self.room_buttons or not self.corners:
             return False
         width, height = overlay.get_allocated_width(), overlay.get_allocated_height()
@@ -303,6 +334,7 @@ class FloorView(MazeView):
         self.redraw()
 
     def set_rooms(self, rooms, marker_keys=None, junctions=None):
+        self.selected_mob = None
         self.clear_conflict()
         self.other_floors = ()
         self.background_radius = 0
@@ -360,14 +392,23 @@ class FloorView(MazeView):
         return cx+dx, cz+dz
 
     def press(self, area, event):
+        self.background_press = None
         if event.button == 1 and self.blocks:
+            self.object_drag = None
+            self.object_offset = (0, 0)
             double = event.type == self.double_click
             if double:
                 # GTK already sent the second press as a possible drag.
                 self.dragging = self.origin = self.pressed_monster = None
             key = self.marker_at(event.x, event.y)
-            if not double and key is None and self.monster_at(event.x, event.y):
+            if not double and key is None and (hit := self.object_at(event.x, event.y)):
+                point = self.plane(area, event.x, event.y)
+                if point and self.object_targets and hit[2] in self.object_targets:
+                    self.object_drag = self.object_targets[hit[2]], point
                 return super().press(area, event)
+            if self.selected_mob:
+                self.selected_mob = None
+                self.redraw()
             point = self.plane(area, event.x, event.y)
             if point is None:
                 return super().press(area, event)
@@ -385,6 +426,8 @@ class FloorView(MazeView):
                     self.dragging = key, x, z
                 self.offset = (0, 0)
                 return
+            if not double:
+                self.background_press = event.x, event.y
         super().press(area, event)
 
     def snap(self, key, dx, dz):
@@ -406,8 +449,33 @@ class FloorView(MazeView):
             self.joined = None
         return dx, dz
 
+    def object_cells(self, target, *, others=False):
+        """Include both halves of a chest and all four blocks under a wide mob."""
+        for (x, y, z), item in self.object_targets.items():
+            same = item[0] is target[0] and item[1] == target[1]
+            if same != others:
+                steps = (-.5, .5) if x % 1 else (0,)
+                for i in steps:
+                    for j in steps:
+                        yield x+i, y, z+j
+
+    def check_background_drag(self, area, event):
+        if self.background_press:
+            x, y = self.background_press
+            if area.drag_check_threshold(int(x), int(y), int(event.x), int(event.y)):
+                self.background_press = None
+
     def drag(self, area, event):
-        if self.dragging:
+        self.check_background_drag(area, event)
+        if self.object_drag:
+            _, (x, z) = self.object_drag
+            point = self.plane(area, event.x, event.y)
+            if point:
+                self.object_offset = round(point[0]-x), round(point[1]-z)
+                if any(self.object_offset):
+                    self.pressed_monster = None
+                self.redraw()
+        elif self.dragging:
             key, x, z = self.dragging
             point = self.plane(area, event.x, event.y)
             if point is None:
@@ -419,7 +487,22 @@ class FloorView(MazeView):
             super().drag(area, event)
 
     def release(self, area, event):
-        if self.dragging and event.button == 1:
+        if self.object_drag and event.button == 1:
+            target, _ = self.object_drag
+            self.object_drag = None
+            delta = self.object_offset
+            self.object_offset = (0, 0)
+            previous = self.selected_mob
+            if self.pressed_monster and not any(delta) and target is not previous:
+                self.selected_mob = target if ":mob:" in target[1] else None
+                if self.selected_mob:
+                    self.pressed_monster = None
+            super().release(area, event)
+            if any(delta):
+                self.move_object(target, *delta)
+            if any(delta) or self.selected_mob is not previous:
+                self.redraw()
+        elif self.dragging and event.button == 1:
             key, _, _ = self.dragging
             self.dragging = None
             dx, dz = self.offset
@@ -430,6 +513,10 @@ class FloorView(MazeView):
             self.redraw()
         else:
             super().release(area, event)
+            self.check_background_drag(area, event)
+            if event.button == 1 and self.background_press:
+                self.background_press = None
+                self.select(None)
 
     def selected_passages(self):
         selected = super().selected_passages()
@@ -441,12 +528,38 @@ class FloorView(MazeView):
             selected[x+ox, y, z+oz] = dx, dz, role
         return selected
 
+    def draw_monsters(self, cr, angles, scale, width, height):
+        super().draw_monsters(cr, angles, scale, width, height)
+        if self.selected_mob:
+            for _, _, path, _, _, point in self.monster_hits:
+                if self.object_targets.get(point) is self.selected_mob:
+                    cr.new_path()
+                    cr.append_path(path)
+                    outline(cr, selected=True)
+                    break
+
     def draw_labels(self, area, cr):
         self.marker_hits.clear()
         cells = self.resize_preview[1] if self.resize_preview else self.footprints.get(self.active)
-        if cells or self.conflict:
+        if cells or self.conflict or self.object_drag:
             width, height = area.get_allocated_width(), area.get_allocated_height()
             project = self.plane_projection(width, height, self.scale(width, height))
+        if self.object_drag and any(self.object_offset):
+            target, _ = self.object_drag
+            dx, dz = self.object_offset
+            cr.save()
+            cr.new_path()
+            for x, y, z in self.object_cells(target):
+                cr.new_sub_path()
+                for a, b in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5)):
+                    cr.line_to(*project(x+dx+a, z+dz+b, y-.5))
+                cr.close_path()
+            cr.set_source_rgba(.1, .85, 1, .55)
+            cr.fill_preserve()
+            cr.set_source_rgb(.7, 1, 1)
+            cr.set_line_width(2)
+            cr.stroke()
+            cr.restore()
         if self.conflict:
             cr.save()
             cr.new_path()

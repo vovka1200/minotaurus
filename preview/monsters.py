@@ -4,10 +4,11 @@ from itertools import groupby
 import math
 import re
 
-from .interior import box, item_color, WOOD, METAL
+from .interior import box, item_color, oriented, DIRECTIONS, WOOD, METAL
 
 # Отдельный слой за пределами шести битов среза стен.
 MONSTER_LAYER = 64
+TRAP_LAYER = 256
 BLACK = (27, 24, 30)
 BONE = (202, 200, 190)
 RED = (245, 35, 18)
@@ -89,6 +90,9 @@ def monster_model(command, height):
 
 
 def parts(kind, data):
+    rotation = re.search(r"Rotation:\[(-?\d+)f", data)
+    yaw = int(rotation[1]) if rotation else 0
+    box = oriented(tuple(DIRECTIONS)[yaw//90 % 4])
     if kind in ("spider", "cave_spider"):
         small = kind == "cave_spider"
         body = (25, 68, 74) if small else (54, 43, 41)
@@ -219,7 +223,7 @@ def silhouette(cr, blocks, pivot, angles, scale, width, height):
     return depth
 
 
-def outline(cr):
+def outline(cr, *, selected=False):
     """Оставляем только внешнюю часть штрихов вокруг общего силуэта."""
     import cairo
 
@@ -238,7 +242,9 @@ def outline(cr):
     mask = cr.pop_group()
     base = mask.get_matrix()
     cr.push_group()
-    for radius, color in ((4, (0, 0, 0, .13)), (1.5, (1, .97, .80, .96))):
+    strokes = (((5, (0, 0, 0, .32)), (3.5, (1, 1, 1, 1))) if selected else
+               ((4, (0, 0, 0, .13)), (1.5, (1, .97, .80, .96))))
+    for radius, color in strokes:
         cr.set_source_rgba(*color)
         for i in range(8):
             angle = i*math.pi/4

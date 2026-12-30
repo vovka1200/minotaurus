@@ -8761,12 +8761,14 @@ class DesignedPlan(list):
     """Room rows with optional X/Z anchors and orientations for each floor's objects."""
 
     def __init__(self, floors, positions, auto_yards=None, treasury=True, facings=None, stair_keys=None,
-                 passages=None, saved_positions=None, room_seeds=None):
+                 passages=None, saved_positions=None, room_seeds=None, object_moves=None):
         super().__init__(floors)
         plan_count(self)
         if not isinstance(treasury, bool):
             raise ValueError(tr("Неверная настройка сокровищницы", "Invalid treasury setting"))
         self.treasury = treasury
+        self.preview_floor = 0
+        self.cameras = [None for _ in self]
         # Inactive manual placements are editor state. Only positions affect generation.
         self.saved_positions = [{} for _ in self] if saved_positions is None else saved_positions
         if any(not isinstance(data, list) or len(data) != len(self) for data in (positions, self.saved_positions)):
@@ -8788,6 +8790,23 @@ class DesignedPlan(list):
         self.room_seeds = [{} for _ in self] if room_seeds is None else room_seeds
         if not isinstance(self.room_seeds, list) or len(self.room_seeds) != len(self):
             raise ValueError(tr("Неверные сиды комнат", "Invalid room seeds"))
+        self.object_moves = [{} for _ in self] if object_moves is None else object_moves
+        if not isinstance(self.object_moves, list) or len(self.object_moves) != len(self):
+            raise ValueError(tr("Неверные позиции объектов", "Invalid object positions"))
+        for floor in self.object_moves:
+            if not isinstance(floor, dict):
+                raise ValueError(tr("Неверные позиции объектов", "Invalid object positions"))
+            for key, moves in floor.items():
+                if not isinstance(key, str) or not isinstance(moves, dict):
+                    raise ValueError(tr("Неверные позиции объектов", "Invalid object positions"))
+                for name, point in moves.items():
+                    if (not isinstance(name, str) or not re.fullmatch(r"\w+:(?:(?:chest|stand):\d+|mob:\d+:\w+:\d+)", name)
+                            or not isinstance(point, (list, tuple))
+                            or not (len(point) == 2 or (len(point) == 3 and ":mob:" in name
+                                                       and type(point[2]) is int and point[2] in range(4)))
+                            or any(type(n) is not int and not (":mob:" in name and type(n) is float
+                                                             and (2*n).is_integer()) for n in point)):
+                        raise ValueError(tr("Неверные позиции объектов", "Invalid object positions"))
         # Each pair of adjacent floors shares its shafts. Keep stable keys so
         # deleting one staircase doesn't change another's seeded position.
         self.stair_keys = [["stairs"] for _ in self[1:]] if stair_keys is None else stair_keys
@@ -8843,7 +8862,7 @@ def _plan_payload(plan):
     if isinstance(plan, DesignedPlan):
         return dict(floors=list(plan), positions=plan.positions, auto_yards=plan.auto_yards,
                     treasury=plan.treasury, facings=plan.facings, stair_keys=plan.stair_keys,
-                    passages=plan.passages, room_seeds=plan.room_seeds)
+                    passages=plan.passages, room_seeds=plan.room_seeds, object_moves=plan.object_moves)
     return plan
 
 
@@ -9503,6 +9522,10 @@ def _design_layout(plan, seed, color, dungeon):
                 for door in doors:
                     door["used"] = True
                 # Rooms finish their own doorways after the adjoining corridor walls.
+                for room in rooms:
+                    if "design_key" in room:
+                        owner, key = room["design_key"]
+                        room["object_moves"] = plan.object_moves[owner].get(key, {})
                 rooms[:0] = parts
             if not dungeon:
                 _courtyard_clearance(floors)
@@ -9806,6 +9829,7 @@ def _transform_placements(
                 "interior": {tr(cell) for cell in placement["interior"]},
                 "balcony_cells": {tr(c) for c in placement.get("balcony_cells", ())},
                 "protected": {tr(cell) for cell in placement["protected"]},
+                "object_moves": placement.get("object_moves", {}),
                 "monsters": placement.get("monsters"),
                 "chest_loot": placement.get("chest_loot"),
                 "torches": placement.get("torches", 1),
@@ -10004,8 +10028,100 @@ def _dark_traps(commands, traps, torches, dungeon):
                 pending.clear()
 
 
+def _object_point(room, point, *, local=False):
+    """Coordinates relative to block centres, including half steps for wide mobs."""
+    x, z = point
+    a, b = room["origin"]
+    turns = DIR_INDEX[room["face"]]
+    if local:
+        return _rotate_cell((x-a, z-b), -turns)
+    u, v = _rotate_cell(point, turns)
+    return a+u, b+v
+
+
+def _furniture_commands(room, lines, targets):
+    from preview.maze_preview import block_map
+
+    moves = room.get("object_moves", {})
+    if not moves and targets is None:
+        return lines
+    groups = {}
+    halves = {}
+    for i, line in enumerate(lines):
+        if line.startswith("setblock ") and "chest[" in line:
+            _, x, y, z, state = line.split(maxsplit=4)
+            if not state.partition("[")[0].endswith("chest"):
+                continue
+            kind = "chest"
+        elif "run summon minecraft:armor_stand " in line:
+            x, y, z = line.partition("positioned ")[2].split()[:3]
+            kind = "stand"
+        else:
+            continue
+        cell = tuple(math.floor(float(n[1:] or 0)) for n in (x, y, z))
+        groups.setdefault((kind, cell), []).append(i)
+        if kind == "chest" and "type=left" in state:
+            face = state.partition("facing=")[2].split(",")[0].split("]")[0]
+            u, h, v = cell
+            a, b = _advance((u, v), RIGHT_DIRECTIONS[face], 1)
+            halves[cell] = a, h, b
+    for left, right in halves.items():
+        groups["chest", left].extend(groups.pop(("chest", right), []))
+    if not groups:
+        return lines
+    blocks = block_map(lines) if moves else {}
+    # Resolve all destinations together so a vacated cell can be reused,
+    # even when its old occupant appears later in the command stream.
+    objects = {}
+    counts = defaultdict(int)
+    for (kind, cell), indices in groups.items():
+        key = f"{room['type']}:{kind}:{counts[kind]}"
+        counts[kind] += 1
+        cells = {cell}
+        if cell in halves:
+            cells.add(halves[cell])
+        objects[key] = kind, cell, cells, indices
+        if kind == "chest":
+            for pos in cells:
+                blocks.pop(pos, None)
+
+    destinations = {}
+    for key, (_, (x, y, z), cells, _) in objects.items():
+        if key not in moves:
+            continue
+        a, b = _object_point(room, moves[key])
+        dest = {(u+a-x, h, v+b-z) for u, h, v in cells}
+        if all((u, v) in room["interior"] and (u, h-1, v) in blocks
+               and (u, h+1, v) not in blocks and (u, h, v) not in blocks for u, h, v in dest):
+            destinations[key] = dest
+    while destinations:
+        occupied = Counter(pos for key, (_, _, cells, _) in objects.items()
+                           for pos in destinations.get(key, cells))
+        conflicts = [key for key, cells in destinations.items() if any(occupied[p] > 1 for p in cells)]
+        if not conflicts:
+            break
+        for key in conflicts:
+            del destinations[key]
+
+    for key, (kind, (x, y, z), cells, indices) in objects.items():
+        if key in destinations:
+            a, b = _object_point(room, moves[key])
+            for i in indices:
+                parts = lines[i].split(" ")
+                start = 1 if kind == "chest" else parts.index("positioned")+1
+                for j, delta in ((start, a-x), (start+2, b-z)):
+                    number = parts[j][1:] or "0"
+                    parts[j] = "~" + str((float(number) if "." in number else int(number)) + delta)
+                lines[i] = " ".join(parts)
+            x, z = a, b
+        if targets is not None:
+            for pos in destinations.get(key, cells):
+                targets[pos] = room, key, (x, z)
+    return lines
+
+
 def _maze_room_commands(
-    placements: list[dict], decor_rng: random.Random | None, *, interior: bool = True
+    placements: list[dict], decor_rng: random.Random | None, *, interior: bool = True, targets=None
 ) -> list[str]:
     commands: list[str] = []
     traps = []
@@ -10033,6 +10149,8 @@ def _maze_room_commands(
         lines = _room_build_commands(placement, decor_rng, interior=interior)
         if placement["type"] == "bedroom" and "room_seed" in placement:
             lines = _room_build_commands(placement, random.Random(placement["room_seed"]), interior=interior)
+        if interior and "object_moves" in placement and placement["type"] not in MAZE_COURTYARD_TYPES:
+            lines = _furniture_commands(placement, lines, targets)
         for command in lines:
             if corridor and "corridor_light" in command and " run setblock " in command:
                 x, h, z = (int(v[1:] or 0) for v in command.split()[-4:-1])
@@ -10052,14 +10170,17 @@ def _maze_room_commands(
             continue
         y = room.get("y", 0)
         rng = random.Random(room["room_seed"]) if "room_seed" in room else decor_rng or random.Random()
-        for command in courtyard_ground_commands(
+        ground = courtyard_ground_commands(
             room["face"], room["origin"], room["length"], room["width"],
             room["door_side"], rng, room["type"], interior=interior,
             dungeon=room.get("dungeon", False),
             closed={i for i, door in enumerate(room["doors"]) if door.get("disabled")},
             reverse=bool(room.get("maze_entry")),
             clearance=room.get("clearance"),
-        ):
+        )
+        if interior and "object_moves" in room:
+            ground = _furniture_commands(room, ground, targets)
+        for command in ground:
             commands.append(f"execute positioned ~ ~{y} ~ run {command}" if y and not command.startswith("#") else command)
     # Закладываем неиспользованные проёмы, кроме входа и выхода.
     for placement in placements:
@@ -10942,7 +11063,8 @@ def _boss_functions(dungeon, difficulty="normal"):
     return {name: (lines, {}) for name, lines in functions.items()}
 
 
-def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=False, minotaur=False, trait="normal", difficulty="normal"):
+def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=False, minotaur=False,
+                 trait="normal", difficulty="normal", yaw=None):
     tags = [MAZE_ENTITY_TAG, MONSTER_TAG]
     if trait != "normal":
         tags.append(TRAIT_TAG + trait)
@@ -10953,6 +11075,8 @@ def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=Fa
         if attacks:
             tags.append(ATTACK_TAG + "_".join(attacks))
     fields = ["Tags:" + json.dumps(tags, separators=(",", ":")), "PersistenceRequired:1b"]
+    if yaw is not None:
+        fields.append(f"Rotation:[{yaw}f,0f]")
     table = "skeleton" if mob in SKELETON_TYPES else "monster"
     attributes = {}
     if trait == "guard":
@@ -11095,16 +11219,6 @@ def _equipment_lines(mob, data):
     yield from gear.values() or [tr("Без брони", "No armor")]
 
 
-def _armor_stand_cells(room):
-    if room["type"] == "armory":
-        stands = [(s["f"], s["r"]) for s in room["armory"]["armor_stands"]]
-    else:
-        return set()
-    x, z = room["origin"]
-    fx, fz, rx, rz = FACE_VECTORS[room["face"]]
-    return {(x + f * fx + r * rx, z + f * fz + r * rz) for f, r in stands}
-
-
 def _wide_cells(free):
     """Нижние углы свободных площадок 2×2."""
     return {(x, z) for x, z in free if {(x+1, z), (x, z+1), (x+1, z+1)} <= free}
@@ -11176,10 +11290,16 @@ def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=
 
 
 def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs=None, difficulty="normal",
-                      include_roof=True):
+                      include_roof=True, targets=None):
     """Ищем свободные места после установки мебели и постройки верхних этажей."""
     from preview.maze_preview import block_map
 
+    stands = defaultdict(set)
+    if interior:
+        entities = []
+        block_map((line for line in commands if "run summon minecraft:armor_stand " in line), entities=entities)
+        for (x, y, z), *_ in entities:
+            stands[y].add((x, z))
     blocks = block_map(commands)
     tops = {}
     for x, y, z in blocks:
@@ -11230,8 +11350,6 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
             groups = custom
 
         boss = _has_minotaur(room)
-        if boss:
-            groups = sorted(groups, key=lambda group: group[0] != "ravager")
         cells = room["interior"]
         floor = room.get("y", 0)
         roof = _vertical_bounds(room)[1] + 1
@@ -11247,7 +11365,7 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                     and blocks.get((x, y + 1, z)) in (None, "tall_grass")
                     and (y != roof or tops[x, z] == y - 1)}
             if interior and y == floor:
-                free -= _armor_stand_cells(room)
+                free -= stands.get(y, set())
             basin = None
             if kind == COURTYARD5_FUNCTION_NAME and any(mob == "drowned" for mob, *_ in groups):
                 # В больших чашах вода растекается уже после выполнения команд.
@@ -11257,17 +11375,57 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                          and (x, y + 1, z) not in blocks}
                 free -= basin
             hedge_space = None
-            for mob, amount, *equipment in groups:
+            moves = room.get("object_moves", {}) if y == floor else {}
+            # Process the boss first without changing the row numbers saved by the editor.
+            rows = list(enumerate(groups))
+            if boss:
+                rows.sort(key=lambda item: item[1][0] != "ravager")
+            reserved = {}
+            arena = set()
+            if moves and boss:
+                cx, cz = _arena_center(room)
+                arena = {(cx-i, cz-j) for i in (0, 1) for j in (0, 1)}
+            for row, (species, count, *_) in (rows if moves else ()):
+                if custom is None and kind == "warehouse" and species == "spider" and not _wide_cells(free):
+                    species = "cave_spider"
+                space = basin if basin is not None and species == "drowned" else free
+                for n in range(count):
+                    key = f"{kind}:mob:{row}:{species}:{n}"
+                    if key not in moves:
+                        continue
+                    a, b = _object_point(room, moves[key][:2])
+                    wide = species in ("spider", "ravager")
+                    offsets = (-.5, .5) if wide else (0,)
+                    cells_needed = {(a+i, b+j) for i in offsets for j in offsets}
+                    moving_boss = boss and row == rows[0][0] and n == 0
+                    if not moving_boss and cells_needed & arena:
+                        continue
+                    if not cells_needed <= space or (species == "ravager" and any(
+                            (i, y+2, j) in blocks for i, j in cells_needed)):
+                        continue
+                    if moving_boss:
+                        arena.clear()
+                    space -= cells_needed
+                    x, z = (int(a+.5), int(b+.5)) if wide else (a+.5, b+.5)
+                    reserved[row, n] = x, y, z, cells_needed
+            for row, (mob, amount, *equipment) in rows:
                 trait = equipment.pop() if len(equipment) == 3 else "auto"
                 if trait == "auto":
                     trait = "normal" if y == roof else _default_trait(kind, mob)
                 yard_spiders = custom is None and kind in MAZE_COURTYARD_TYPES and mob in ("spider", "cave_spider")
                 positions = basin if basin is not None and mob == "drowned" else free
                 if (custom is None and kind == "warehouse" and y == floor
-                        and mob == "spider" and not _wide_cells(free)):
+                        and mob == "spider" and not _wide_cells(free)
+                        and ((row, 0) not in reserved or len(reserved[row, 0][3]) == 1)):
                     mob = "cave_spider"
                 overhead = {(x, z) for x, z in free if (x, y + 2, z) in blocks} if mob == "ravager" else ()
-                center = _arena_center(room) if boss else None
+                center = _arena_center(room) if boss and (row, 0) not in reserved else None
+                manual = {n: reserved[row, n] for n in range(amount) if (row, n) in reserved}
+                # Keep the gear roll in step with automatic placement for single-cell mobs.
+                if manual and mob not in ("spider", "ravager"):
+                    for i in range(len(manual)):
+                        rng.randrange(len(positions) + len(manual) - i)
+                amount -= len(manual)
                 spots = [(x, y, z, occupied) for x, z, occupied in _monster_positions(
                     mob, positions, amount, face, rng, overhead=overhead, center=center)]
                 remaining = amount - len(spots)
@@ -11280,13 +11438,24 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                     spots.extend((x, height, z, occupied) for x, z, occupied in _monster_positions(
                         mob, hedge_space, remaining, face, rng, supports=leaves))
 
-                for index, (x, height, z, occupied) in enumerate(spots, 1):
+                automatic = iter(spots)
+                for n in range(amount + len(manual)):
+                    spot = manual.get(n) or next(automatic, None)
+                    if spot is None:
+                        continue
+                    x, height, z, occupied = spot
+                    index = n+1
+                    key = f"{kind}:mob:{row}:{mob}:{n}"
+                    if targets is not None and "design_key" in room and height == floor:
+                        targets[x-.5, height, z-.5] = room, key, (x-.5, z-.5)
                     actual = "swift" if yard_spiders and index % 3 == 0 else trait
                     if difficulty == "easy":
                         actual = "lazy"
                     is_boss = boss and mob == "ravager"
+                    move = moves.get(key, ())
+                    yaw = (move[2] + DIR_INDEX[room["face"]]) % 4 * 90 if len(move) == 3 else None
                     nbt = _monster_nbt(mob, rng, *equipment, courtyard=kind in MAZE_COURTYARD_TYPES,
-                                       minotaur=is_boss, trait=actual, difficulty=difficulty)
+                                       minotaur=is_boss, trait=actual, difficulty=difficulty, yaw=yaw)
                     boss = False
                     summon = f"summon minecraft:{mob} ~{x} ~{height} ~{z} {nbt}"
                     if y == roof:
@@ -11304,8 +11473,12 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                                   f"{TRAIT_SPEED[actual]} add_multiplied_base")
                         result.append(f"execute positioned ~{x} ~{height} ~{z} as {target} run {action}")
                     if is_boss:
-                        result.append(f"execute positioned ~{x} ~{y} ~{z} summon minecraft:marker "
-                                      f"run function {NAMESPACE}:boss_init")
+                        # The marker anchors the arena bounds. boss_init looks for the new
+                        # ravager at the execution position while @s remains the marker.
+                        cx, cz = _arena_center(room)
+                        offset = f"positioned ~{x-cx} ~ ~{z-cz} " if (x, z) != (cx, cz) else ""
+                        result.append(f"execute positioned ~{cx} ~{y} ~{cz} summon minecraft:marker "
+                                      f"{offset}run function {NAMESPACE}:boss_init")
                     if placed_mobs is not None:
                         place = "roof" if y == roof else _poem_room(room)
                         placed_mobs.setdefault(place, set()).add("minotaur" if is_boss else mob)
@@ -13370,7 +13543,7 @@ def _window_header(root, ui):
             (tr("Добыча", "Loot"), tr(
                 "Если включён интерьер, справа от блока-якоря стоит сундук «Дары Минотавра». В нём вы найдёте "
                 "снаряжение и книгу «Песнь Минотавра» о вашем лабиринте.\nВход в лабиринт Минотавра открывается "
-                "кнопкой над дверью. Победите разорителя в центре двора и поставьте красный факел на медный "
+                "кнопкой над дверью. Победите разорителя во дворе и поставьте красный факел на медный "
                 "блок над выходом, если он есть. Без Минотавра ищите факелы в стартовом сундуке.\n"
                 "Если в плане есть сокровищница, поставьте красный факел на медный блок над её дверью. "
                 "В одном из восьми двойных медных "
@@ -13391,8 +13564,8 @@ def _window_header(root, ui):
                 "Сдвигайте модель левой кнопкой мыши, вращайте правой. Сдвиг меняет точку вращения. Меняйте "
                 "масштаб колёсиком. Двойной щелчок левой кнопкой сбрасывает вид. В меню «Выделить помещения» "
                 "можно отметить несколько типов сразу. Зелёная стрелка показывает вход, оранжевая — выход, синяя "
-                "— выход на крышу. В списке «Все этажи» выберите этаж, чтобы увидеть его вход и выход и "
-                "приглушить остальные этажи. «Путь решения» проверяет маршрут от входа до выхода. Полупрозрачная "
+                "— выход на крышу. В списке «Все этажи» выберите этаж, чтобы рассмотреть его и "
+                "приглушить остальные этажи. «Путь решения» показывает метки входа и выхода и проверяет маршрут между ними. Полупрозрачная "
                 "линия идёт правее середины прохода, чтобы был виден обратный путь. В помещении видно не больше "
                 "одной стрелки пути. На повороте она показывает, куда идти дальше. На пересечении дугой отмечен "
                 "более поздний участок пути. В помещении с дугой стрелка пути скрыта. "
@@ -13402,19 +13575,24 @@ def _window_header(root, ui):
                 "При взгляде строго сверху срез на высоте двух блоков над полом показывает окна и проходы. "
                 "В режиме «Внутри» включите «Освещение», чтобы увидеть свет от факелов и фонарей. Включите «Монстры, "
                 "ловушки и сундуки», чтобы найти ловушки и осмотреть добычу. Наведите указатель на сундук, стойку для брони или "
-                "монстра для подробностей. Щелчок закрепляет подсказку, Esc закрывает её. На вкладке «Статистика» "
+                "монстра для подробностей. В редакторе перетащите объект, чтобы переместить его. "
+                "Щёлкните по монстру и нажмите круглую стрелку, чтобы повернуть его на 90°. "
+                "Повторный щелчок по монстру закрепляет подсказку, Esc закрывает её. "
+                "На вкладке «Статистика» "
                 "нажмите заголовок столбца для сортировки.",
                 "Hover over an icon above the preview to see what it does. "
                 "Drag with the left mouse button to pan or the right button to rotate. Scroll to zoom. Select a "
-                "floor or highlight rooms to inspect the layout. Solution path checks the route from entrance to exit. "
+                "floor or highlight rooms to inspect the layout. Solution path labels the entrance and exit and checks the route between them. "
                 "The translucent line runs just right of centre so you can see the return path. Each room has "
                 "at most one route arrow. At a turn it points in the new direction. At crossings, the later "
                 "stretch arcs over the earlier one and the room’s route arrow is hidden. "
                 "If a tunnel requires a trapdoor, a purple arrow marks the warehouse "
                 "chest. A warning appears if you cannot reach a trapdoor before the tunnel. Inside hides nearby "
                 "walls. From directly above, the cutaway shows windows and doorways two blocks above the floor. "
-                "Turn on Inside to enable Lighting and Mobs, traps and chests. Hover over a chest, armor stand or mob to see details. Click to pin the tooltip "
-                "and press Esc to close it. Click a column heading in Statistics to sort.")),
+                "Turn on Inside to enable Lighting and Mobs, traps and chests. Hover over a chest, armor stand "
+                "or mob to see details. In the editor, drag an object to move it. Click a mob and use the curved "
+                "arrow to rotate it 90°. Click the mob again to pin the tooltip and press Esc to close it. "
+                "Click a column heading in Statistics to sort.")),
             (tr("Установка", "Installation"), tr(
                 "Выберите папку мира кнопкой с иконкой папки. Если в ней нет файла <tt>level.dat</tt>, программа "
                 "попросит подтвердить выбор. После генерации нажмите «Инсталлировать». В мир будет скопирован "
@@ -13896,11 +14074,14 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
         positions = None
         if isinstance(plan, dict):
             positions = plan.get("positions")
+            preview_floor = plan.get("preview_floor", 0)
+            cameras = plan.get("cameras")
             saved_positions = plan.get("saved_positions")
             facings = plan.get("facings")
             stair_keys = plan.get("stair_keys")
             passages = plan.get("passages")
             room_seeds = plan.get("room_seeds")
+            object_moves = plan.get("object_moves")
             auto_yards = plan.get("auto_yards")
             treasury = plan.get("treasury", True)
             states = plan.get("expansion")
@@ -13932,7 +14113,15 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
         floors = [[_plan_row(row) for row in rows] for rows in plan]
         if positions is not None:
             floors = DesignedPlan(floors, positions, auto_yards, treasury, facings, stair_keys, passages,
-                                  saved_positions, room_seeds)
+                                  saved_positions, room_seeds, object_moves)
+            if type(preview_floor) is int and 0 <= preview_floor < len(floors):
+                floors.preview_floor = preview_floor
+            if isinstance(cameras, list) and len(cameras) == len(floors):
+                for level, camera in enumerate(cameras):
+                    if (isinstance(camera, list) and len(camera) in (2, 5)
+                            and all(type(v) in (int, float) and abs(v) < 1e9 for v in camera)
+                            and abs(camera[1]) <= math.pi/2 and (len(camera) == 2 or camera[4] >= 0.25)):
+                        floors.cameras[level] = tuple(camera)
         plans[name] = SavedRoomPlan(floors, seed, expansion=expansion, **appearance)
     selected = data.get("selected")
     return plans, selected if selected in plans else next(iter(plans), None)
@@ -13946,6 +14135,9 @@ def save_room_plans(path: Path, plans: dict[str, SavedRoomPlan], selected: str |
         fields = asdict(replace(plan, floors=list(plan.floors)))
         if isinstance(plan.floors, DesignedPlan):
             fields.update(_plan_payload(plan.floors))
+            if any(plan.floors.cameras):
+                fields["preview_floor"] = plan.floors.preview_floor
+                fields["cameras"] = plan.floors.cameras
             if any(plan.floors.saved_positions):
                 fields["saved_positions"] = plan.floors.saved_positions
         data["plans"][name] = fields
@@ -14065,6 +14257,7 @@ class _PlanRoom:
     facing: str | None = None
     passages: list[int] | None = None
     seed: int | None = None
+    object_moves: dict = field(default_factory=dict)
 
     def entry(self):
         row = self.kind, self.size, 1
@@ -14168,8 +14361,15 @@ def _editor_trapdoor_route(plans, level, seed, dungeon):
 
 
 class _EditorFloor(list):
-    # The angle follows the floor when its number changes. It is not part of the saved plan.
-    angles = None
+    def __init__(self, rooms=()):
+        super().__init__(rooms)
+        self.object_moves = {}
+
+    def __eq__(self, other):
+        return super().__eq__(other) and self.object_moves == getattr(other, "object_moves", {})
+
+    # Yaw and pitch, plus centre X/Z and zoom once the viewport has been sized.
+    camera = None
 
 
 def _editable_plan(plan):
@@ -14183,7 +14383,11 @@ def _editable_plan(plan):
     auto_yards = getattr(plan, "auto_yards", None)
     treasury = getattr(plan, "treasury", True)
     for level, rooms in enumerate(floors):
+        if isinstance(plan, DesignedPlan):
+            rooms.camera = plan.cameras[level]
+            rooms.object_moves = copy.deepcopy(plan.object_moves[level])
         for index, room in enumerate(rooms):
+            room.object_moves = rooms.object_moves.pop(str(index), {})
             room.position = pins[level].pop(str(index), None)
             room.saved_position = saved[level].pop(str(index), None)
             room.facing = facings[level].pop(str(index), None)
@@ -14288,13 +14492,51 @@ class _EditHistory:
         return True
 
 
-def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_settings=None):
+def _plan_notifications(Gtk, overlay):
+    from gi.repository import GLib, Pango
+
+    banner = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=16, no_show_all=True)
+    banner.get_style_context().add_class("osd")
+    label = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=70, margin=12)
+    banner.add(label)
+    label.show()
+    overlay.add_overlay(banner)
+    overlay.set_overlay_pass_through(banner, True)
+    timer = None
+
+    def hide():
+        nonlocal timer
+        timer = None
+        banner.hide()
+        return GLib.SOURCE_REMOVE
+
+    def cancel(*_):
+        nonlocal timer
+        if timer is not None:
+            GLib.source_remove(timer)
+            timer = None
+
+    def notify(message):
+        nonlocal timer
+        cancel()
+        if message:
+            label.set_text(message)
+            banner.show()
+            timer = GLib.timeout_add(4000, hide)
+        else:
+            banner.hide()
+
+    banner.connect("destroy", cancel)
+    return notify
+
+
+def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_settings=None):
     from gi.repository import Gdk, GLib, Pango
     from preview.floor_view import FloorView
     from preview.maze_preview import PreviewPanel, prepare_preview, preview_data
 
     floors, pins, saved, facings, passages, yard_seeds, stair_keys, auto_yards, treasury = _editable_plan(plan)
-    current = (0,)
+    current = (getattr(plan, "preview_floor", 0),)
     layout = []
     shown = shown_floor = None
     floor_report = None
@@ -14309,8 +14551,11 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
         directions = [dict(f) for f in facings]
         openings = [dict(p) for p in passages]
         seeds = [dict(p) for p in yard_seeds]
+        moves = [dict(rooms.object_moves) for rooms in floors]
         for level, rooms in enumerate(floors):
             for index, room in enumerate(rooms):
+                if room.object_moves:
+                    moves[level][str(index)] = room.object_moves.copy()
                 if room.position is not None:
                     positions[level][str(index)] = room.position
                 elif room.saved_position is not None:
@@ -14322,7 +14567,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
                 if room.passages is not None:
                     openings[level][str(index)] = room.passages.copy()
         return DesignedPlan([[r.entry() for r in rooms] for rooms in floors], positions, auto_yards,
-                            treasury, directions, [keys.copy() for keys in stair_keys], openings, inactive, seeds)
+                            treasury, directions, [keys.copy() for keys in stair_keys], openings, inactive, seeds, moves)
 
     def number():
         value = seed.get_text().strip()
@@ -14456,7 +14701,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
             else:
                 rebuild(current)
             show_conflict(error, key)
-            status.set_text(str(error))
+            notify(str(error))
             return
         if point is not None:
             remember(*key, None)
@@ -14488,6 +14733,9 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
         move(key, (x, z), face=_rotate_direction(room["face"], steps))
 
     def select_model(key):
+        if key is None:
+            reveal((shown,))
+            return
         owner, item = key
         if item.startswith("stairs") and current[0] != owner:
             display = current[0], item.replace("stairs", "back", 1)
@@ -14615,7 +14863,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
         elif len(current) == 1:
             if action == "copy":
                 duplicate = copy.deepcopy(rooms)
-                duplicate.angles = None
+                duplicate.camera = None
                 for entry in duplicate:
                     entry.position = None
                     entry.saved_position = None
@@ -14677,6 +14925,18 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
                     target = current  # The following room now owns this index.
         else:
             index = current[2]
+            previous, room.object_moves = room.object_moves, {}
+            for key, point in previous.items():
+                if ":mob:" not in key:
+                    room.object_moves[key] = point
+                    continue
+                kind, _, row, mob_kind, n = key.split(":")
+                if int(row) == index and action != "copy":
+                    continue
+                if int(row) > index:
+                    new_row = int(row) + (1 if action == "copy" else -1)
+                    key = f"{kind}:mob:{new_row}:{mob_kind}:{n}"
+                room.object_moves[key] = point
             if action == "copy":
                 room.monsters.insert(index+1, copy.deepcopy(room.monsters[index]))
                 target = *current[:2], index+1
@@ -14772,7 +15032,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
         try:
             value = number()
         except ValueError as error:
-            status.set_text(str(error))
+            notify(str(error))
             return
         for size in ROOM_SIZES[kind]:
             if size == actual:
@@ -14798,7 +15058,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
         except ValueError as error:
             room.size, room.position = previous
             show_conflict(error, node)
-            status.set_text(tr("Размер не изменён. {0}", "Size unchanged. {0}").format(error))
+            notify(tr("Размер не изменён. {0}", "Size unchanged. {0}").format(error))
             return
         if cells is not None:
             room.saved_position = None
@@ -14847,7 +15107,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
             layout = geometry(result)
         except ValueError as error:
             show_conflict(error, anchor_key(current))
-            status.set_text(tr("Сид комнаты не изменён. {0}", "Room seed unchanged. {0}").format(error))
+            notify(tr("Сид комнаты не изменён. {0}", "Room seed unchanged. {0}").format(error))
             return
         if key.isdigit():
             floors[level][int(key)].seed = value
@@ -14934,7 +15194,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
                 new_layout = geometry(result)
             except ValueError as error:
                 show_conflict(error, anchor_key(current))
-                status.set_text(str(error))
+                notify(str(error))
                 show_details(room)
                 return
             if room is None:
@@ -15052,8 +15312,10 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
                     x, z = door["cell"]
                     markers[role] = route[role] = (x, 0.5, z)
                     marker_keys[role] = (level, role)
-        commands = _maze_room_commands(rooms, random.Random(value))
-        commands += _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False)
+        targets = {}
+        commands = _maze_room_commands(rooms, random.Random(value), targets=targets)
+        commands += _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False,
+                                      targets=targets)
         materials = _material_map(settings["wall"], settings["floor_block"], settings["wood"], settings["stairs"])
         lines = _function_text(commands, materials, dungeon=dungeon).splitlines()
         regions = [(r["type"], *_vertical_bounds(r), r["footprint"]) for r in rooms]
@@ -15067,12 +15329,19 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
         report["markers"] = markers
         report["passages"] = _preview_passages(rooms, level)
         prepare_preview(report)
+        report["object_targets"] = targets
         return report, marker_keys
+
+    def remember_camera():
+        if floor_report is not None:
+            camera = view.yaw, view.pitch
+            if not view.pending_fit:
+                camera += (view.pivot[0], view.pivot[2], view.zoom)
+            shown_floor.camera = camera
 
     def render(level, fit):
         nonlocal shown, shown_floor, floor_report
-        if floor_report is not None:
-            shown_floor.angles = view.yaw, view.pitch
+        remember_camera()
         if not layout:
             floor_report = None
             view.set_rooms([])
@@ -15084,18 +15353,69 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
         try:
             value = number()
         except ValueError as error:
-            status.set_text(str(error))
+            notify(str(error))
             return
         floor_report, marker_keys = make_report(level, layout, value)
+        view.object_targets = floor_report["object_targets"]
         view.floor_number = level + 1
         view.set_rooms(rooms, marker_keys, _junction_offsets(rooms))
         view.set_other_floors(other_shells(layout, level))
         floor = floors[level]
-        angles = floor.angles
-        if angles is None and shown_floor is not None:
-            angles = shown_floor.angles
+        camera = floor.camera
+        angles = camera[:2] if camera else (view.yaw, view.pitch) if shown_floor is not None else None
         panel_3d.set_model(floor_report, keep_camera=not fit and shown == level, floor_angles=angles)
+        if floor is not shown_floor and camera and len(camera) == 5:
+            view.yaw, view.pitch, x, z, view.zoom = camera
+            view.pivot = x, 0, z
+            view.pending_fit = None
+            view.max_zoom = max(view.zoom, view.max_zoom)
+            view.redraw()
         shown, shown_floor = level, floor
+
+    def place_object(room, key, local):
+        level, name = room["design_key"]
+        floor = floors[level]
+        moves = floor[int(name)].object_moves if name.isdigit() else floor.object_moves.setdefault(name, {})
+        moves[key] = local
+        rebuild(current, fit=False)
+
+    def rotate_mob(target):
+        room, key, point = target
+        previous = room["object_moves"].get(key, ())
+        # A mob without a custom yaw initially faces south in the preview.
+        turns = previous[2] if len(previous) == 3 else -DIR_INDEX[room["face"]]
+        place_object(room, key, (*_object_point(room, point, local=True), (turns+1) % 4))
+        view.selected_mob = next((item for item in view.object_targets.values()
+                                  if item[0]["design_key"] == room["design_key"] and item[1] == key), None)
+        view.redraw()
+
+    view.rotate_mob = rotate_mob
+
+    def move_object(target, dx, dz):
+        room, key, (x, z) = target
+        destination = {(u+dx, h, v+dz) for u, h, v in view.object_cells(target)}
+        warning = tr("Выберите свободное место в том же помещении.", "Choose a free spot in the same room.")
+        if not destination.isdisjoint(view.object_cells(target, others=True)):
+            notify(warning)
+            return
+        point = x+dx, z+dz
+        local = (*_object_point(room, point, local=True), *room["object_moves"].get(key, ())[2:])
+        trial = dict(room, object_moves={**room["object_moves"], key: local})
+        rooms = [trial if r is room else r for r in layout[shown]]
+        targets = {}
+        try:
+            value = number()
+        except ValueError as error:
+            notify(str(error))
+            return
+        commands = _maze_room_commands(rooms, random.Random(value), targets=targets)
+        _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False, targets=targets)
+        if not any(r is trial and k == key and pos == point for r, k, pos in targets.values()):
+            notify(warning)
+            return
+        place_object(room, key, local)
+
+    view.move_object = move_object
 
     def selected(selection, *, refresh=False, fit=True):
         nonlocal current
@@ -15152,11 +15472,11 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
                 layout = geometry(read())
             except ValueError as error:
                 layout = []
-                status.set_text(str(error))
+                notify(str(error))
             else:
-                status.set_text("")
+                notify("")
         elif layout:
-            status.set_text("")
+            notify("")
 
         history.record(context=(current, fit))
 
@@ -15273,7 +15593,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
             return
         history.record(widget if isinstance(widget, Gtk.Entry) else None, (current, widget is not title))
         if widget is title:
-            status.set_text("")
+            notify("")
             return
         cancel_refresh()
         pending = GLib.timeout_add(200, refresh)
@@ -15296,7 +15616,8 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
 
     def reset_plan(plan, name, seed_text, appearance):
         with history.pause():
-            restore((_editable_plan(plan), name, seed_text, appearance), (current, True))
+            target = (getattr(plan, "preview_floor", 0),)
+            restore((_editable_plan(plan), name, seed_text, appearance), (target, True))
         history.reset()
 
     def validate():
@@ -15308,6 +15629,9 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_set
             cancel_refresh()
             layout = checked
             rebuild(current, calculate=False)
+        remember_camera()
+        result.preview_floor = shown
+        result.cameras = [floor.camera for floor in floors]
         return result
 
     def close_editor(_):
@@ -15394,11 +15718,12 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
     body.add(toolbar)
     dialog.set_focus(title)
     body.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-    status = Gtk.Label(xalign=0, wrap=True)
-    columns, read_plan, restore_plan = _plan_columns(Gtk, dialog, plan, title, plan_seed, selectors, status,
+    overlay = Gtk.Overlay()
+    notify = _plan_notifications(Gtk, overlay)
+    columns, read_plan, restore_plan = _plan_columns(Gtk, dialog, plan, title, plan_seed, selectors, notify,
                                                     preview_settings)
-    body.pack_start(columns, True, True, 0)
-    body.add(status)
+    overlay.add(columns)
+    body.pack_start(overlay, True, True, 0)
     _fit_window(dialog, 1180, 720)
     dialog.show_all()
     try:
@@ -15419,10 +15744,10 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
                 new_name = title.get_text().strip()
                 save(new_name, saved)
             except (ValueError, OSError) as error:
-                status.set_text(str(error))
+                notify(str(error))
             else:
                 name, plan, seed_text, appearance = new_name, result, saved.seed_text, values
-                status.set_text(tr("План сохранён", "Plan saved"))
+                notify(tr("План сохранён", "Plan saved"))
     finally:
         dialog.destroy()
 

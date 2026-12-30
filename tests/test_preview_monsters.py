@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 import minotaurus as maze
 from preview.maze_preview import MazeView, surface_blocks
-from preview.monsters import MONSTER_LAYER, monster_model, trap_model
+from preview.monsters import MONSTER_LAYER, TRAP_LAYER, monster_model, trap_model
 
 
 class PreviewMonsterTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class PreviewMonsterTests(unittest.TestCase):
             lines = maze._merge_blocks(["execute positioned ~ ~-7 ~ run " + c for c in commands])
             inside = {}
             surface_blocks(lines, "", [("corridor_type1", -9, -3, cells)], {}, inside=inside)
-            entries = inside[MONSTER_LAYER]["corridor_type1"]
+            entries = inside[TRAP_LAYER]["corridor_type1"]
             self.assertEqual(len(entries), count)
             x, y, z, parts, _, kind, data = next(e for e in entries if e[0] == 4)
             self.assertEqual((x, y, z, kind), (4, -7, 0, "trap"))
@@ -39,7 +39,14 @@ class PreviewMonsterTests(unittest.TestCase):
                 self.assertIn((245, 35, 18), [p[-1] for p in parts])
                 self.assertTrue(any(p[2] == (-1 if seed == 6 else 0) and p[-1] == (245, 35, 18)
                                     for p in parts))
-            self.assertTrue(MazeView.prepare_sections(json.loads(json.dumps(inside)))[MONSTER_LAYER].blocks)
+            sections = MazeView.prepare_sections(json.loads(json.dumps(inside)))
+            view = MazeView.__new__(MazeView)
+            view.area = Mock()
+            view.set_prepared(view.prepare_blocks([], {}), sections=sections)
+            view.set_inside(True)
+            count = len(view.blocks)
+            view.set_monsters(True)
+            self.assertEqual(len(view.blocks), count + len(sections[TRAP_LAYER].blocks))
 
     def test_models(self):
         for kind in maze.MONSTER_LABELS:
@@ -70,9 +77,17 @@ class PreviewMonsterTests(unittest.TestCase):
         view.set_lighting(True)
         original = view.selected
         view.set_monsters(True)
-        self.assertEqual(len(view.selected), len(original) + len(sections[MONSTER_LAYER].blocks))
+        self.assertTrue(all(block in original for block in sections[MONSTER_LAYER].lit[0]))
+        self.assertEqual(view.selected, original)
         self.assertEqual(view.focus, view.selected)
-        view.set_monsters(False)
+        view.area.get_allocated_width.return_value = 100
+        view.area.get_allocated_height.return_value = 100
+        with patch.object(view, "draw_monsters") as outlines:
+            view.draw_labels(view.area, Mock())
+            outlines.assert_called_once()
+            view.set_monsters(False)
+            view.draw_labels(view.area, Mock())
+            outlines.assert_called_once()
         self.assertEqual(view.selected, original)
         view.set_monsters(True)
         view.set_floor(None)
@@ -160,6 +175,29 @@ class PreviewMonsterTests(unittest.TestCase):
         self.assertLess(red(17), red(0))
         self.assertEqual(view.monster_at(40, 40), maze._monster_tooltip("spider", ""))
         self.assertIsNone(view.monster_at(10, 40))
+
+    def test_selected_mob_has_thicker_white_outline(self):
+        import cairo
+        from preview.floor_view import FloorView
+        from preview.interior import box
+        from preview.maze_preview import Section
+
+        view = FloorView.__new__(FloorView)
+        view.pivot = 0, 0, 0
+        view.selected = []
+        points = ((-1, 0, 0), (1, 0, 0))
+        mask = box(0, 0, 0, 16, 16, 16)[3]
+        blocks = [(*p, mask, (1, 1, 1), 0) for p in points]
+        targets = tuple(("library", i, i+1, "skeleton", "") for i in range(2))
+        view.floors = {0: {MONSTER_LAYER: Section(blocks, {}, [], targets, points)}}
+        view.selected_mob = {}, "library:mob:0:skeleton:0", (-1, 0)
+        view.object_targets = {points[0]: view.selected_mob}
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 100, 80)
+        view.draw_monsters(cairo.Context(surface), (1, 0, 1, 0), 20, 100, 80)
+        pixels = surface.get_data().cast("I")
+        self.assertEqual(pixels[40*100+17], 0xffffffff)
+        self.assertNotEqual(pixels[40*100+57], 0xffffffff)
+        self.assertEqual(pixels[40*100+30], 0)
 
     def test_click_and_drag(self):
         view = MazeView.__new__(MazeView)

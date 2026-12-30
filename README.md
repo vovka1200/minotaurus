@@ -103,6 +103,8 @@ For manual installation, copy the entire `dist/minotaurus` folder into your worl
 
 Hover over an icon in the toolbar above the preview to see its name and function. Turn on **Inside** to enable **Lighting** and **Mobs, traps and chests**.
 
+In **Inside** mode, mobs appear wherever the plan spawns them. Turn on **Mobs, traps and chests** to see their outlines and inspect their equipment.
+
 The preview loads textures for glow lichen, decorated pots and other blocks from Minecraft Java 26.4.1 in the default game directory. It uses built-in artwork when textures are unavailable. Game assets stay out of the datapack.
 
 | Control | Action |
@@ -112,7 +114,7 @@ The preview loads textures for glow lichen, decorated pots and other blocks from
 | **Reset view** | Return to the initial view |
 | **Inside** | Hide nearby walls and look through the ceiling or floor. From directly above, the preview cuts walls two blocks above the floor so you can see windows and doorways. |
 | **Lighting** | Show light from windows, torches and lanterns |
-| **Solution path** | Follow the translucent cyan line from entrance to exit. It runs just right of centre so you can see both legs of a round trip. Each room or corridor has at most one route arrow. It points out of the turn closest to the centre. On a straight route, it sits one block past the centre. Where the route crosses itself, the later stretch arcs over the earlier one and the room’s route arrow is hidden. If a crawl tunnel is unavoidable, the route leads to a warehouse first. Purple arrows mark the trapdoor chests in pickup order. A warning appears if you cannot reach a trapdoor before the tunnel. Select a floor to see its part of the route. Doors are assumed open. |
+| **Solution path** | Show the entrance and exit labels and follow the translucent cyan line between them. It runs just right of centre so you can see both legs of a round trip. Each room or corridor has at most one route arrow. It points out of the turn closest to the centre. On a straight route, it sits one block past the centre. Where the route crosses itself, the later stretch arcs over the earlier one and the room’s route arrow is hidden. If a crawl tunnel is unavoidable, the route leads to a warehouse first. Purple arrows mark the trapdoor chests in pickup order. A warning appears if you cannot reach a trapdoor before the tunnel. Select a floor to see its part of the route. Doors are assumed open. |
 | **Highlight rooms** | Locate specific room types |
 | **Mobs, traps and chests** | Inspect spawns, trap positions, chest contents and equipment on armor stands |
 
@@ -126,7 +128,7 @@ To set floors, minimum rooms or fill depth, drag the slider or type a number on 
 
 In **Plan** mode, click **+** to create a plan, the pencil to edit it or the trash icon to delete it. The editor’s top toolbar starts with **Save** and **Cancel**. Use the fields to their right to give the plan a unique name and choose its seed, structure and materials.
 
-Click **Save** to save the plan and keep editing. **Cancel** restores the last saved version, or the initial settings if you haven’t saved since opening the editor. Both buttons keep the window open. Closing the window discards unsaved changes.
+Click **Save** to save the plan and keep editing. The editor remembers the open floor and each visited floor’s viewing angle, centre and zoom. Save confirmations and errors appear briefly over the editor. **Cancel** restores the last saved version, or the initial settings if you haven’t saved since opening the editor. Both buttons keep the window open. Closing the window discards unsaved changes.
 
 The first four buttons above the tree add a floor, room, staircase or mob. **Copy**, **Paste**, **Delete**, **Undo** and **Redo** follow. Hover over an icon to see its command name.
 
@@ -152,6 +154,8 @@ Rooms and stairs start in random positions. Moving a staircase updates both floo
 
 The floor editor uses the same controls as the main preview for **Inside**, **Lighting**, **Mobs, traps and chests**, **Highlight rooms** and **Solution path**. The editor remembers these settings across plans and app restarts, even if you click **Cancel**. The main preview keeps its own settings.
 
+**Moving objects.** Turn on **Inside** and **Mobs, traps and chests**. Drag a chest, armor stand or mob with the left mouse button to a free spot in the same room or courtyard. Double chests move as a pair. Spiders and ravagers need a 2×2 space. You can also move the Minotaur within its courtyard. The arena boundaries stay fixed. Click a mob to highlight it with a white outline and show a curved arrow at its lower right. Each press turns the mob 90° clockwise and saves its starting direction. Click the mob again to pin its details. In **Top view**, darker bookshelf tops mark blocked cells. The plan saves positions relative to the room. Use **Ctrl+Z** to undo a move.
+
 The editor previews the selected floor with interiors and normal difficulty. Mob locations can change in the full build. Enable **Add mobs** on the main panel to summon them in the game.
 
 **Doorways.** In both previews, selected rooms show an inward green triangle for an entrance, an outward orange triangle for an exit and a cyan diamond for a two-way passage. The symbols tilt with the selection outline. A room’s only doorway counts as an entrance. Double doors have a single marker in the centre. The entrance corridor leads from outside to the rooms. The exit corridor leads from the rooms to the outside or into the treasury. Each has one entrance and one exit.
@@ -166,7 +170,7 @@ Door choices are saved in the plan and rotate with the room. With only one openi
 
 **Staircases.** Each pair of adjacent floors starts with one staircase. Select any floor except the last and click **Add stairs** to add another route to the next floor, up in a castle or down in a dungeon. The preview labels each staircase with its destination, such as “Exit to floor 2”. A green triangle marks the passage to the next floor and an orange triangle marks the passage to the previous floor. Stair numbers match on both floors. You can move, rotate or delete a staircase from either floor. At least one staircase must remain between adjacent floors.
 
-**Move the entrance and exit.** Both start in automatic positions. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Click the shuffle arrows in the corresponding tree row to restore automatic placement.
+**Move the entrance and exit.** Both start in automatic positions. Turn on **Solution path** to show both labels. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Click the shuffle arrows in the corresponding tree row to restore automatic placement.
 
 After a move or rotation the editor routes corridors around rooms and may reposition unpinned rooms. Drag a room along a straight corridor towards a junction. Within three blocks, the doorway snaps to the opening and the connecting corridor disappears from the preview. Release to pin the room or drag back to undo the snap. Exterior walls and corners may touch. Keep doorways and the space in front of windows clear. An invalid move keeps the previous position and orientation. Set a seed to reproduce the preview.
 

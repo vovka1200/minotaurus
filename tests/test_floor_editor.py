@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import minotaurus as maze
 from preview.floor_view import FloorView
 from preview.maze_preview import MazeView, block_map, solution_path
-from preview.monsters import MONSTER_LAYER
+from preview.monsters import MONSTER_LAYER, TRAP_LAYER
 
 
 class FloorEditorTests(unittest.TestCase):
@@ -637,14 +637,13 @@ class FloorEditorTests(unittest.TestCase):
         title, seed = Gtk.Entry(text="A"), Gtk.Entry(text=seed_text)
         controls, selectors = maze._appearance_controls(Gtk, None, seed, "Seed", title=title)
         selectors["structure"].set_active_id(structure)
-        status = Gtk.Label()
         with patch("preview.floor_view.FloorView", wraps=FloorView) as factory:
             views = []
             def capture(*args):
                 views.append(FloorView(*args))
                 return views[-1]
             factory.side_effect = capture
-            pane, read, reset = maze._plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_settings)
+            pane, read, reset = maze._plan_columns(Gtk, dialog, plan, title, seed, selectors, Mock(), preview_settings)
         self.fields = SimpleNamespace(dialog=dialog, title=title, seed=seed, selectors=selectors, reset=reset)
         self.addCleanup(controls.destroy)
         self.addCleanup(pane.destroy)
@@ -1443,6 +1442,31 @@ class FloorEditorTests(unittest.TestCase):
             self.assertIsNotNone(info.load_icon())
         self.assertEqual(len(icons), len(titles))
 
+    def test_plan_notifications_replace_and_expire(self):
+        self.editor(self.plan())
+        from gi.repository import GLib, Gtk
+
+        overlay = Gtk.Overlay()
+        self.addCleanup(overlay.destroy)
+        overlay.add(Gtk.Label())
+        notify = maze._plan_notifications(Gtk, overlay)
+        overlay.show_all()
+        banner = next(child for child in overlay.get_children() if isinstance(child, Gtk.Box))
+        self.assertFalse(banner.get_visible())
+        self.assertTrue(overlay.get_overlay_pass_through(banner))
+        with patch.object(GLib, "timeout_add", side_effect=[10, 11, 12]) as schedule, \
+                patch.object(GLib, "source_remove") as remove:
+            notify("First")
+            notify("Second")
+            remove.assert_called_once_with(10)
+            self.assertTrue(banner.get_visible())
+            self.assertEqual(banner.get_children()[0].get_text(), "Second")
+            schedule.call_args.args[1]()
+            self.assertFalse(banner.get_visible())
+            notify("Third")
+            overlay.destroy()
+            remove.assert_called_with(12)
+
     def test_plan_toolbar_uses_theme_icons_without_remmina(self):
         _, _, _, button = self.editor(self.plan())
         from gi.repository import Gtk
@@ -1557,6 +1581,195 @@ class FloorEditorTests(unittest.TestCase):
         self.assertEqual(settings, dict(inside=True, lighting=True, monsters=False,
                                         solution=True, highlights=[]))
 
+    def test_mob_rotation_button_at_lower_right(self):
+        view = FloorView.__new__(FloorView)
+        view.mob_button = Mock()
+        view.mob_button.get_preferred_size.return_value = None, SimpleNamespace(width=30, height=30)
+        area = SimpleNamespace(get_allocated_width=lambda: 800, get_allocated_height=lambda: 600)
+        for x, z, radius in ((2, 3, .5), (2.5, 3.5, 1)):
+            view.selected_mob = {}, "mob", (x, z)
+            view.pivot = x, 0, z
+            for yaw, pitch, scale in ((0, math.pi/2, 20), (.7, .8, 48), (1.2, -.6, 12)):
+                view.yaw, view.pitch = yaw, pitch
+                view.scale = lambda *_: scale
+                project = view.plane_projection(800, 600, scale)
+                corners = [project(x+i, z+j, -.5) for i in (-radius, radius) for j in (-radius, radius)]
+                rect = SimpleNamespace()
+                self.assertTrue(view.position_room_button(area, view.mob_button, rect))
+                self.assertAlmostEqual(rect.x, max(u for u, _ in corners)+2, delta=.5)
+                self.assertAlmostEqual(rect.y, max(v for _, v in corners)+2, delta=.5)
+
+    def test_click_mob_rotate_and_move(self):
+        plan = maze.DesignedPlan([[("library", (7, 9), 1, [("skeleton", 1)])]], [{}], [], False)
+        _, view, read, button = self.editor(plan)
+        control = button(maze.tr("Повернуть монстра на 90°", "Rotate mob 90°"))
+        self.assertFalse(control.get_visible())
+        area = Mock()
+        area.get_allocated_width.return_value = 800
+        area.get_allocated_height.return_value = 600
+        section = view.floors[0][MONSTER_LAYER]
+        hit = next((mob, data, pos) for (_, _, _, mob, data), pos in zip(section.targets, section.target_points)
+                   if mob == "skeleton")
+        event = Mock(button=1, x=400, y=300)
+        with patch.object(view, "object_at", return_value=hit):
+            view.press(area, event)
+            view.release(area, event)
+        self.assertTrue(control.get_visible())
+        self.assertTrue(view.position_room_button(area, control, SimpleNamespace()))
+        for yaw in (90, 180):
+            control.clicked()
+            self.assertTrue(control.get_visible())
+            section = view.floors[0][MONSTER_LAYER]
+            data = next(data for _, _, _, mob, data in section.targets if mob == "skeleton")
+            self.assertIn(f"Rotation:[{yaw}f,0f]", data)
+        room, key, point = view.selected_mob
+        target = view.selected_mob
+        for dx, dz in maze.DIR_VECTORS.values():
+            view.move_object(target, dx, dz)
+            if view.selected_mob is None:
+                point = point[0]+dx, point[1]+dz
+                break
+        else:
+            self.fail("No adjacent cell for the rotated skeleton")
+        saved = read()
+        self.assertEqual(saved.object_moves[0]["0"][key][:2], maze._object_point(room, point, local=True))
+        worker = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(saved))))
+        _, variants = maze._build_maze_variants(42, "east", None, room_plan=worker, monsters=True)
+        for face, rooms in variants.items():
+            library = next(r for r in rooms if r["type"] == "library")
+            turns = maze.DIR_INDEX[library["face"]] - maze.DIR_INDEX[room["face"]]
+            lines = maze._maze_room_commands(rooms, random.Random(42))
+            mobs = maze._monster_commands(rooms, lines, 42, face, interior=True)
+            self.assertIn(f"Rotation:[{(180+90*turns)%360}f,0f]", next(s for s in mobs if "minecraft:skeleton " in s))
+        view.set_monsters(False)
+        self.assertFalse(control.get_visible())
+
+    def test_top_view_darkens_only_bookshelves(self):
+        _, view, _, _ = self.editor(self.plan())
+        view.top_view()
+        sections = view.floors[0]
+        for lit in (False, True):
+            view.set_lighting(lit)
+            shelves = [b for section in sections.values() for i, b in enumerate(section.lit[0] if lit else section.blocks)
+                       if i in section.shelves and b[3] & 16 and b[1] == 1]
+            self.assertTrue(shelves)
+            for x, y, z, mask, color, tile in shelves:
+                self.assertIn((x, y, z, mask, tuple(c*.55 for c in color), tile), view.groups["library"])
+        view.pitch -= .1
+        view.redraw()
+        self.assertIn(shelves[0], view.groups["library"])
+
+    def test_move_boss_keeps_arena_marker_at_center(self):
+        plan = maze.DesignedPlan([[(maze.MINOTAUR_YARD, None, 1)]], [{}], [], False)
+        _, view, read, _ = self.editor(plan)
+        target, = [item for item in view.object_targets.values() if ":ravager:" in item[1]]
+        room, key, (x, z) = target
+        self.assertEqual((x+.5, z+.5), maze._arena_center(room))
+        view.move_object(target, 1, 0)
+        saved = read()
+        local = maze._object_point(room, (x+1, z), local=True)
+        self.assertEqual(saved.object_moves[0]["0"][key], local)
+        _, variants = maze._build_maze_variants(42, "east", None, room_plan=saved, monsters=True)
+        for face, rooms in variants.items():
+            yard = next(r for r in rooms if r["type"] == maze.MINOTAUR_YARD)
+            cx, cz = maze._arena_center(yard)
+            a, b = maze._object_point(yard, local)
+            u, v = int(a+.5), int(b+.5)
+            commands = maze._maze_room_commands(rooms, random.Random(42))
+            mobs = maze._monster_commands(rooms, commands, 42, face, interior=True)
+            boss, = [line for line in mobs if line.startswith("summon minecraft:ravager ")]
+            self.assertTrue(boss.startswith(f"summon minecraft:ravager ~{u} ~0 ~{v} "))
+            self.assertIn(maze.BOSS_TAG, boss)
+            self.assertIn(f"execute positioned ~{cx} ~0 ~{cz} summon minecraft:marker "
+                          f"positioned ~{u-cx} ~ ~{v-cz} run function minotaurus:boss_init", mobs)
+            self.assertIn(maze._remove_arena(yard), mobs)
+
+    def test_spider_drag_draws_four_cells_without_diagonals(self):
+        import cairo
+
+        view = FloorView.__new__(FloorView)
+        view.marker_hits, view.footprints, view.active = {}, {}, None
+        view.resize_preview = None
+        target = {}, "library:mob:0:spider:0", (.5, .5)
+        view.object_targets = {(.5, 0, .5): target}
+        view.object_drag, view.object_offset = (target, (0, 0)), (1, 1)
+        view.scale = lambda *_: 20
+        view.plane_projection = lambda *_: lambda x, z, y: (20*x-10, 20*z-10)
+        surface = cairo.ImageSurface(cairo.FORMAT_A8, 40, 40)
+        with patch.object(MazeView, "draw_labels"):
+            view.draw_labels(Mock(), cairo.Context(surface))
+        alpha = surface.get_data()
+        for x, z in ((0, 0), (0, 20), (20, 0), (20, 20)):
+            self.assertEqual(alpha[(z+9)*40+x+10], alpha[(z+4)*40+x+4])
+        self.assertGreater(alpha[20*40+10], alpha[4*40+4])
+
+    def test_move_both_chest_halves_and_reserve_wide_mob(self):
+        room = dict(type="library", face="east", origin=(0, 0), design_key=(0, "0"), y=0,
+                    interior={(x, z) for x in range(6) for z in range(5)},
+                    monsters=[("spider", 1), ("skeleton", 1)], doors=[],
+                    object_moves={"library:chest:0": (2, 1), "library:mob:0:spider:0": (4.5, 1.5)})
+        lines = ["fill ~0 ~-1 ~0 ~5 ~-1 ~4 minecraft:stone",
+                 "setblock ~0 ~0 ~0 minecraft:chest[facing=north,type=left]",
+                 "setblock ~1 ~0 ~0 minecraft:chest[facing=north,type=right]"]
+        targets = {}
+        commands = maze._furniture_commands(room, lines, targets)
+        self.assertEqual(set(targets), {(2, 0, 1), (3, 0, 1)})
+        self.assertIn("~2 ~0 ~1 minecraft:chest[facing=north,type=left]", commands[1])
+        self.assertIn("~3 ~0 ~1 minecraft:chest[facing=north,type=right]", commands[2])
+        maze._monster_commands([room], commands, 42, "east", interior=True, include_roof=False, targets=targets)
+        self.assertEqual(targets[4.5, 0, 1.5][1], "library:mob:0:spider:0")
+        self.assertTrue(set(targets).isdisjoint({(x, 0, z) for x in (4, 5) for z in (1, 2)}))
+
+    def test_drag_objects_and_build_rotated_plan(self):
+        plan = maze.DesignedPlan([[("bedroom", None, 1), ("library", (7, 9), 1, [("skeleton", 1)])]],
+                                 [{}], [], False)
+        _, view, read, button = self.editor(plan)
+        area = Mock()
+        area.get_allocated_width.return_value = 800
+        area.get_allocated_height.return_value = 600
+
+        def drag(name, local):
+            pos, target = next((p, t) for p, t in view.object_targets.items() if t[1] == name)
+            room, _, start = target
+            end = maze._object_point(room, local)
+            project = view.plane_projection(800, 600, view.scale(800, 600))
+            hit = next((mob, data, pt) for section in view.floors[0].values()
+                       for (_, _, _, mob, data), pt in zip(section.targets, section.target_points) if pt == pos)
+            with patch.object(view, "object_at", return_value=hit):
+                x, y = project(*start)
+                view.press(area, Mock(button=1, x=x, y=y))
+                x, y = project(*end)
+                event = Mock(button=1, x=x, y=y)
+                view.drag(area, event)
+                view.release(area, event)
+
+        drag("bedroom:stand:0", (3, 1))
+        drag("bedroom:chest:0", (3, 1))
+        self.assertEqual(read().object_moves, [{"0": {"bedroom:stand:0": (3, 1)}}])
+        drag("bedroom:chest:0", (3, -1))
+        drag("library:mob:0:skeleton:0", (2, 0))
+        saved = read()
+        self.assertEqual(saved.object_moves[0]["1"]["library:mob:0:skeleton:0"], (2, 0))
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertNotIn("1", read().object_moves[0])
+        button(maze.tr("Повторить действие", "Redo")).clicked()
+        self.assertEqual(read().object_moves, saved.object_moves)
+        saved = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(saved))))
+        _, variants = maze._build_maze_variants(42, "east", None, room_plan=saved, monsters=True)
+        for face, rooms in variants.items():
+            bedroom = next(r for r in rooms if r["type"] == "bedroom")
+            library = next(r for r in rooms if r["type"] == "library")
+            commands = maze._maze_room_commands(rooms, random.Random(42))
+            entities = []
+            blocks = block_map(commands, entities=entities)
+            x, z = maze._object_point(bedroom, (3, -1))
+            self.assertEqual(blocks[x, 0, z], "chest")
+            x, z = maze._object_point(bedroom, (3, 1))
+            self.assertIn((x, 0, z), [pos for pos, _, kind, *_ in entities if kind == "armor_stand"])
+            x, z = maze._object_point(library, (2, 0))
+            mobs = maze._monster_commands(rooms, commands, 42, face, interior=True)
+            self.assertTrue(any(line.startswith(f"summon minecraft:skeleton ~{x+.5} ~0 ~{z+.5} ") for line in mobs))
+
     def test_floor_preview_tracks_mob_edits_and_layers(self):
         tree, view, read, button = self.editor(self.plan())
         self.assertTrue(view.inside and view.lighting and view.monsters)
@@ -1570,7 +1783,8 @@ class FloorEditorTests(unittest.TestCase):
         self.assertTrue(any(target[3] == "skeleton" for target in mobs.targets))
         count = len(view.blocks)
         view.set_monsters(False)
-        self.assertLess(len(view.blocks), count)
+        self.assertEqual(len(view.blocks), count - len(view.floors[0][TRAP_LAYER].blocks))
+        self.assertIn(mobs.lit[0][0], view.blocks)
         lit = view.blocks
         view.set_lighting(False)
         self.assertNotEqual(view.blocks, lit)
@@ -1581,6 +1795,28 @@ class FloorEditorTests(unittest.TestCase):
         self.assertTrue(any(target[3] == "zombie" and target[0] == "library" for target in mobs.targets))
         self.assertTrue(any(target[3].endswith("chest") for section in view.floors[0].values()
                             for target in section.targets))
+
+    def test_saved_plan_restores_floor_pan_zoom_and_rotation(self):
+        tree, view, read, _ = self.editor(self.plan())
+        view.top_view()
+        view.scale(800, 600)
+        view.pivot, view.zoom = (7, 0, -15), 3
+        tree.set_cursor((1,))
+        view.scale(800, 600)
+        view.yaw, view.pitch, view.pivot, view.zoom = 0.7, -0.5, (-5, 0, 8), 2
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plans.json"
+            plan = read()
+            self.assertNotIn("cameras", maze._plan_payload(plan))
+            maze.save_room_plans(path, {"A": maze.SavedRoomPlan(plan)}, "A")
+            plans, _ = maze.load_room_plans(path)
+        tree, view, _, _ = self.editor(plans["A"].floors)
+        self.assertEqual(view.floor_number, 2)
+        view.scale(800, 600)
+        self.assertEqual((view.yaw, view.pitch, view.pivot, view.zoom), (0.7, -0.5, (-5, 0, 8), 2))
+        tree.set_cursor((0,))
+        view.scale(800, 600)
+        self.assertEqual((view.yaw, view.pitch, view.pivot, view.zoom), (0, math.pi/2, (7, 0, -15), 3))
 
     def test_switch_floors_restores_top_view_and_individual_rotation(self):
         tree, view, _, button = self.editor(self.plan())
@@ -1684,6 +1920,24 @@ class FloorEditorTests(unittest.TestCase):
         view.press(area, event)
         self.assertEqual(view.zoom, 1)
         self.assertEqual((view.yaw, view.pitch), view.default_angles)
+
+    def test_background_click_clears_room_but_pan_keeps_it(self):
+        tree, view, _, _ = self.editor(self.plan())
+        view.select((0, "0"))
+        area = view.area
+        view.plane = lambda *_: (10000, 10000)
+        event = SimpleNamespace(button=1, type=None, x=10, y=10)
+        view.press(area, event)
+        event.x += 50
+        view.drag(area, event)
+        view.release(area, event)
+        self.assertEqual(view.active, (0, "0"))
+
+        view.press(area, event)
+        view.release(area, event)
+        self.assertIsNone(view.active)
+        model, row = tree.get_selection().get_selected()
+        self.assertEqual(model[row][1], (0,))
 
     def test_rotate_below_floor_and_move_room(self):
         _, view, read, _ = self.editor(self.plan())
