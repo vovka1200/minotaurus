@@ -15129,7 +15129,6 @@ def run_gui() -> None:
     header.pack_end(language)
     root.set_titlebar(header)
     root.add(layout)
-    Gtk.IconTheme.get_default().append_search_path(str(PROJECT_DIR / "assets/icons"))
     toolbar = Gtk.Box(spacing=6)
     toolbar.get_style_context().add_class(Gtk.STYLE_CLASS_TOOLBAR)
     layout.attach(toolbar, 0, 0, 1, 1)
@@ -15755,7 +15754,7 @@ def run_gui() -> None:
     install.connect("clicked", install_world)
     export_icon = "org.gnome.ArchiveManager-symbolic"
     if not Gtk.IconTheme.get_default().has_icon(export_icon):
-        export_icon = "minotaurus-zip-symbolic"
+        export_icon = "package-x-generic-symbolic"
     export = icon_button(toolbar, export_icon, Text("Экспортировать в ZIP", "Export to ZIP"), sensitive=False)
     export.connect("clicked", export_zip)
     try:

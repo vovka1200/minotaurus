@@ -802,7 +802,7 @@ class GuiSettingsTests(unittest.TestCase):
                 export_icon, _ = actions[-1].get_image().get_icon_name()
                 theme = Gtk.IconTheme.get_default()
                 archive_icon = "org.gnome.ArchiveManager-symbolic"
-                expected_icon = archive_icon if theme.has_icon(archive_icon) else "minotaurus-zip-symbolic"
+                expected_icon = archive_icon if theme.has_icon(archive_icon) else "package-x-generic-symbolic"
                 self.assertEqual(export_icon, expected_icon)
                 info = theme.lookup_icon(export_icon, 16, 0)
                 self.assertIsNotNone(info)

@@ -7,8 +7,6 @@ prefix=${MINGW_PREFIX:-/ucrt64}
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
 cp minotaurus.py localization.py logo.svg LICENSE run.bat "$out/"
-mkdir "$out/assets"
-cp -r assets/icons "$out/assets/"
 cp -r books "$out/"
 mkdir "$out/preview"
 cp preview/*.py "$out/preview/"
