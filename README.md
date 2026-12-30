@@ -78,7 +78,9 @@ On first launch the app selects Russian for a Russian system locale and English 
 
 **Use a test world or make a backup first.** Building replaces existing blocks. Removing the maze cannot restore them. You need permission to run commands in the world.
 
-The toolbar above **Settings** has four icons, from left to right — **Generate**, **Stop**, **Install** and **Export to ZIP**. Hover over an icon to see its name.
+The toolbar above **Settings** has six buttons, from left to right — **Generate**, **Stop**, **Install**, **Export to ZIP**, **Undo** and **Redo**. Hover over an icon to see its name.
+
+Use **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z` or `Ctrl+Y`) to step through the last 100 changes on the main panel. Switching modes or selecting another plan counts as one step, including any fields that change automatically. This history is separate from the plan editor and clears when you save or delete a plan or close the main window. Undo and redo leave the generated maze unchanged.
 
 1. Choose **Random** and **Castle**. Keep the default floor and room counts. Enter `42` as the seed to reproduce the same layout with the same settings.
 2. Click **Generate**. Inspect the result in **3D preview** and **Statistics**. Generation writes the datapack to `dist/minotaurus/`.
@@ -124,7 +126,9 @@ In **Plan** mode, click **+** to create a plan, the pencil to edit it or the tra
 
 Click **Save** to save the plan and keep editing. **Cancel** restores the last saved version, or the initial settings if you haven’t saved since opening the editor. Both buttons keep the window open. Closing the window discards unsaved changes.
 
-The first four buttons above the tree add a floor, room, staircase or mob. **Copy**, **Paste** and **Delete** follow, with **Random position** on the far right. Hover over an icon to see its command name.
+The first four buttons above the tree add a floor, room, staircase or mob. **Copy**, **Paste**, **Delete**, **Undo** and **Redo** follow. Hover over an icon to see its command name.
+
+Use **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z` or `Ctrl+Y`) above the tree to step through the last 100 edits, including changes to the name, seed, structure and materials. **Save** keeps the history while the editor stays open. **Cancel** clears it. Editing after an undo discards the redo steps.
 
 To build a two-floor castle with a kitchen and a library, follow these steps.
 
@@ -150,11 +154,11 @@ The editor previews the selected floor with interiors and normal difficulty. Mob
 
 Door choices are saved in the plan and rotate with the room. With only one opening, a maze courtyard becomes a dead end. You can enter and leave through the same opening. The floor exit is reached by a separate route.
 
-**Rotation.** Select a room, courtyard, staircase, entrance or exit. Click either circular arrow at opposite corners of the outline to turn the object 90° left or right around its centre and pin it in place. Entrance and exit corridors rotate around their centres. An exit with a treasury rotates with the hall. At build time the maze turns to face the entrance towards the player. **Random position** restores automatic orientation for the entrance and exit and keeps a regular room’s orientation. A pantry turns with its kitchen.
+**Rotation.** Select a room, courtyard, staircase, entrance or exit. Click either circular arrow at opposite corners of the outline to turn the object 90° left or right around its centre and pin it in place. Entrance and exit corridors rotate around their centres. An exit with a treasury rotates with the hall. At build time the maze turns to face the entrance towards the player. Clicking the shuffle arrows in the tree restores automatic orientation for the entrance and exit and keeps a regular room’s orientation. A pantry turns with its kitchen.
 
 **Staircases.** Each pair of adjacent floors starts with one staircase. Select any floor except the last and click **Add stairs** to add another route to the next floor, up in a castle or down in a dungeon. The preview labels each staircase with its destination, such as “Exit to floor 2”. A green triangle marks the passage to the next floor and an orange triangle marks the passage to the previous floor. Stair numbers match on both floors. You can move, rotate or delete a staircase from either floor. At least one staircase must remain between adjacent floors.
 
-**Move the entrance and exit.** Both start in automatic positions. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Use **Random position** to restore automatic placement.
+**Move the entrance and exit.** Both start in automatic positions. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Click the shuffle arrows in the corresponding tree row to restore automatic placement.
 
 After a move or rotation the editor routes corridors around rooms and may reposition unpinned rooms. Drag a room along a straight corridor towards a junction. Within three blocks, the doorway snaps to the opening and the connecting corridor disappears from the preview. Release to pin the room or drag back to undo the snap. Exterior walls and corners may touch. Keep doorways and the space in front of windows clear. An invalid move keeps the previous position and orientation. Set a seed to reproduce the preview.
 

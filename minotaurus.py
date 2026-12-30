@@ -98,9 +98,10 @@ import random
 import re
 import sys
 import textwrap
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations, cycle
 from pathlib import Path
@@ -13041,6 +13042,9 @@ def _window_header(root, ui):
             (tr("Генерация", "Generation"), tr(
                 "Кнопки генерации, остановки, установки и экспорта в ZIP находятся над «Настройками». "
                 "Наведите указатель на значок, чтобы увидеть название кнопки.\n\n"
+                "Две кнопки справа от экспорта отменяют (Ctrl+Z) и повторяют (Ctrl+Shift+Z или Ctrl+Y) "
+                "изменения на главной панели. Она помнит до 100 шагов отдельно от редактора плана. "
+                "Сохранение или удаление плана очищает историю настроек.\n\n"
                 "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, "
                 "корзина удаляет план. В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт"
                 " (от {0} до {1} в зависимости от числа этажей). Перетащите ползунок или введите "
@@ -13052,6 +13056,9 @@ def _window_header(root, ui):
                 "прервать сборку, нажмите «Остановить».",
                 "The toolbar above Settings contains Generate, Stop, Install and Export to ZIP. "
                 "Hover over an icon to see its name.\n\n"
+                "Use Undo (Ctrl+Z) and Redo (Ctrl+Shift+Z or Ctrl+Y) to the right of Export to ZIP to step through the last "
+                "100 changes on the main panel. This history is separate from the plan editor and clears "
+                "when you save or delete a plan.\n\n"
                 "Choose Plan to use a saved layout. Use + to add a plan, the pencil to edit it or the trash icon "
                 "to delete it. In Random mode choose the floor count and minimum number of rooms ({0}–{1}, "
                 "depending on floor count). Drag the slider or type a number on the right and press Enter. "
@@ -13066,6 +13073,9 @@ def _window_header(root, ui):
                 "Обе кнопки оставляют редактор открытым. Чтобы закрыть его, нажмите крестик.\n\n"
                 "На панели над деревом первые четыре кнопки добавляют этаж, комнату, лестницу и монстра. "
                 "Наведите указатель на значок, чтобы увидеть название команды.\n\n"
+                "Нажмите Ctrl+Z, чтобы отменить действие, или Ctrl+Shift+Z либо Ctrl+Y, чтобы его повторить. "
+                "Эти команды есть и над деревом. Редактор помнит до 100 шагов, включая изменения названия, "
+                "сида и оформления. «Сохранить» сохраняет историю до закрытия окна, «Отмена» очищает её.\n\n"
                 "Выберите этаж в дереве. Нажмите «Добавить комнату» и выберите тип комнаты или двора. "
                 "После добавления тип изменить нельзя. Если справа есть стрелка ▾, нажмите на размер "
                 "и выберите ширину и длину или «Случайный». На рамке выбранной комнаты потяните мышью "
@@ -13100,6 +13110,9 @@ def _window_header(root, ui):
                 "Both buttons keep the editor open. Click the window’s close button to exit the editor.\n\n"
                 "The first four buttons above the tree add a floor, room, staircase or mob. "
                 "Hover over an icon to see its command name.\n\n"
+                "Use Undo (Ctrl+Z) and Redo (Ctrl+Shift+Z or Ctrl+Y) above the tree to step through up to 100 edits, "
+                "including changes to the name, seed and appearance. Save keeps the history until you close the editor. "
+                "Cancel clears it.\n\n"
                 "Select a floor in the tree. Click Add room and choose a room or courtyard type. "
                 "The type is fixed once added. If you see ▾ on the right, click the size to choose "
                 "dimensions or Random. Drag either diagonal arrow on the room outline to snap to available "
@@ -13610,7 +13623,7 @@ def _segmented_choice(Gtk, name, choices, selected, ui):
     def read():
         return next(key for key, button in buttons.items() if button.get_active())
 
-    return row, read
+    return row, read, buttons
 
 
 def _appearance_controls(Gtk, values, seed, seed_label, *, title=None, ui=None):
@@ -14004,7 +14017,103 @@ def _editable_plan(plan):
     return floors, pins, saved, facings, passages, stair_keys, auto_yards, treasury
 
 
-def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
+class _EditHistory:
+    """One undo stack per window. Ignore secondary signals while applying a step."""
+
+    def __init__(self, Gtk, window, bar, read, restore, ui=None):
+        ui = ui or Bindings()
+        self.read = read
+        self.restore = restore
+        self.back, self.forward = deque(maxlen=100), deque(maxlen=100)
+        self.snapshot = self.group = None
+        self.paused = False
+
+        def button(icon, label, keys, source, destination):
+            widget = button_icon(Gtk.Button(sensitive=False), icon)
+            if widget.get_image() is None:
+                ui.set(widget, "label", label)
+            ui.name(widget, label)
+            ui.tooltip(widget, Text(*(f"{name} ({keys})" for name in label.translations)))
+            widget.connect("clicked", lambda _: self.step(source, destination))
+            bar.add(widget)
+            return widget
+
+        self.undo = button("edit-undo", Text("Отменить действие", "Undo"), "Ctrl+Z", self.back, self.forward)
+        self.redo = button("edit-redo", Text("Повторить действие", "Redo"), "Ctrl+Shift+Z / Ctrl+Y",
+                           self.forward, self.back)
+        window.connect("key-press-event", self.shortcut)
+
+    @contextmanager
+    def pause(self):
+        previous = self.paused
+        self.paused = True
+        try:
+            yield
+        finally:
+            self.paused = previous
+
+    def reset(self):
+        self.back.clear()
+        self.forward.clear()
+        self.group = self.snapshot = None
+        self.record()
+
+    def record(self, group=None, context=None):
+        from gi.repository import GLib
+
+        if self.paused:
+            return
+        state = self.read()
+        if state == self.snapshot:
+            return
+        now = GLib.get_monotonic_time()
+        if self.snapshot is not None:
+            # Merge consecutive keystrokes or slider changes from one control.
+            if self.group and self.group[0] is group and now < self.group[1]:
+                if state == self.back[-1][0]:
+                    self.back.pop()
+                    group = None
+            else:
+                self.back.append((self.snapshot, context))
+            self.forward.clear()
+        self.group = (group, now + 750_000) if group is not None else None
+        self.snapshot = copy.deepcopy(state)
+        self.update_buttons()
+
+    def update_buttons(self):
+        self.undo.set_sensitive(bool(self.back))
+        self.redo.set_sensitive(bool(self.forward))
+
+    def step(self, source, destination):
+        if not source:
+            return
+        state, context = source.pop()
+        with self.pause():
+            reverse_context = self.restore(state, context)
+        destination.append((self.snapshot, reverse_context))
+        self.snapshot = copy.deepcopy(self.read())
+        self.group = None
+        self.update_buttons()
+
+    def shortcut(self, _, event):
+        from gi.repository import Gdk, Gtk
+
+        modifiers = event.state & Gtk.accelerator_get_default_mod_mask()
+        ctrl = Gdk.ModifierType.CONTROL_MASK
+        shift = Gdk.ModifierType.SHIFT_MASK
+        key = Gdk.keyval_to_lower(event.keyval)
+        if key in (Gdk.KEY_z, Gdk.KEY_Cyrillic_ya) and modifiers in (ctrl, ctrl | shift):
+            button = self.redo if modifiers & shift else self.undo
+        elif key in (Gdk.KEY_y, Gdk.KEY_Cyrillic_en) and modifiers == ctrl:
+            button = self.redo
+        else:
+            return False
+        if button.get_sensitive():
+            button.clicked()
+        return True
+
+
+def _plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_settings=None):
     from gi.repository import Gdk, GLib, Pango
     from preview.floor_view import FloorView
     from preview.maze_preview import PreviewPanel, prepare_preview, preview_data
@@ -14414,9 +14523,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     duplicate = tool_button(tr("Скопировать", "Copy"), "edit-copy", lambda: edit("copy"))
     paste = tool_button(tr("Вставить", "Paste"), "edit-paste", lambda: edit("paste"))
     remove = tool_button(tr("Удалить", "Delete"), "edit-delete", lambda: edit("remove"))
-    reset = tool_button(tr("Случайная позиция", "Random position"), "media-playlist-shuffle",
-                        lambda: move(anchor_key(current), None))
-    bar.set_child_packing(reset, False, False, 0, Gtk.PackType.END)
+    bar.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
 
     def size_label(size):
         return f"{size[0]} × {size[1]}" if size else tr("Случайный", "Random")
@@ -14752,7 +14859,6 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         if key and key[1].startswith("stairs"):
             removable = len(stair_keys[key[0]]) > 1
         remove.set_sensitive(len(floors) > 1 if not key else removable)
-        reset.set_sensitive(key is not None and position(*key) is not None)
         show_details(room)
         display = len(floors)-1 if room and room.kind == MINOTAUR_YARD else level
         if refresh or shown != display:
@@ -14786,6 +14892,8 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 status.set_text("")
         elif layout:
             status.set_text("")
+
+        history.record(context=(current, fit))
 
         def append(node, name, size=""):
             parent = store.get_iter(paths[node[:-1]]) if len(node) > 1 else None
@@ -14889,19 +14997,47 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             GLib.source_remove(pending)
             pending = None
 
-    def schedule(*_):
+    # Keep editable data, including incomplete plans that cannot yet pass read().
+    # The generated geometry and preview are rebuilt, never stored in history.
+    def editor_state():
+        data = floors, pins, saved, facings, passages, stair_keys, auto_yards, treasury
+        return data, title.get_text(), seed.get_text(), _appearance_values(selectors)
+
+    def changed(widget):
         nonlocal pending
+        if history.paused:
+            return
+        history.record(widget if isinstance(widget, Gtk.Entry) else None, (current, widget is not title))
+        if widget is title:
+            status.set_text("")
+            return
         cancel_refresh()
         pending = GLib.timeout_add(200, refresh)
 
-    def restore(plan):
+    def restore(state, context):
         nonlocal floors, pins, saved, facings, passages, stair_keys, auto_yards, treasury
         cancel_refresh()
-        floors, pins, saved, facings, passages, stair_keys, auto_yards, treasury = _editable_plan(plan)
-        rebuild(current if current[0] < len(floors) else (len(floors)-1,))
+        target, fit = context
+        previous = current
+        data, name, seed_text, appearance = state
+        floors, pins, saved, facings, passages, stair_keys, auto_yards, treasury = data
+        for entry, text in ((title, name), (seed, seed_text)):
+            if entry.get_text() != text:
+                entry.set_text(text)
+                entry.set_position(-1)
+        for key, combo in selectors.items():
+            combo.set_active_id(appearance[key])
+        rebuild(target if target[0] < len(floors) else (len(floors)-1,), fit=fit)
+        return previous, fit
+
+    def reset_plan(plan, name, seed_text, appearance):
+        with history.pause():
+            restore((_editable_plan(plan), name, seed_text, appearance), (current, True))
+        history.reset()
 
     def validate():
         nonlocal layout
+        history.group = None
         result = read()
         checked = geometry(result)
         if pending:
@@ -14915,12 +15051,15 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         if preview_settings is not None:
             preview_settings.update(panel_3d.get_settings())
 
-    seed.connect("changed", schedule)
+    history = _EditHistory(Gtk, dialog, bar, editor_state, restore)
+
+    title.connect("changed", changed)
+    seed.connect("changed", changed)
     for combo in selectors.values():
-        combo.connect("changed", schedule)
+        combo.connect("changed", changed)
     pane.connect("destroy", close_editor)
     rebuild(current)
-    return pane, validate, restore
+    return pane, validate, reset_plan
 
 
 def _plan_toolbar(Gtk, dialog, title, seed, appearance):
@@ -14991,8 +15130,8 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
     dialog.set_focus(title)
     body.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
     status = Gtk.Label(xalign=0, wrap=True)
-    title.connect("changed", lambda _: status.set_text(""))
-    columns, read_plan, restore_plan = _plan_columns(Gtk, plan, plan_seed, selectors, status, preview_settings)
+    columns, read_plan, restore_plan = _plan_columns(Gtk, dialog, plan, title, plan_seed, selectors, status,
+                                                    preview_settings)
     body.pack_start(columns, True, True, 0)
     body.add(status)
     _fit_window(dialog, 1180, 720)
@@ -15002,11 +15141,7 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
         while True:
             response = dialog.run()
             if response == Gtk.ResponseType.CANCEL:
-                title.set_text(name)
-                plan_seed.set_text(seed_text)
-                for key, combo in selectors.items():
-                    combo.set_active_id(appearance[key])
-                restore_plan(plan)
+                restore_plan(plan, name, seed_text, appearance)
                 continue
             if response != Gtk.ResponseType.ACCEPT:
                 break
@@ -15317,7 +15452,7 @@ def run_gui() -> None:
 
     selectors["structure"].connect("changed", update_structure)
     update_structure(selectors["structure"])
-    difficulty_row, read_difficulty = _segmented_choice(
+    difficulty_row, read_difficulty, difficulty_buttons = _segmented_choice(
         Gtk, Text("Сложность", "Difficulty"), DIFFICULTIES, settings["difficulty"], ui
     )
     monsters.bind_property("active", difficulty_row, "sensitive", GObject.BindingFlags.SYNC_CREATE)
@@ -15453,6 +15588,7 @@ def run_gui() -> None:
             else:
                 original = name
                 refresh_plans()
+            history.reset()
             show(Text("План сохранён", "Plan saved"))
 
         seed_text = plans[original].seed_text if original is not None else seed.get_text()
@@ -15483,10 +15619,48 @@ def run_gui() -> None:
         plan_structures.pop(selected, None)
         plans, selected = updated, next_name
         refresh_plans()
+        history.reset()
         show(Text("План удалён", "Plan deleted"))
 
-    selection_handler = selector.connect("changed", select_plan)
-    manual.connect("toggled", change_mode)
+    def read_settings():
+        return dict(world=world.get_text(), manual=manual.get_active(), selected=selected,
+                    floors=int(floors.get_value()), rooms=int(rooms.get_value()), fill=int(fill_under.get_value()),
+                    seed=seed.get_text(), appearance=_appearance_values(selectors),
+                    auto_seed=auto_seed, auto_appearance=auto_appearance, plan_structures=plan_structures,
+                    roof_exit=roof_exit.get_active(), interior=interior.get_active(),
+                    monsters=monsters.get_active(), difficulty=read_difficulty())
+
+    def restore_settings(state, _):
+        nonlocal auto_seed, auto_appearance
+        floors.set_value(state["floors"])
+        rooms.set_value(state["rooms"])
+        fill_under.set_value(state["fill"])
+        if state["selected"] != selected:
+            selector.set_active_id(state["selected"])
+        (manual if state["manual"] else auto).set_active(True)
+        for entry, key in ((world, "world"), (seed, "seed")):
+            if entry.get_text() != state[key]:
+                entry.set_text(state[key])
+                entry.set_position(-1)
+        for key, combo in selectors.items():
+            combo.set_active_id(state["appearance"][key])
+        roof_exit.set_active(state["roof_exit"])
+        interior.set_active(state["interior"])
+        monsters.set_active(state["monsters"])
+        difficulty_buttons[state["difficulty"]].set_active(True)
+        # Mode and plan changes also update the inactive mode and per-plan overrides.
+        auto_seed, auto_appearance = state["auto_seed"], state["auto_appearance"]
+        plan_structures.clear()
+        plan_structures.update(state["plan_structures"])
+
+    def change_settings(widget, action):
+        # Record all dependent changes (such as clamping the room count) as one step.
+        with history.pause():
+            action(widget)
+        history.record(widget if isinstance(widget, Gtk.Scale) else None)
+
+    selection_handler = selector.connect("changed", change_settings, select_plan)
+    manual.connect("toggled", change_settings, change_mode)
     selectors["structure"].connect("changed", remember_structure)
     edit.connect("clicked", open_editor)
     create.connect("clicked", open_editor)
@@ -15498,7 +15672,7 @@ def run_gui() -> None:
             rooms.set_range(MAZE_MIN_ROOMS, maximum)
         update_forecast()
 
-    floors.connect("value-changed", update_room_limit)
+    floors.connect("value-changed", change_settings, update_room_limit)
     rooms.connect("value-changed", update_forecast)
     seed.connect("changed", update_forecast)
     fill_under.connect("value-changed", update_forecast)
@@ -15508,6 +15682,20 @@ def run_gui() -> None:
     for combo in selectors.values():
         combo.connect("changed", update_forecast)
     update_forecast()
+
+    def record_settings(widget, *_):
+        if isinstance(widget, Gtk.RadioButton) and not widget.get_active():
+            return
+        history.record(widget if isinstance(widget, (Gtk.Entry, Gtk.Scale)) else None)
+
+    for slider in (rooms, fill_under):
+        slider.connect("value-changed", record_settings)
+    for widget in (world, seed, *selectors.values()):
+        widget.connect("changed", record_settings)
+    for switch in (interior, monsters, roof_exit):
+        switch.connect("notify::active", record_settings)
+    for button in difficulty_buttons.values():
+        button.connect("toggled", record_settings)
 
     footer = Gtk.Box(spacing=12)
     status = Gtk.Label(xalign=0)
@@ -15757,6 +15945,8 @@ def run_gui() -> None:
         export_icon = "package-x-generic-symbolic"
     export = icon_button(toolbar, export_icon, Text("Экспортировать в ZIP", "Export to ZIP"), sensitive=False)
     export.connect("clicked", export_zip)
+    toolbar.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+    history = _EditHistory(Gtk, root, toolbar, read_settings, restore_settings, ui)
     try:
         plans, selected = load_room_plans(plan_path)
     except (OSError, ValueError, TypeError) as error:
@@ -15805,9 +15995,11 @@ def run_gui() -> None:
 
     root.connect("destroy", close_window)
     root.show_all()
-    refresh_plans()
-    if settings["manual"] and plan_bar.get_sensitive():
-        manual.set_active(True)
+    with history.pause():
+        refresh_plans()
+        if settings["manual"] and plan_bar.get_sensitive():
+            manual.set_active(True)
+    history.reset()
     with ThreadPoolExecutor(max_workers=1) as executor:
         Gtk.main()
         if active_process is not None and not stopping:

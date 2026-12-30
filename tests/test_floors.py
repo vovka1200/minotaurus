@@ -772,6 +772,84 @@ class GuiSettingsTests(unittest.TestCase):
             maze.run_gui()
             self.assertEqual(maze._load_gui_settings(path)["difficulty"], "hard")
 
+    def test_settings_history_groups_related_changes_and_restores_plan_overrides(self):
+        GLib, Gtk = self.gui_modules()
+        from gi.repository import Gdk
+        windows = []
+
+        def run():
+            root, = windows
+            try:
+                widgets = list(self.widgets(root))
+                controls = {w.get_accessible().get_name(): w for w in widgets
+                            if isinstance(w, (Gtk.Button, Gtk.ComboBoxText, Gtk.Scale, Gtk.Switch))}
+                entries = {w.get_accessible().get_name(): w for w in widgets if isinstance(w, Gtk.Entry)}
+                undo, redo = controls["Отменить действие"], controls["Повторить действие"]
+                floors, rooms = controls["Этажей"], controls["Минимум комнат"]
+                manual = next(w for w in widgets if isinstance(w, Gtk.RadioButton) and w.get_label() == "План")
+                seed, selector = entries["Seed"], controls["Выбор плана"]
+                structure, color = controls["Тип"], controls["Цвет декора"]
+                self.assertFalse(undo.get_sensitive() or redo.get_sensitive())
+                floors.set_value(1)
+                self.assertEqual(rooms.get_value(), maze.gui_room_limit(1))
+                undo.clicked()
+                self.assertEqual((floors.get_value(), rooms.get_value()), (maze.GUI_MAX_FLOORS, 109))
+                self.assertFalse(undo.get_sensitive())
+                seed.set_text("7")
+                seed.set_text("73")
+                self.assertFalse(redo.get_sensitive())
+                manual.clicked()
+                self.assertEqual(seed.get_text(), "11")
+                structure.set_active_id("dungeon")
+                selector.set_active_id("B")
+                self.assertEqual((seed.get_text(), color.get_active_id()), ("22", "blue"))
+                undo.clicked()
+                self.assertEqual((selector.get_active_id(), seed.get_text(), color.get_active_id()), ("A", "11", "red"))
+                self.assertEqual(structure.get_active_id(), "dungeon")
+                undo.clicked()
+                self.assertEqual(structure.get_active_id(), "castle")
+                undo.clicked()
+                self.assertFalse(manual.get_active())
+                self.assertEqual(seed.get_text(), "73")
+                event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+                event.state = Gdk.ModifierType.CONTROL_MASK
+                event.keyval = Gdk.KEY_Cyrillic_ya
+                self.assertTrue(root.emit("key-press-event", event))
+                self.assertEqual(seed.get_text(), "42")
+                self.assertFalse(undo.get_sensitive())
+                for _ in range(4):
+                    redo.clicked()
+                self.assertTrue(manual.get_active())
+                self.assertEqual((selector.get_active_id(), seed.get_text(), color.get_active_id()), ("B", "22", "blue"))
+                self.assertFalse(redo.get_sensitive())
+                controls["Добавить монстров"].set_active(True)
+                hard = next(w for w in widgets if isinstance(w, Gtk.RadioButton) and w.get_label() == "Сложно")
+                hard.clicked()
+                undo.clicked()
+                self.assertFalse(hard.get_active())
+                self.assertTrue(controls["Добавить монстров"].get_active())
+                undo.clicked()
+                self.assertFalse(controls["Добавить монстров"].get_active())
+                entries["Папка мира"].set_text("world")
+                undo.clicked()
+                self.assertEqual(entries["Папка мира"].get_text(), "")
+                self.assertFalse(hard.get_active())
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"):
+            config = Path(folder) / "minotaurus"
+            maze._save_config(config / "settings.json", {"floors": maze.GUI_MAX_FLOORS, "rooms": 109, "seed": "42"})
+            plans = {"A": maze.SavedRoomPlan([[]], seed=11, color="red"),
+                     "B": maze.SavedRoomPlan([[]], seed=22, color="blue")}
+            maze.save_room_plans(config / "room-plan.json", plans, "A")
+            maze.run_gui()
+            self.assertEqual(maze._load_gui_settings(config / "settings.json")["plan_structures"], {"A": "dungeon"})
+            self.assertEqual(maze.load_room_plans(config / "room-plan.json")[1], "B")
+
     def test_language_switch_preserves_plan_and_updates_existing_widgets(self):
         import os
         from preview.maze_preview import MARKER_STYLES, ROOM_NAMES
@@ -798,21 +876,22 @@ class GuiSettingsTests(unittest.TestCase):
                 self.assertIsInstance(layout.get_child_at(1, 0), Gtk.Notebook)
                 actions = [w for w in toolbar if isinstance(w, Gtk.Button)]
                 self.assertTrue(all(w.get_image() and not w.get_label() for w in actions))
-                self.assertEqual([w.get_sensitive() for w in actions], [True, False, False, False])
-                export_icon, _ = actions[-1].get_image().get_icon_name()
+                self.assertEqual([w.get_sensitive() for w in actions], [True, False, False, False, True, False])
+                export_icon, _ = actions[3].get_image().get_icon_name()
                 theme = Gtk.IconTheme.get_default()
                 archive_icon = "org.gnome.ArchiveManager-symbolic"
                 expected_icon = archive_icon if theme.has_icon(archive_icon) else "package-x-generic-symbolic"
                 self.assertEqual(export_icon, expected_icon)
                 info = theme.lookup_icon(export_icon, 16, 0)
                 self.assertIsNotNone(info)
-                _, symbolic = info.load_symbolic_for_context(actions[-1].get_style_context())
+                _, symbolic = info.load_symbolic_for_context(actions[3].get_style_context())
                 self.assertTrue(symbolic)
                 picker.set_active_id("en")
                 self.assertEqual([w.get_tooltip_text() for w in actions],
-                                 ["Generate", "Stop", "Install", "Export to ZIP"])
-                for action in actions:
-                    self.assertEqual(action.get_accessible().get_name(), action.get_tooltip_text())
+                                 ["Generate", "Stop", "Install", "Export to ZIP",
+                                  "Undo (Ctrl+Z)", "Redo (Ctrl+Shift+Z / Ctrl+Y)"])
+                self.assertEqual([w.get_accessible().get_name() for w in actions],
+                                 ["Generate", "Stop", "Install", "Export to ZIP", "Undo", "Redo"])
                 self.assertEqual(picker.get_tooltip_text(), "Interface language")
                 self.assertEqual(controls["Выбор плана"].get_active_id(), name)
                 self.assertEqual(controls["Цвет декора"].get_active_text(), "Blue")
@@ -824,7 +903,8 @@ class GuiSettingsTests(unittest.TestCase):
                 self.assertEqual(os.environ["MINOTAURUS_GUI_LANGUAGE"], "en")
                 picker.set_active_id("ru")
                 self.assertEqual([w.get_tooltip_text() for w in actions],
-                                 ["Генерировать", "Остановить", "Инсталлировать", "Экспортировать в ZIP"])
+                                 ["Генерировать", "Остановить", "Инсталлировать", "Экспортировать в ZIP",
+                                  "Отменить действие (Ctrl+Z)", "Повторить действие (Ctrl+Shift+Z / Ctrl+Y)"])
                 self.assertEqual(controls["Цвет декора"].get_active_text(), "Синий")
                 self.assertEqual(seed.get_text(), "12345")
                 picker.set_active_id("en")

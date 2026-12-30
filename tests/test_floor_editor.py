@@ -466,8 +466,10 @@ class FloorEditorTests(unittest.TestCase):
                 for child in widget.get_children():
                     yield from children(child)
 
-        seed = Gtk.Entry(text=seed_text)
-        controls, selectors = maze._appearance_controls(Gtk, None, seed, "Seed", title=Gtk.Entry())
+        dialog = Gtk.OffscreenWindow()
+        self.addCleanup(dialog.destroy)
+        title, seed = Gtk.Entry(text="A"), Gtk.Entry(text=seed_text)
+        controls, selectors = maze._appearance_controls(Gtk, None, seed, "Seed", title=title)
         selectors["structure"].set_active_id(structure)
         status = Gtk.Label()
         with patch("preview.floor_view.FloorView", wraps=FloorView) as factory:
@@ -476,7 +478,8 @@ class FloorEditorTests(unittest.TestCase):
                 views.append(FloorView(*args))
                 return views[-1]
             factory.side_effect = capture
-            pane, read, _ = maze._plan_columns(Gtk, plan, seed, selectors, status, preview_settings)
+            pane, read, reset = maze._plan_columns(Gtk, dialog, plan, title, seed, selectors, status, preview_settings)
+        self.fields = SimpleNamespace(dialog=dialog, title=title, seed=seed, selectors=selectors, reset=reset)
         self.addCleanup(controls.destroy)
         self.addCleanup(pane.destroy)
         view, = views
@@ -486,6 +489,94 @@ class FloorEditorTests(unittest.TestCase):
             return next(w for w in children(pane) if isinstance(w, Gtk.Button)
                         and label in (w.get_tooltip_text(), w.get_label(), w.get_accessible().get_name()))
         return tree, view, read, button
+
+    def test_undo_redo_floor_and_placement_with_branching(self):
+        tree, view, read, button = self.editor(maze.DesignedPlan([[]], [{}], [], False))
+        undo = button(maze.tr("Отменить действие", "Undo"))
+        redo = button(maze.tr("Повторить действие", "Redo"))
+        self.assertFalse(undo.get_sensitive())
+        self.assertFalse(redo.get_sensitive())
+        button(maze.tr("Добавить этаж", "Add floor")).clicked()
+        key = 0, "stairs"
+        view.select(key)
+        view.move(key, (-24, 17))
+        view.pivot = 3, 0, 7
+        undo.clicked()
+        self.assertEqual(view.pivot, (3, 0, 7))
+        self.assertEqual(read().positions, [{}, {}])
+        undo.clicked()
+        self.assertEqual(len(read()), 1)
+        self.assertFalse(undo.get_sensitive())
+        redo.clicked()
+        self.assertEqual(read().stair_keys, [["stairs"]])
+        self.assertEqual(view.active, key)
+        view.move(key, (1000, 0))
+        self.assertTrue(redo.get_sensitive())
+        redo.clicked()
+        self.assertEqual(view.anchors[key], (-24, 17))
+        self.show_tree(tree)
+        self.click_position(tree, key, False)
+        self.assertEqual(read().saved_positions[0]["stairs"], ((-24, 17), None))
+        undo.clicked()
+        self.assertEqual(read().saved_positions, [{}, {}])
+        self.assertEqual(read().positions[0]["stairs"], (-24, 17))
+        tree.set_cursor((0,))
+        self.assertTrue(redo.get_sensitive())
+        button(maze.tr("Добавить лестницу", "Add stairs")).clicked()
+        self.assertFalse(redo.get_sensitive())
+        self.assertEqual(read().stair_keys, [["stairs", "stairs:2"]])
+
+    def test_undo_redo_incomplete_plan(self):
+        plan = maze.DesignedPlan([[("kitchen", None, 1), ("pantry", None, 1)]], [{}], [], False)
+        _, view, read, button = self.editor(plan)
+        view.select((0, "0"))
+        button(maze.tr("Удалить", "Delete")).clicked()
+        with self.assertRaises(ValueError):
+            read()
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertEqual(read(), plan)
+        self.assertEqual(view.active, (0, "0"))
+        self.assertIn(view.active, view.anchors)
+        button(maze.tr("Повторить действие", "Redo")).clicked()
+        with self.assertRaises(ValueError):
+            read()
+
+    def test_history_shortcuts_typing_appearance_and_cancel(self):
+        plan = self.plan()
+        _, _, read, button = self.editor(plan)
+        from gi.repository import Gdk
+        fields = self.fields
+        appearance = maze._appearance_values(fields.selectors)
+
+        def press(key, shift=False):
+            event = Gdk.Event.new(Gdk.EventType.KEY_PRESS)
+            event.keyval = key
+            event.state = Gdk.ModifierType.CONTROL_MASK
+            if shift:
+                event.state |= Gdk.ModifierType.SHIFT_MASK
+            self.assertTrue(fields.dialog.emit("key-press-event", event))
+
+        fields.title.set_text("AB")
+        fields.title.set_text("ABC")
+        fields.seed.set_text("-")
+        fields.selectors["structure"].set_active_id("dungeon")
+        press(Gdk.KEY_z)
+        self.assertEqual(maze._appearance_values(fields.selectors), appearance)
+        self.assertEqual(fields.seed.get_text(), "-")
+        press(Gdk.KEY_Cyrillic_ya)
+        self.assertEqual(fields.seed.get_text(), "42")
+        press(Gdk.KEY_z)
+        self.assertEqual(fields.title.get_text(), "A")
+        press(Gdk.KEY_Z, shift=True)
+        self.assertEqual(fields.title.get_text(), "ABC")
+        press(Gdk.KEY_y)
+        self.assertEqual(fields.seed.get_text(), "-")
+        fields.reset(plan, "Saved", "17", appearance)
+        self.assertEqual(fields.title.get_text(), "Saved")
+        self.assertEqual(fields.seed.get_text(), "17")
+        self.assertEqual(read().positions, plan.positions)
+        self.assertFalse(button(maze.tr("Отменить действие", "Undo")).get_sensitive())
+        self.assertFalse(button(maze.tr("Повторить действие", "Redo")).get_sensitive())
 
     def test_stair_height_and_opening_follow_current_floor(self):
         for structure, lower in (("castle", 0), ("dungeon", 1)):
@@ -924,7 +1015,7 @@ class FloorEditorTests(unittest.TestCase):
         view.select((0, "exit"))
         button(maze.tr("Повернуть вправо на 90°", "Rotate right 90°")).clicked()
         point = view.anchors[0, "exit"]
-        button(maze.tr("Случайная позиция", "Random position")).clicked()
+        self.click_position(tree, (0, "exit"), False)
         button(maze.tr("Добавить этаж", "Add floor")).clicked()
         self.click_position(tree, (1, "exit"), True)
         self.assertEqual(read().positions, [{}, {"exit": point}])
@@ -1083,13 +1174,16 @@ class FloorEditorTests(unittest.TestCase):
         titles = [maze.tr("Добавить этаж", "Add floor"), maze.tr("Добавить комнату", "Add room"),
                   maze.tr("Добавить лестницу", "Add stairs"), maze.tr("Добавить монстра", "Add mob"),
                   maze.tr("Скопировать", "Copy"), maze.tr("Вставить", "Paste"),
-                  maze.tr("Удалить", "Delete"), maze.tr("Случайная позиция", "Random position")]
+                  maze.tr("Удалить", "Delete"), maze.tr("Отменить действие", "Undo"),
+                  maze.tr("Повторить действие", "Redo")]
         actions = [w for w in bar if isinstance(w, Gtk.Button)]
         self.assertEqual(actions, [button(title) for title in titles])
         icons = set()
+        shortcuts = {maze.tr("Отменить действие", "Undo"): " (Ctrl+Z)",
+                     maze.tr("Повторить действие", "Redo"): " (Ctrl+Shift+Z / Ctrl+Y)"}
         for widget, title in zip(actions, titles):
             self.assertFalse(widget.get_label())
-            self.assertEqual(widget.get_tooltip_text(), title)
+            self.assertEqual(widget.get_tooltip_text(), title + shortcuts.get(title, ""))
             self.assertEqual(widget.get_accessible().get_name(), title)
             icon, _ = widget.get_image().get_icon_name()
             icons.add(icon)
@@ -1127,11 +1221,19 @@ class FloorEditorTests(unittest.TestCase):
         paste = button(maze.tr("Вставить", "Paste"))
         self.assertFalse(paste.get_sensitive())
         button(maze.tr("Скопировать", "Copy")).clicked()
+        undo = button(maze.tr("Отменить действие", "Undo"))
+        self.assertFalse(undo.get_sensitive())
         button(maze.tr("Удалить", "Delete")).clicked()
         self.assertEqual(read()[0][0][3][0][2], "none")
         self.assertTrue(paste.get_sensitive())
         paste.clicked()
         self.assertEqual(read()[0][0][3][0][2], "bow")
+        undo.clicked()
+        self.assertEqual(read()[0][0][3][0][2], "none")
+        self.assertTrue(paste.get_sensitive())
+        undo.clicked()
+        self.assertEqual(read()[0][0][3][0][2], "bow")
+        self.assertFalse(undo.get_sensitive())
 
     def test_preview_buttons_keep_text_and_plan_buttons_fall_back_without_icons(self):
         _, _, _, button = self.editor(self.plan())
@@ -1291,14 +1393,15 @@ class FloorEditorTests(unittest.TestCase):
         button(maze.tr("Добавить этаж", "Add floor")).clicked()
         self.assertEqual([set(p) for p in read().positions], [{"entrance"}, {"exit"}])
         button(maze.tr("Удалить", "Delete")).clicked()
+        self.show_tree(tree)
         for role in ("entrance", "exit"):
-            view.select((0, role))
-            button(maze.tr("Случайная позиция", "Random position")).clicked()
+            self.click_position(tree, (0, role), False)
         self.assertEqual(read().positions, [{}])
 
     def test_turn_entrance_and_exit_corridors(self):
         plan = maze.DesignedPlan([[]], [{}], [], treasury=False)
-        _, view, read, button = self.editor(plan)
+        tree, view, read, button = self.editor(plan)
+        self.show_tree(tree)
         left = button(maze.tr("Повернуть влево на 90°", "Rotate left 90°"))
         right = button(maze.tr("Повернуть вправо на 90°", "Rotate right 90°"))
         for role in ("entrance", "exit"):
@@ -1320,7 +1423,7 @@ class FloorEditorTests(unittest.TestCase):
             left.clicked()
             self.assertEqual(view.footprints[key], cells)
             self.assertEqual(view.anchors[key], (x, z))
-            button(maze.tr("Случайная позиция", "Random position")).clicked()
+            self.click_position(tree, key, False)
             self.assertNotIn(role, read().facings[0])
 
     def test_rotated_entrance_faces_the_player_in_all_variants(self):
@@ -1377,7 +1480,8 @@ class FloorEditorTests(unittest.TestCase):
         left.clicked()
         self.assertEqual(view.footprints[key], original)
         right.clicked()
-        button(maze.tr("Случайная позиция", "Random position")).clicked()
+        self.show_tree(tree)
+        self.click_position(tree, key, False)
         self.assertNotIn("0", read().positions[0])
         self.assertEqual(read().facings[0]["0"], face)
         self.assertTrue(view.solution)
@@ -1385,7 +1489,7 @@ class FloorEditorTests(unittest.TestCase):
         self.assertTrue(left.get_visible() and right.get_visible())
 
     def test_tree_drag_and_reset(self):
-        tree, view, read, button = self.editor(self.plan())
+        tree, view, read, _ = self.editor(self.plan())
         model = tree.get_model()
         self.assertIn(maze.TRAITS["guard"], model[0, 0, 0, 2][0])
         view.yaw, view.pitch = 0, math.pi/2
@@ -1397,11 +1501,11 @@ class FloorEditorTests(unittest.TestCase):
         view.drag(view.area, event)
         view.release(view.area, event)
         self.assertEqual(tuple(read().positions[0]["0"]), (37, -25))
-        reset = button(maze.tr("Случайная позиция", "Random position"))
-        reset.clicked()
+        self.show_tree(tree)
+        self.click_position(tree, (0, "0"), False)
         self.assertEqual(read().positions, [{"stairs": [-24, -23]}, {}])
         view.select((0, "stairs"))
         view.move((0, "stairs"), (-33, 14))
         self.assertEqual(tuple(read().positions[0]["stairs"]), (-33, 14))
-        reset.clicked()
+        self.click_position(tree, (0, "stairs"), False)
         self.assertEqual(read().positions, [{}, {}])
