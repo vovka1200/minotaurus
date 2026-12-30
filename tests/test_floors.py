@@ -2175,10 +2175,10 @@ class PreviewTests(unittest.TestCase):
     def test_installed_preview_resources(self):
         from preview import resources
         from preview.interior import block_parts, frame_parts
-        from preview.maze_preview import block_texture, GAME_TILES, CUTOUTS
+        from preview.maze_preview import block_texture, CUTOUTS
 
         self.assertEqual(resources.VERSION, maze.MC_VERSION)
-        if not GAME_TILES:
+        if resources.archive() is None:
             self.skipTest("Local vanilla resources unavailable")
         self.assertIn(block_texture("glass"), CUTOUTS)
         for suffix in ("button", "shelf", "pressure_plate"):
@@ -3007,17 +3007,16 @@ class PreviewTests(unittest.TestCase):
         for layer in (model, highlights["courtyard_type1"]):
             self.assertEqual(sum(block[-1] == block_texture("oak_leaves") for block in layer), 2)
 
-    def test_lichen_uses_game_texture_on_wall(self):
+    def test_lichen_on_wall(self):
         from preview import resources
         from preview.interior import EMISSIVE
         from preview.maze_preview import CUTOUTS, MazeView, TEXELS, block_texture, surface_blocks
 
         pixels = resources.pixels("block/glow_lichen")
-        if not pixels:
-            self.skipTest("Нет текстуры лишайника в локальной игре")
         tile = block_texture("glow_lichen")
         self.assertIn(tile, CUTOUTS)
-        self.assertEqual(TEXELS[tile], resources.normalized(pixels)[1])
+        if pixels:
+            self.assertEqual(TEXELS[tile], resources.normalized(pixels)[1])
         for side, front in (("north", 4), ("south", 8), ("east", 2), ("west", 1)):
             groups = {}
             blocks = surface_blocks([f"setblock ~ ~ ~ minecraft:glow_lichen[{side}=true]"],
@@ -3028,6 +3027,79 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(part[-1], tile)
             self.assertEqual(part[3] & 63, front)
             self.assertTrue(part[3] & EMISSIVE)
+
+    def test_lichen_without_game_resources(self):
+        from preview import resources
+        from preview.maze_preview import game_tiles
+
+        with patch.object(resources, "pixels", return_value=()):
+            _, tiles, _, texels = game_tiles()
+        tile = texels[tiles["glow_lichen"]]
+        self.assertEqual(len(tile), 256)
+        self.assertIn((0, 0, 0), tile)
+        self.assertGreater(len(set(tile)), 3)
+        self.assertEqual(tile[:16], tile[-16:])
+        self.assertEqual(tile[::16], tile[15::16])
+
+    def test_cairo_lichen_only_inside_at_low_zoom(self):
+        try:
+            import cairo
+        except ImportError:
+            self.skipTest("Cairo unavailable")
+        from preview.interior import block_parts
+        from preview.maze_preview import MazeView
+
+        parts = list(block_parts("glow_lichen", "[north=true]"))
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = view.area.get_allocated_height.return_value = 32
+        sections = view.prepare_sections({0: {"yard": [(0, 0, 0, parts, 0, "glow_lichen")]}})
+        view.set_prepared(view.prepare_blocks([(0, 0, -1, 4, "stone")]), sections=sections)
+        view.yaw = view.pitch = 0
+        view.set_inside(True)
+        view.scale = lambda w, h: 8
+        view.draw_labels = Mock()
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 32, 32)
+        view.draw(view.area, cairo.Context(surface))
+        pixels = surface.get_data().cast("I")
+        center = {bool(pixels[y*32+x]) for y in range(12, 20) for x in range(12, 20)}
+        self.assertEqual(center, {True, False})
+
+    def test_decorated_pot_shape_and_textures(self):
+        from preview.maze_preview import MazeView, TEXELS, block_texture, surface_blocks
+
+        blocks = surface_blocks(['setblock ~ ~ ~ minecraft:decorated_pot{item:{id:"minecraft:gold_ingot"}}'], "")
+        model, *_ = MazeView.prepare_blocks(json.loads(json.dumps(blocks)))
+        def dimensions(part):
+            return tuple(1 + ((part[3] >> shift) & 31) for shift in (6, 11, 16))
+
+        body, shoulder, neck, rim = model
+        self.assertEqual(dimensions(body), (14, 16, 14))
+        self.assertEqual((body[3] & 63, shoulder[3] & 63), (15, 48))
+        self.assertEqual(dimensions(neck), (6, 1, 6))
+        self.assertEqual(dimensions(rim), (8, 3, 8))
+        self.assertEqual((neck[1]*16+8, rim[1]*16+8), (16.5, 18.5))
+        self.assertEqual(body[-1], block_texture("decorated_pot"))
+        self.assertEqual(len({part[-1] for part in model}), 3)
+        for *_, tile in model:
+            self.assertGreater(len(set(TEXELS[tile])), 1)
+
+    def test_decorated_pot_entity_uvs(self):
+        from preview import resources
+        from preview.maze_preview import _pot_tiles
+
+        def pixels(name, width=16, height=16):
+            channel = 1 if name.endswith("_side") else 2
+            return tuple((x, y, channel) for y in range(height) for x in range(width))
+
+        with patch.object(resources, "pixels", side_effect=pixels):
+            tiles = _pot_tiles()
+        self.assertEqual(tiles["decorated_pot"][1], (1, 0, 1))
+        self.assertEqual(tiles["decorated_pot_base"][16+1], (0, 5, 2))
+        self.assertEqual(tiles["decorated_pot_base"][14*16+14], (13, 18, 2))
+        self.assertEqual(tiles["decorated_pot_neck"][5], (6, 20, 2))
+        self.assertEqual(tiles["decorated_pot_neck"][16+4], (8, 21, 2))
+        self.assertEqual(tiles["decorated_pot_neck"][11*16+4], (8, 31, 2))
 
     def test_cairo_leaf_transparency(self):
         try:

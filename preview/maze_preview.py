@@ -1583,21 +1583,90 @@ TEXTURES += (bytes(round(sum(pixel)/3) for pixel in BRICK_TEXELS),)
 TEXELS += (BRICK_TEXELS,)
 
 
+def _lichen_pixels():
+    # Keep the branches connected across both pairs of opposite edges.
+    rows = (
+        "..o.....+o....o.",
+        "..+o...o#...o.+.",
+        ".o.#++..+o.o++..",
+        "....o#o..++#....",
+        "o...++..o#o..o.o",
+        "+#o.+..o++..o#++",
+        ".o++#o..#+++#o..",
+        "...o++#+#..o..o.",
+        "..o.#o.++o...o+.",
+        ".o++..o.#+o.+#..",
+        "++#o.o++..+#o.o+",
+        "o..o..#+o..+o..o",
+        "....o++..o.o++..",
+        ".o.o#o..o+..o#o.",
+        "..++....#+....+.",
+        "..o.....+o....o.",
+    )
+    colors = {"o": (88, 125, 117), "+": (131, 171, 152), "#": (191, 212, 177)}
+    return tuple(colors.get(c) for row in reversed(rows) for c in row)
+
+
+def _pot_tiles():
+    """Pack the pot's entity textures into block-relative 16×16 tiles."""
+    side = resources.pixels("entity/decorated_pot/decorated_pot_side")
+    base = resources.pixels("entity/decorated_pot/decorated_pot_base", 32, 32)
+    body, shoulder, neck = [[(160, 81, 57)] * 256 for _ in range(3)]
+
+    def clay(x, y, shade):
+        grain = (x*37 + y*13 + x*y*7) % 13 - 6
+        return tuple(c + shade + grain for c in (160, 81, 57))
+
+    def sample(u, v, fallback):
+        # Entity UVs start at the top. The preview stores rows bottom first.
+        return (base and base[(31-v)*32+u]) or fallback
+
+    for y in range(16):
+        for x in range(1, 15):
+            edge = min(x-1, 14-x, y, 15-y)
+            shade = -27 if edge == 0 else 13 if edge == 1 else (y//4-2)*4
+            body[y*16+x] = (side and side[y*16+x]) or clay(x, y, shade)
+            if 1 <= y <= 14:
+                border = x in (1, 14) or y in (1, 14)
+                shoulder[y*16+x] = sample(x-1, 27-y, clay(x, y, -16 if border else 2))
+
+    # The neck starts in the next cell. Its sides use rows 0..3,
+    # leaving the centre of the same tile available for the mouth.
+    for x in range(5, 11):
+        neck[x] = sample(x+1, 11, clay(x, 0, -37))
+    for x in range(4, 12):
+        for y, shade in enumerate((-22, -6, 9), 1):
+            neck[y*16+x] = sample(x+4, 11-y, clay(x, y, shade))
+        for y in range(4, 12):
+            rim = min(x-4, 11-x, y-4, 11-y)
+            color = clay(x, y, 15) if rim == 0 else (85, 40, 28) if rim == 1 else (48, 23, 18)
+            neck[y*16+x] = sample(x+4, 11-y, color)
+    return {"decorated_pot": body, "decorated_pot_base": shoulder, "decorated_pot_neck": neck}
+
+
 def game_tiles():
     colors, indices, loaded = {}, {}, {}
     maps, channels = list(TEXTURES), list(TEXELS)
+
+    def add(data):
+        color, tile = resources.normalized(data)
+        maps.append(bytes(round(sum(pixel)/3) for pixel in tile))
+        channels.append(tile)
+        return color, len(maps)-1
+
     for material, path in resources.material_textures(PLANK_COLORS).items():
         if path not in loaded:
             data = resources.pixels("block/" + path)
             if not any(data):
                 continue
-            color, tile = resources.normalized(data)
-            loaded[path] = color, len(maps)
-            maps.append(bytes(round(sum(pixel)/3) for pixel in tile))
-            channels.append(tile)
+            loaded[path] = add(data)
         colors[material], indices[material] = loaded[path]
         if material == "water":
             colors[material] = (49, 139, 224)
+    if "glow_lichen" not in indices:
+        colors["glow_lichen"], indices["glow_lichen"] = add(_lichen_pixels())
+    for material, data in _pot_tiles().items():
+        colors[material], indices[material] = add(data)
     return colors, indices, tuple(maps), tuple(channels)
 
 
@@ -2099,7 +2168,9 @@ class MazeView:
         self.focus = []
         self.cut = None
         self.highlighted = ()
-        self.has_cutouts = any(block[-1] in CUTOUTS for block in self.blocks)
+        self.has_cutouts = (any(block[-1] in CUTOUTS for block in self.blocks)
+                            or any(block[-1] in CUTOUTS for floor in self.floors.values()
+                                   for section in floor.values() for block in section.blocks))
         self.selected = []
         room_zoom = max(1, self.diameter / room_diameter) if room_diameter else 16
         self.max_zoom = room_zoom * self.zoom_step**6

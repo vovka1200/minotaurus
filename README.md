@@ -103,6 +103,8 @@ For manual installation, copy the entire `dist/minotaurus` folder into your worl
 
 Hover over an icon in the toolbar above the preview to see its name and function. Turn on **Inside** to enable **Lighting** and **Mobs, traps and chests**.
 
+The preview loads textures for glow lichen, decorated pots and other blocks from Minecraft Java 26.4.1 in the default game directory. It uses built-in artwork when textures are unavailable. Game assets stay out of the datapack.
+
 | Control | Action |
 | --- | --- |
 | Left drag / right drag | Pan / rotate |
