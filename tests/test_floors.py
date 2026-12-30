@@ -772,6 +772,63 @@ class GuiSettingsTests(unittest.TestCase):
             maze.run_gui()
             self.assertEqual(maze._load_gui_settings(path)["difficulty"], "hard")
 
+    def test_language_switch_preserves_plan_and_updates_existing_widgets(self):
+        import os
+        from preview.maze_preview import MARKER_STYLES, ROOM_NAMES
+
+        GLib, Gtk = self.gui_modules()
+        windows = []
+        name = "План 1"
+
+        def run():
+            root, = windows
+            try:
+                picker = next(w for w in root.get_titlebar().get_children() if isinstance(w, Gtk.ComboBox))
+                self.assertEqual([(row[0], row[2]) for row in picker.get_model()],
+                                 [("ru", "Русский"), ("en", "English")])
+                self.assertTrue(all(row[1] for row in picker.get_model()))
+                controls = {w.get_accessible().get_name(): w for w in self.widgets(root)
+                            if isinstance(w, (Gtk.ComboBoxText, Gtk.Entry))}
+                seed = controls["Seed"]
+                seed.set_text("12345")
+                controls["Цвет декора"].set_active_id("blue")
+                build = next(w for w in self.widgets(root)
+                             if isinstance(w, Gtk.Button) and w.get_label() == "Генерировать")
+                picker.set_active_id("en")
+                self.assertEqual(build.get_label(), "Generate")
+                self.assertEqual(picker.get_tooltip_text(), "Interface language")
+                self.assertEqual(controls["Выбор плана"].get_active_id(), name)
+                self.assertEqual(controls["Цвет декора"].get_active_text(), "Blue")
+                self.assertEqual(controls["Заполнять"].get_text(), "to ground")
+                self.assertEqual(seed.get_text(), "12345")
+                self.assertEqual(maze.MONSTER_LABELS["zombie"], "Zombie")
+                self.assertEqual(MARKER_STYLES["entrance"][0], "Entrance")
+                self.assertEqual(ROOM_NAMES["bedroom"], "Bedroom")
+                self.assertEqual(os.environ["MINOTAURUS_GUI_LANGUAGE"], "en")
+                picker.set_active_id("ru")
+                self.assertEqual(build.get_label(), "Генерировать")
+                self.assertEqual(controls["Цвет декора"].get_active_text(), "Синий")
+                self.assertEqual(seed.get_text(), "12345")
+                picker.set_active_id("en")
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, patch.dict(os.environ), \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"):
+            config = Path(folder) / "minotaurus"
+            maze._save_config(config / "settings.json", {"manual": True, "fill_under": maze.FILL_TO_GROUND})
+            plan = maze.SavedRoomPlan([[("bedroom", None, 1)]], seed=73)
+            maze.save_room_plans(config / "room-plan.json", {name: plan}, name)
+            original = maze.tr("ru", "en")
+            try:
+                maze.localization.set_language("ru")
+                maze.run_gui()
+                self.assertEqual(json.loads((config / "settings.json").read_text())["language"], "en")
+            finally:
+                maze.localization.set_language(original)
+
     def test_save_selected_plan_before_generation(self):
         GLib, Gtk = self.gui_modules()
         name = "План 3"

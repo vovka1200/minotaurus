@@ -106,7 +106,7 @@ from itertools import combinations, cycle
 from pathlib import Path
 
 import localization
-from localization import tr
+from localization import Bindings, Text, tr, translated_table
 from preview import button_icon
 
 if __name__ == "__main__" and len(sys.argv) == 1:
@@ -342,7 +342,7 @@ LIVING_ROOM_MUSIC_DISCS = (
 LIVING_ROOM_TABLE_LENGTH = 5
 LIVING_ROOM_TABLE_WIDTH = 3
 # Цвета флагов, подушек и кроватей; один цвет на весь лабиринт.
-BANNER_COLOR_NAMES = {
+BANNER_COLOR_NAMES = translated_table(lambda: {
     "white": tr("Белый", "White"),
     "orange": tr("Оранжевый", "Orange"),
     "magenta": tr("Пурпурный", "Magenta"),
@@ -359,7 +359,7 @@ BANNER_COLOR_NAMES = {
     "green": tr("Зелёный", "Green"),
     "red": tr("Красный", "Red"),
     "black": tr("Чёрный", "Black"),
-}
+})
 BANNER_COLORS = tuple(BANNER_COLOR_NAMES)
 LIVING_ROOM_BANNER_Y = 3
 LIVING_ROOM_BANNER_WINDOW_GAP = 1
@@ -8157,25 +8157,24 @@ def _total_rooms(rooms_count: int, floors: int) -> int:
     return max(rooms_count, other_rooms + floors + max(ends, floors + 1))
 
 
-ROOM_LABELS = {
-    kind: tr(name, kind.replace("_", " "))
+ROOM_LABELS = translated_table(lambda: {
+    kind: Text(name, kind.replace("_", " "))
     for kind, name in zip(MAZE_ROOM_TYPES, MAZE_ROOM_TYPES_TEXT.split(", "))
-}
-ROOM_LABELS.update({
-    MINOTAUR_YARD: tr("Лабиринт Минотавра", "Minotaur’s maze"),
-    "pantry": tr("кладовая", "pantry"),
-    COURTYARD_FUNCTION_NAME: tr("Двор с арками", "Arched courtyard"),
-    COURTYARD2_FUNCTION_NAME: tr("Двор с проходами", "Courtyard with passages"),
-    COURTYARD3_FUNCTION_NAME: tr("Двор с садом", "Garden courtyard"),
-    COURTYARD4_FUNCTION_NAME: tr("Г-образный двор", "L-shaped courtyard"),
-    COURTYARD5_FUNCTION_NAME: tr("Фонтан", "Fountain"),
-    SHOOTING_RANGE: tr("Стрельбище", "Shooting range"),
-    TRAINING_HALL: tr("Тренировочный зал", "Training hall"),
-    MAZE_YARD_FUNCTION_NAME: tr("Двор-лабиринт тип 1", "Courtyard maze 1"),
-    MAZE_YARD2_FUNCTION_NAME: tr("Двор-лабиринт тип 2", "Courtyard maze 2"),
-    MAZE_YARD3_FUNCTION_NAME: tr("Двор-лабиринт тип 3", "Courtyard maze 3"),
-    MAZE_YARD4_FUNCTION_NAME: tr("Двор-лабиринт тип 4", "Courtyard maze 4"),
-    MAZE_YARD5_FUNCTION_NAME: tr("Двор-лабиринт тип 5 «Заросший»", "Courtyard maze 5 “Overgrown”"),
+} | {
+    MINOTAUR_YARD: Text("Лабиринт Минотавра", "Minotaur’s maze"),
+    "pantry": Text("кладовая", "pantry"),
+    COURTYARD_FUNCTION_NAME: Text("Двор с арками", "Arched courtyard"),
+    COURTYARD2_FUNCTION_NAME: Text("Двор с проходами", "Courtyard with passages"),
+    COURTYARD3_FUNCTION_NAME: Text("Двор с садом", "Garden courtyard"),
+    COURTYARD4_FUNCTION_NAME: Text("Г-образный двор", "L-shaped courtyard"),
+    COURTYARD5_FUNCTION_NAME: Text("Фонтан", "Fountain"),
+    SHOOTING_RANGE: Text("Стрельбище", "Shooting range"),
+    TRAINING_HALL: Text("Тренировочный зал", "Training hall"),
+    MAZE_YARD_FUNCTION_NAME: Text("Двор-лабиринт тип 1", "Courtyard maze 1"),
+    MAZE_YARD2_FUNCTION_NAME: Text("Двор-лабиринт тип 2", "Courtyard maze 2"),
+    MAZE_YARD3_FUNCTION_NAME: Text("Двор-лабиринт тип 3", "Courtyard maze 3"),
+    MAZE_YARD4_FUNCTION_NAME: Text("Двор-лабиринт тип 4", "Courtyard maze 4"),
+    MAZE_YARD5_FUNCTION_NAME: Text("Двор-лабиринт тип 5 «Заросший»", "Courtyard maze 5 “Overgrown”"),
 })
 ROOM_SIZES = {
     "bedroom": [(3, 3)],
@@ -8199,39 +8198,39 @@ for _kind in MAZE_COURTYARD_TYPES:
                                 for length, w, _ in courtyard_options(_kind)})
 
 # Участники волн рейда доступны только в ручном плане.
-RAIDER_LABELS = {
+RAIDER_LABELS = translated_table(lambda: {
     "pillager": tr("Разбойник", "Pillager"), "vindicator": tr("Поборник", "Vindicator"), "evoker": tr("Вызыватель", "Evoker"),
     "witch": tr("Ведьма", "Witch"), "ravager": tr("Разоритель", "Ravager"),
-}
+})
 UNARMED_MONSTERS = {"spider", "cave_spider", "ravager"}
 RAIDER_WEAPONS = {"pillager": "crossbow", "vindicator": "iron_axe",
                   "evoker": "none", "witch": "none"}
 
 # В старых планах «none» означало штатное поведение без оружия.
-CASTER_ATTACKS = {
+CASTER_ATTACKS = translated_table(lambda: {
     "witch": {"none": tr("Автоматически", "Automatic"), "harming": tr("Моментальный урон", "Instant Damage"),
               "poison": tr("Отравление", "Poison"), "slowness": tr("Замедление", "Slowness"), "weakness": tr("Слабость", "Weakness")},
     "evoker": {"none": tr("Автоматически", "Automatic"), "evoker_fangs": tr("Клыки", "Fangs"), "vex": tr("Призыв вредин", "Summon vexes")},
-}
+})
 ATTACK_TAG = "minotaurus_attack_"
 
-MONSTER_LABELS = {
+MONSTER_LABELS = translated_table(lambda: {
     "zombie": tr("Зомби", "Zombie"), "zombie_villager": tr("Зомби-житель", "Zombie villager"), "husk": tr("Кадавр", "Husk"), "drowned": tr("Утопленник", "Drowned"),
     "spider": tr("Паук", "Spider"), "cave_spider": tr("Пещерный паук", "Cave spider"), "skeleton": tr("Скелет", "Skeleton"), "stray": tr("Зимогор", "Stray"),
     **RAIDER_LABELS,
-}
+})
 SKELETON_TYPES = {"skeleton", "stray"}
 SUN_SENSITIVE_MONSTERS = SKELETON_TYPES | {"drowned"}
-MONSTER_WEAPONS = {
+MONSTER_WEAPONS = translated_table(lambda: {
     f"{material}_{weapon}": f"{label} {name}"
     for material, label in (("wooden", tr("Деревянный", "Wooden")), ("golden", tr("Золотой", "Golden")),
                             ("stone", tr("Каменный", "Stone")), ("copper", tr("Медный", "Copper")),
                             ("iron", tr("Железный", "Iron")), ("diamond", tr("Алмазный", "Diamond")))
     for weapon, name in (("sword", tr("меч", "sword")), ("axe", tr("топор", "axe")))
-}
+})
 MONSTER_ARMOR = {items[0].removesuffix("_helmet"): items for items in ARMOR_SETS}
-ARMOR_LABELS = {"leather": tr("Кожаная", "Leather"), "golden": tr("Золотая", "Golden"), "chainmail": tr("Кольчужная", "Chainmail"),
-                "iron": tr("Железная", "Iron"), "diamond": tr("Алмазная", "Diamond")}
+ARMOR_LABELS = translated_table(lambda: {"leather": tr("Кожаная", "Leather"), "golden": tr("Золотая", "Golden"), "chainmail": tr("Кольчужная", "Chainmail"),
+                "iron": tr("Железная", "Iron"), "diamond": tr("Алмазная", "Diamond")})
 
 
 def _gear_options(mob, courtyard):
@@ -8264,12 +8263,12 @@ def _attack_choices(mob, value):
     return tuple(key for key in options if key in values)
 
 
-TRAITS = {
+TRAITS = translated_table(lambda: {
     "auto": tr("Автоматически", "Automatic"), "normal": tr("Обычный", "Normal"), "guard": tr("Страж", "Guard"),
     "aggressive": tr("Агрессивный", "Aggressive"), "lazy": tr("Ленивый", "Lazy"), "keen": tr("Зоркий", "Keen-eyed"),
     "short_sighted": tr("Подслеповатый", "Short-sighted"), "swift": tr("Стремительный", "Swift"),
     "slow": tr("Неповоротливый", "Slow"), "steady": tr("Стойкий", "Steadfast"), "stationary": tr("Неподвижный", "Stationary"),
-}
+})
 TRAIT_TAG = "minotaurus_trait_"
 TRAIT_RANGE = {"aggressive": 48, "lazy": 8, "keen": 48, "short_sighted": 8}
 TRAIT_SPEED = {"aggressive": 0.3, "lazy": -0.4, "swift": 0.4, "slow": -0.4}
@@ -9518,7 +9517,7 @@ def _plan_maze_for_build(
 
 def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed, room_plan, stage, *, dungeon=False, monsters=False):
     floors = len(plans)
-    stage(71, tr("Размещение предметов и лестниц", "Placing items and stairs"))
+    stage(71, Text("Размещение предметов и лестниц", "Placing items and stairs"))
     designed = isinstance(room_plan, DesignedPlan)
     if room_plan is not None and not designed:
         room_plan = _final_yards(room_plan)
@@ -10656,8 +10655,8 @@ def _monster_item(slot, item, rng, protect, enchanted=None):
 BOSS_TAG = "minotaurus_boss"
 ARENA_TAG = "minotaurus_arena"
 BOSS_HEALTH = 200
-DIFFICULTIES = {"easy": tr("Легко", "Easy"), "normal": tr("Нормально", "Normal"),
-                "hard": tr("Сложно", "Hard")}
+DIFFICULTIES = translated_table(lambda: {"easy": tr("Легко", "Easy"), "normal": tr("Нормально", "Normal"),
+                "hard": tr("Сложно", "Hard")})
 
 
 def _boss_health(difficulty):
@@ -10912,7 +10911,9 @@ def _monster_tooltip(mob, data):
     if mob == "trap":
         if data == "possible":
             return tr("Возможная ловушка\nИгра выберет плиты и места выстрела при постройке.", "Possible trap\nMinecraft chooses the pressure plates and firing positions during construction.")
-        return tr("Ловушка со стрелами\n", "Arrow trap\n") + data
+        shot = (tr("Выстрел из соседнего блока", "Shot from an adjacent block") if data == "adjacent"
+                else tr("Выстрел из-под плиты", "Shot from under the plate"))
+        return tr("Ловушка со стрелами\n", "Arrow trap\n") + shot
     name = MONSTER_LABELS[mob]
     if 'CustomName:"Минотавр"' in data:
         name = tr("Минотавр (разоритель)", "Minotaur (ravager)")
@@ -11387,7 +11388,7 @@ def operation_summary(operations: dict[str, dict[str, int]]) -> tuple[str, str]:
     warning = ""
     if over:
         warning = (
-            tr(
+            Text(
                 "Оценка для {0} превышает стандартный лимит {1}. Minecraft может прервать выполнение. Уменьшите "
                 "число этажей или комнат.",
                 "The estimate for {0} exceeds the default limit of {1}. Minecraft may interrupt the function. "
@@ -11417,7 +11418,7 @@ def _optimize_functions(functions, stage=_ignore_stage, materials=None, *, dunge
         entry[:] = _merge_blocks(_function_text(entry, materials, dungeon=dungeon).splitlines())
         for i, (face, lines) in enumerate(bodies.items(), start=1):
             if name in (FUNCTION_NAME, DEMAZE_FUNCTION_NAME):
-                stage(percent, tr("Оптимизация команд {0} · направление {1}/{2}", "Optimizing {0} commands · direction {1}/{2}").format(name, i, len(bodies)))
+                stage(percent, Text("Оптимизация команд {0} · направление {1}/{2}", "Optimizing {0} commands · direction {1}/{2}").format(name, i, len(bodies)))
                 percent += 1
             bodies[face] = _merge_blocks(_function_text(lines, materials, dungeon=dungeon).splitlines())
 
@@ -11587,7 +11588,7 @@ def _stack_floors(candidates: list[list[list[dict]]], transitions: list[str],
         for candidate in options:
             if len(candidates) > 1 and checked % 100 == 0:
                 number = len(candidates) - level if dungeon else level + 1
-                stage(None, tr("Стыковка этажей · этаж {0}/{1} · проверено {2}", "Aligning floors · floor {0}/{1} · checked {2}").format(number, len(candidates), checked))
+                stage(None, Text("Стыковка этажей · этаж {0}/{1} · проверено {2}", "Aligning floors · floor {0}/{1} · checked {2}").format(number, len(candidates), checked))
             checked += 1
             layout = _corridor_layout(candidate)
             if layout in layouts:
@@ -11935,7 +11936,7 @@ def _build_maze_variants(
     if fill_under and not dungeon and not (isinstance(room_plan, DesignedPlan) and "entrance" in room_plan.positions[0]):
         base_placements = _extend_entrance(base_placements, canonical_face)
     variants: dict[str, list[dict]] = {}
-    stage(72, tr("Подготовка четырёх направлений", "Preparing four directions"))
+    stage(72, Text("Подготовка четырёх направлений", "Preparing four directions"))
     for target_face in DIR_ORDER:
         dx, dz = DIR_VECTORS[target_face][:2]
         shift = (dx * MAZE_LOOK_OFFSET, dz * MAZE_LOOK_OFFSET)
@@ -12130,7 +12131,7 @@ def _maze_commands(
     ]
     variant_commands = {}
     for i, direction in enumerate(DIR_ORDER):
-        stage(73 + i, tr("Команды строительства · направление {0}/4", "Build commands · direction {0}/4").format(i + 1))
+        stage(73 + i, Text("Команды строительства · направление {0}/4", "Build commands · direction {0}/4").format(i + 1))
         variant_commands[direction] = _maze_variant_commands(
             variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters, difficulty=difficulty
         )
@@ -12180,7 +12181,7 @@ def _demaze_commands(
         commands.append(f"kill {targets}")
     variant_commands: dict[str, list[str]] = {}
     for i, direction in enumerate(DIR_ORDER):
-        stage(77 + i, tr("Команды удаления · направление {0}/4", "Removal commands · direction {0}/4").format(i + 1))
+        stage(77 + i, Text("Команды удаления · направление {0}/4", "Removal commands · direction {0}/4").format(i + 1))
         body = ["# Очищаем объёмы помещений и лестниц с учётом перепадов высоты"]
         for placement in variants[direction]:
             bottom, top = _vertical_bounds(placement)
@@ -12297,22 +12298,22 @@ def _remove_obsolete_functions(function_dir: Path) -> None:
     )
 
 
-STONE_BLOCKS = {
+STONE_BLOCKS = translated_table(lambda: {
     "stone_bricks": tr("Каменные кирпичи", "Stone bricks"), "bricks": tr("Кирпичи", "Bricks"), "stone": tr("Камень", "Stone"),
     "cobblestone": tr("Булыжник", "Cobblestone"), "deepslate_bricks": tr("Сланцевые кирпичи", "Deepslate bricks"),
     "sandstone": tr("Песчаник", "Sandstone"), "smooth_sandstone": tr("Гладкий песчаник", "Smooth sandstone"),
     "nether_bricks": tr("Незерские кирпичи", "Nether bricks"),
-}
-WOOD_TYPES = {
+})
+WOOD_TYPES = translated_table(lambda: {
     "default": tr("По умолчанию", "Default"), "oak": tr("Дуб", "Oak"), "spruce": tr("Ель", "Spruce"), "birch": tr("Берёза", "Birch"),
     "dark_oak": tr("Тёмный дуб", "Dark oak"), "jungle": tr("Тропическое дерево", "Jungle"), "acacia": tr("Акация", "Acacia"),
     "mangrove": tr("Мангр", "Mangrove"), "cherry": tr("Вишня", "Cherry"), "pale_oak": tr("Бледный дуб", "Pale oak"),
-}
+})
 
-PLANKS = {f"{wood}_planks": label for wood, label in WOOD_TYPES.items() if wood != "default"}
-WALL_BLOCKS = {**STONE_BLOCKS, **PLANKS}
-FLOOR_BLOCKS = {**PLANKS, **STONE_BLOCKS, "smooth_stone": tr("Гладкий камень", "Smooth stone")}
-STAIR_MATERIALS = {**WOOD_TYPES, **STONE_BLOCKS}
+PLANKS = translated_table(lambda: {f"{wood}_planks": label for wood, label in WOOD_TYPES.items() if wood != "default"})
+WALL_BLOCKS = translated_table(lambda: {**STONE_BLOCKS, **PLANKS})
+FLOOR_BLOCKS = translated_table(lambda: {**PLANKS, **STONE_BLOCKS, "smooth_stone": tr("Гладкий камень", "Smooth stone")})
+STAIR_MATERIALS = translated_table(lambda: {**WOOD_TYPES, **STONE_BLOCKS})
 
 _MERGE_BLOCKS = {"minecraft:" + name for name in (*FLOOR_BLOCKS, "air", "cobweb", "gravel", "mushroom_stem",
                                                      "red_mushroom_block", "brown_mushroom_block", "dripstone_block")}
@@ -12529,7 +12530,7 @@ def write_datapack(
     bridge_length = random.Random(build_seed).randint(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH)
     forge = roll_forge_layout(random.Random(build_seed), flag_color)
     laboratory_crates = roll_laboratory_crates(random.Random(build_seed))
-    stage(81, tr("Сборка функций комнат и служебных команд", "Building room and utility functions"))
+    stage(81, Text("Сборка функций комнат и служебных команд", "Building room and utility functions"))
     for face in DIR_ORDER:
         counts = stats if face == canonical_face else None
         _record_laboratory_stats(counts, LABORATORY_FUNCTION_NAME)
@@ -12646,9 +12647,9 @@ def write_datapack(
 
     materials = _material_map(wall, floor, wood, stairs)
     _optimize_functions(functions, stage, materials, dungeon=dungeon)
-    stage(90, tr("Оптимизация команд комнат и служебных функций", "Optimizing room and utility commands"))
+    stage(90, Text("Оптимизация команд комнат и служебных функций", "Optimizing room and utility commands"))
     _optimize_functions(standalone, materials=materials, dungeon=dungeon)
-    stage(91, tr("Подсчёт операций", "Counting operations"))
+    stage(91, Text("Подсчёт операций", "Counting operations"))
     operations = {name: function_costs(*pair) for name, pair in functions.items()}
     if stats is not None:
         stats["maze"]["operations"] = operations
@@ -12662,7 +12663,7 @@ def write_datapack(
         if warning:
             print(f"Предупреждение! {warning}", file=sys.stderr)
 
-    stage(92, tr("Запись функций датапака", "Writing datapack functions"))
+    stage(92, Text("Запись функций датапака", "Writing datapack functions"))
     load = datapack_dir / "data/minecraft/tags/function/load.json"
     load.parent.mkdir(parents=True, exist_ok=True)
     load.write_text(json.dumps({"values": load_functions}) + "\n", encoding="utf-8")
@@ -12714,31 +12715,31 @@ def write_datapack(
     return paths
 
 
-def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
+def _chest_rows(stats: dict) -> list[tuple[Text, int, dict[str, int]]]:
     """Суммарное содержимое комнат каждого типа на всех этажах лабиринта."""
     entry = stats.get("maze", {})
     counts = {**entry.get("room_counts", {}), **entry.get("courtyard_counts", {})}
     counts["treasury"] = entry.get("treasury_count", 0)
     counts["pantry"] = entry.get("pantry_count", 0)
     rows = (
-        ("bedroom", tr("Спальня", "Bedroom"), ("chest_items", "armor_items")),
-        ("library", tr("Библиотека", "Library"), ("library_items",)),
-        ("warehouse", tr("Склад", "Warehouse"), ("warehouse_items",)),
-        ("kitchen", tr("Кухня", "Kitchen"), ("kitchen_items",)),
-        ("pantry", tr("Кладовая", "Pantry"), ("pantry_items",)),
-        ("living_room", tr("Гостиная", "Living room"), ()),
-        ("forge", tr("Кузница", "Forge"), ("forge_items",)),
-        ("laboratory", tr("Лаборатория", "Laboratory"), ("laboratory_items",)),
-        ("armory", tr("Оружейная", "Armory"), (
+        ("bedroom", Text("Спальня", "Bedroom"), ("chest_items", "armor_items")),
+        ("library", Text("Библиотека", "Library"), ("library_items",)),
+        ("warehouse", Text("Склад", "Warehouse"), ("warehouse_items",)),
+        ("kitchen", Text("Кухня", "Kitchen"), ("kitchen_items",)),
+        ("pantry", Text("Кладовая", "Pantry"), ("pantry_items",)),
+        ("living_room", Text("Гостиная", "Living room"), ()),
+        ("forge", Text("Кузница", "Forge"), ("forge_items",)),
+        ("laboratory", Text("Лаборатория", "Laboratory"), ("laboratory_items",)),
+        ("armory", Text("Оружейная", "Armory"), (
             "armory_chest_items", "armory_armor_items", "armory_shelf_items",
         )),
-        ("barracks", tr("Казарма", "Barracks"), ("barracks_items",)),
-        ("treasury", tr("Сокровищница", "Treasury"), ("treasury_items",)),
-        *((kind, tr(name, ROOM_LABELS[kind]), ()) for kind, name in MAZE_COURTYARD_TYPES.items()),
+        ("barracks", Text("Казарма", "Barracks"), ("barracks_items",)),
+        ("treasury", Text("Сокровищница", "Treasury"), ("treasury_items",)),
+        *((kind, Text(name, ROOM_LABELS[kind].translations[1]), ()) for kind, name in MAZE_COURTYARD_TYPES.items()),
     )
     result = []
     if entry.get("start_items"):
-        result.append((tr("У входа", "Entrance"), 1, entry["start_items"]))
+        result.append((Text("У входа", "Entrance"), 1, entry["start_items"]))
     for kind, name, fields in rows:
         if not counts.get(kind):
             continue
@@ -12747,11 +12748,11 @@ def _chest_rows(stats: dict) -> list[tuple[str, int, dict[str, int]]]:
             items.update(entry.get(field, {}))
         result.append((name, counts[kind], dict(items)))
     if entry.get("balcony_count"):
-        result.append((tr("Балкон 1", "Balcony 1"), entry["balcony_count"], {}))
+        result.append((Text("Балкон 1", "Balcony 1"), entry["balcony_count"], {}))
     for number, kind in enumerate(MAZE_BRIDGE_TYPES, 1):
         count = entry.get("bridge_counts", {}).get(kind, 0)
         if count:
-            result.append((tr("Мост {0}", "Bridge {0}").format(number), count, {}))
+            result.append((Text("Мост {0}", "Bridge {0}").format(number), count, {}))
     return result
 
 
@@ -12862,7 +12863,8 @@ def _read_gui_build(process, updates):
                 _, done, total, floor, floors = line.split()
                 updates.put((int(done), int(total), int(floor), int(floors)))
             elif line.startswith("MINOTAURUS_STAGE "):
-                updates.put(BuildStage(*json.loads(line.split(" ", 1)[1])))
+                percent, translations = json.loads(line.split(" ", 1)[1])
+                updates.put(BuildStage(percent, Text(*translations)))
             elif line.startswith("MINOTAURUS_RETRY "):
                 updates.put(json.loads(line.split(" ", 1)[1]))
             elif line.startswith("MINOTAURUS_RESULT "):
@@ -12907,12 +12909,12 @@ def _write_files(destination, files):
         path.write_bytes(data)
 
 
-def _stats_table():
+def _stats_table(ui):
     from gi.repository import Gtk
 
     panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=8)
     search = Gtk.SearchEntry()
-    panel.pack_start(_entry_field(Gtk, search, tr("Найти предмет", "Find item")), False, False, 0)
+    panel.pack_start(_entry_field(Gtk, search, Text("Найти предмет", "Find item"), ui), False, False, 0)
     grid = Gtk.Box()
     panel.pack_start(grid, True, True, 0)
 
@@ -12947,6 +12949,17 @@ def _stats_table():
         value = model.get_value(row, index)
         cell.set_property("text", str(value) if value else "—")
 
+    titles = (Text("Помещение", "Room"), Text("Шт.", "Qty."))
+
+    def translate():
+        for column, title in zip(rooms.get_columns(), titles):
+            column.set_title(title.current())
+        # Keep both names in a hidden column. Changing a name may re-sort the model.
+        for row in list(rooms.get_model()):
+            row[0] = tr(*row[-1])
+
+    ui.callbacks.append(translate)
+
     def populate(data):
         names = sorted({item for _, _, counts in data for item in counts})
         search.set_text("")
@@ -12955,8 +12968,8 @@ def _stats_table():
             view.set_model(None)
             for column in view.get_columns():
                 view.remove_column(column)
-        model = Gtk.ListStore(str, int, *([int] * len(names)))
-        for index, title in enumerate([tr("Помещение", "Room"), tr("Шт.", "Qty."), *names]):
+        model = Gtk.ListStore(str, int, *([int] * len(names)), object)
+        for index, title in enumerate([*(title.current() for title in titles), *names]):
             cell = Gtk.CellRendererText(xpad=8, ypad=6, xalign=1 if index else 0)
             column = Gtk.TreeViewColumn(title, cell)
             if index < 2:
@@ -12971,7 +12984,7 @@ def _stats_table():
                 items.append_column(column)
             column.set_sort_column_id(index)
         for room, count, contents in data:
-            model.append([room, count, *(contents.get(name, 0) for name in names)])
+            model.append([tr(*room), count, *(contents.get(name, 0) for name in names), room])
         rooms.set_model(model)
         items.set_model(model)
         scroll.get_hadjustment().set_value(0)
@@ -12980,7 +12993,7 @@ def _stats_table():
     return panel, populate
 
 
-def _window_header(root):
+def _window_header(root, ui):
     from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
     header = Gtk.HeaderBar(title="Minotaurus", subtitle=f"Minecraft Java {MC_VERSION}",
@@ -13010,10 +13023,10 @@ def _window_header(root):
             body.add(Gtk.Image.new_from_pixbuf(logo))
         sections = [
             (tr("Язык интерфейса", "Interface language"), tr(
-                "Выберите «Русский» или «English» в заголовке окна. Закройте программу и запустите её снова. "
-                "Выбор сохранится для следующих запусков.",
-                "Choose Русский or English in the window header. Close and reopen the app to apply your choice. "
-                "The app remembers your language for future launches.")),
+                "Выберите «Русский» или «English» в списке с флагами в заголовке окна. "
+                "Язык изменится сразу и сохранится для следующих запусков.",
+                "Choose Русский or English from the flag menu in the window header. "
+                "The language changes immediately and the app remembers your choice.")),
             (tr("Генерация", "Generation"), tr(
                 "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, "
                 "корзина удаляет план. В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт"
@@ -13257,19 +13270,22 @@ def _window_header(root):
     actions = Gio.SimpleActionGroup()
     root.insert_action_group("win", actions)
     menu = Gio.Menu()
-    for name, label, callback in (
-        ("help", tr("Справка", "Help"), show_help),
-        ("about", tr("О программе", "About"), show_about),
-    ):
+    for name, callback in (("help", show_help), ("about", show_about)):
         action = Gio.SimpleAction.new(name, None)
         action.connect("activate", callback)
         actions.add_action(action)
-        entry = Gio.MenuItem.new(label, f"win.{name}")
-        if name == "help":
-            entry.set_attribute_value("accel", GLib.Variant("s", "F1"))
-        menu.append_item(entry)
 
-    button = Gtk.MenuButton(tooltip_text=tr("Главное меню", "Main menu"), use_popover=True)
+    def translate_menu():
+        menu.remove_all()
+        entry = Gio.MenuItem.new(tr("Справка", "Help"), "win.help")
+        entry.set_attribute_value("accel", GLib.Variant("s", "F1"))
+        menu.append_item(entry)
+        menu.append(tr("О программе", "About"), "win.about")
+
+    translate_menu()
+    ui.callbacks.append(translate_menu)
+    button = Gtk.MenuButton(use_popover=True)
+    ui.tooltip(button, Text("Главное меню", "Main menu"))
     button.set_image(Gtk.Image.new_from_icon_name("open-menu-symbolic", Gtk.IconSize.BUTTON))
     button.set_menu_model(menu)
     header.pack_end(button)
@@ -13375,29 +13391,29 @@ def initial_room_plan(count, levels):
 DEFAULT_GUI_SEED = 42
 
 
-APPEARANCE_FIELDS = {
-    "structure": (tr("Тип", "Type"), {"castle": tr("Замок", "Castle"), "dungeon": tr("Подземелье", "Dungeon")}),
-    "color": (tr("Цвет декора", "Decor color"), {"random": tr("Случайный", "Random"), **BANNER_COLOR_NAMES}),
-    "wall": (tr("Стены", "Walls"), WALL_BLOCKS),
-    "floor_block": (tr("Пол", "Floor"), FLOOR_BLOCKS),
-    "wood": (tr("Дерево декора", "Decor wood"), WOOD_TYPES),
-    "stairs": (tr("Ступени лестниц", "Stair material"), STAIR_MATERIALS),
-}
+APPEARANCE_FIELDS = translated_table(lambda: {
+    "structure": (Text("Тип", "Type"), {"castle": tr("Замок", "Castle"), "dungeon": tr("Подземелье", "Dungeon")}),
+    "color": (Text("Цвет декора", "Decor color"), {"random": tr("Случайный", "Random"), **BANNER_COLOR_NAMES}),
+    "wall": (Text("Стены", "Walls"), WALL_BLOCKS),
+    "floor_block": (Text("Пол", "Floor"), FLOOR_BLOCKS),
+    "wood": (Text("Дерево декора", "Decor wood"), WOOD_TYPES),
+    "stairs": (Text("Ступени лестниц", "Stair material"), STAIR_MATERIALS),
+})
 
 
-def _labeled_field(Gtk, control, name):
-    control.get_accessible().set_name(name)
+def _labeled_field(Gtk, control, name, ui):
+    ui.name(control, name)
     field = Gtk.Overlay(hexpand=True)
     field.add(control)
-    caption = Gtk.Label(label=name, halign=Gtk.Align.START, margin_start=10)
+    caption = ui.label(name, halign=Gtk.Align.START, margin_start=10)
     field.add_overlay(caption)
     field.set_overlay_pass_through(caption, True)
     return field, caption
 
 
-def _entry_field(Gtk, entry, name):
+def _entry_field(Gtk, entry, name, ui=None):
     # GTK 3 hides its native placeholder on focus, even before typing.
-    field, caption = _labeled_field(Gtk, entry, name)
+    field, caption = _labeled_field(Gtk, entry, name, ui or Bindings())
     caption.get_style_context().add_class("dim-label")
     caption.set_no_show_all(True)
 
@@ -13411,12 +13427,16 @@ def _entry_field(Gtk, entry, name):
     return field
 
 
-def _seed_field(Gtk, seed, name):
+SEED_HINT = Text("Оставьте поле пустым для случайного сида.", "Leave blank for a random seed.")
+
+
+def _seed_field(Gtk, seed, name, ui=None):
+    ui = ui or Bindings()
     seed.set_width_chars(8)
     seed.set_alignment(1.0)
     seed.set_input_purpose(Gtk.InputPurpose.NUMBER)
-    seed.set_tooltip_text(tr("Оставьте поле пустым для случайного сида.", "Leave blank for a random seed."))
-    field, caption = _labeled_field(Gtk, seed, name)
+    ui.tooltip(seed, SEED_HINT)
+    field, caption = _labeled_field(Gtk, seed, name, ui)
 
     # Keep scrolling digits and the selection inside the space after the label.
     style = Gtk.CssProvider()
@@ -13432,20 +13452,22 @@ def _seed_field(Gtk, seed, name):
     return field
 
 
-def _integer_slider(Gtk, style, name, minimum, maximum, initial, *, upper_label=None):
+def _integer_slider(Gtk, style, name, minimum, maximum, initial, *, upper_label=None, ui=None):
+    ui = ui or Bindings()
     slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, minimum, maximum, 1)
     slider.set_draw_value(False)
     slider.set_round_digits(0)
     slider.set_value(initial)
     slider.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    field, caption = _labeled_field(Gtk, slider, name)
-    entry = Gtk.Entry(width_chars=len(upper_label) if upper_label else 3, xalign=1.0,
+    field, caption = _labeled_field(Gtk, slider, name, ui)
+    width = max(map(len, upper_label.translations)) if isinstance(upper_label, Text) else len(upper_label or "")
+    entry = Gtk.Entry(width_chars=max(3, width), xalign=1.0,
                       input_purpose=Gtk.InputPurpose.DIGITS)
-    entry.get_accessible().set_name(name)
+    ui.name(entry, name)
 
     def display_value(scale):
         value = int(scale.get_value())
-        entry.set_text(upper_label if upper_label and value == maximum else str(value))
+        ui.set(entry, "text", upper_label if upper_label and value == maximum else str(value))
 
     def apply_value(widget, *_):
         try:
@@ -13469,11 +13491,11 @@ def _integer_slider(Gtk, style, name, minimum, maximum, initial, *, upper_label=
     return row, slider, caption
 
 
-def _labeled_combo(Gtk, name):
+def _labeled_combo(Gtk, name, ui=None):
     from gi.repository import Pango
 
     combo = Gtk.ComboBoxText()
-    field, caption = _labeled_field(Gtk, combo, name)
+    field, caption = _labeled_field(Gtk, combo, name, ui or Bindings())
     combo.set_popup_fixed_width(False)
     for cell in combo.get_cells():
         cell.set_property("xalign", 1.0)
@@ -13483,7 +13505,7 @@ def _labeled_combo(Gtk, name):
     return field, combo
 
 
-def _segmented_choice(Gtk, name, choices, selected):
+def _segmented_choice(Gtk, name, choices, selected, ui):
     style = Gtk.CssProvider()
     style.load_from_data(b"""
         box {
@@ -13513,9 +13535,9 @@ def _segmented_choice(Gtk, name, choices, selected):
         }
     """)
     row = Gtk.Box(spacing=10)
-    row.add(Gtk.Label(label=name, xalign=0))
+    row.add(ui.label(name, xalign=0))
     group = Gtk.Box(hexpand=True)
-    group.get_accessible().set_name(name)
+    ui.name(group, name)
     group.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     row.add(group)
     buttons = {}
@@ -13529,17 +13551,24 @@ def _segmented_choice(Gtk, name, choices, selected):
         previous = button
     buttons[selected].set_active(True)
 
+    def translate():
+        for key, button in buttons.items():
+            button.set_label(choices[key])
+
+    ui.callbacks.append(translate)
+
     def read():
         return next(key for key, button in buttons.items() if button.get_active())
 
     return row, read
 
 
-def _appearance_controls(Gtk, values, seed, seed_label, *, title=None):
+def _appearance_controls(Gtk, values, seed, seed_label, *, title=None, ui=None):
+    ui = ui or Bindings()
     materials = Gtk.Grid(column_spacing=8, row_spacing=6)
     selectors = {}
 
-    seed_field = _seed_field(Gtk, seed, seed_label)
+    seed_field = _seed_field(Gtk, seed, seed_label, ui)
     if title is not None:
         title.set_width_chars(14)
         materials.attach(_entry_field(Gtk, title, tr("Название плана", "Plan name")), 0, 0, 1, 1)
@@ -13549,7 +13578,7 @@ def _appearance_controls(Gtk, values, seed, seed_label, *, title=None):
         first.add(seed_field)
         materials.attach(first, 0, 0, 1, 1)
     for index, (option, (label, choices)) in enumerate(APPEARANCE_FIELDS.items()):
-        field, combo = _labeled_combo(Gtk, label)
+        field, combo = _labeled_combo(Gtk, label, ui)
         for key, caption in choices.items():
             combo.append(key, caption)
         combo.set_active_id(values[option] if values else next(iter(choices)))
@@ -13560,10 +13589,18 @@ def _appearance_controls(Gtk, values, seed, seed_label, *, title=None):
         else:
             materials.attach(field, 0, index, 1, 1)
         selectors[option] = combo
-    selectors["wood"].set_tooltip_text(tr("Порода дерева для дверей, мебели и других деталей декора", "Wood for doors, furniture and decorations"))
-    selectors["stairs"].set_tooltip_text(
-        tr("Внутри по умолчанию используется дуб. На крыше ступени всегда из материала стен.", "Indoor stairs use oak by default. Roof stairs always match the wall material.")
-    )
+    ui.tooltip(selectors["wood"], Text("Порода дерева для дверей, мебели и других деталей декора", "Wood for doors, furniture and decorations"))
+    ui.tooltip(selectors["stairs"], Text(
+        "Внутри по умолчанию используется дуб. На крыше ступени всегда из материала стен.",
+        "Indoor stairs use oak by default. Roof stairs always match the wall material."))
+
+    def translate():
+        for option, combo in selectors.items():
+            _, choices = APPEARANCE_FIELDS[option]
+            for row in combo.get_model():
+                row[0] = choices[row[1]]
+
+    ui.callbacks.append(translate)
     return materials, selectors
 
 
@@ -14713,6 +14750,63 @@ def _configure_wine_fonts() -> bool:
     return True
 
 
+def _language_flag(code):
+    """Render the flag independently of the platform's emoji fonts."""
+    import cairo
+    from gi.repository import Gdk
+
+    width, height = 27, 18
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+    cr = cairo.Context(surface)
+    cr.set_source_rgb(1, 1, 1)
+    cr.paint()
+    if code == "ru":
+        cr.set_source_rgb(0, 0.22, 0.65)
+        cr.rectangle(0, 6, width, 6)
+        cr.fill()
+        cr.set_source_rgb(0.84, 0.16, 0.11)
+        cr.rectangle(0, 12, width, 6)
+        cr.fill()
+    else:
+        cr.set_source_rgb(0.7, 0.13, 0.2)
+        for i in range(0, 13, 2):
+            cr.rectangle(0, i * height / 13, width, height / 13)
+        cr.fill()
+        cr.set_source_rgb(0.18, 0.21, 0.41)
+        cr.rectangle(0, 0, 13, 10)
+        cr.fill()
+        cr.set_source_rgb(1, 1, 1)
+        for row in range(9):
+            for col in range(6 - row % 2):
+                cr.rectangle(1 + 2 * col + row % 2, row + 0.5, 1, 0.8)
+        cr.fill()
+    cr.set_source_rgba(0, 0, 0, 0.18)
+    cr.set_line_width(1)
+    cr.rectangle(0.5, 0.5, width - 1, height - 1)
+    cr.stroke()
+    return Gdk.pixbuf_get_from_surface(surface, 0, 0, width, height)
+
+
+def _language_picker(Gtk, ui):
+    from gi.repository import GdkPixbuf
+
+    model = Gtk.ListStore(str, GdkPixbuf.Pixbuf, str)
+    for code, name in (("ru", "Русский"), ("en", "English")):
+        model.append((code, _language_flag(code), name))
+    picker = Gtk.ComboBox(model=model, id_column=0)
+    flag = Gtk.CellRendererPixbuf(xpad=3)
+    picker.pack_start(flag, False)
+    picker.add_attribute(flag, "pixbuf", 1)
+    name = Gtk.CellRendererText()
+    picker.pack_start(name, True)
+    picker.add_attribute(name, "text", 2)
+    picker.set_active_id(tr("ru", "en"))
+    title = Text("Язык интерфейса", "Interface language")
+    ui.tooltip(picker, title)
+    ui.name(picker, title)
+    return picker
+
+
 def run_gui() -> None:
     import subprocess
     from queue import SimpleQueue
@@ -14739,23 +14833,10 @@ def run_gui() -> None:
     settings = _load_gui_settings(settings_path)
     panel = Gtk.Grid(column_spacing=12, row_spacing=5, border_width=4)
     layout = Gtk.Grid(column_spacing=16, row_spacing=10, border_width=12)
-    header = _window_header(root)
-    language = Gtk.ComboBoxText()
-    language.append("ru", "Русский")
-    language.append("en", "English")
-    language.set_active_id(tr("ru", "en"))
-    language.set_tooltip_text(tr("Язык интерфейса после перезапуска", "Interface language after restart"))
-    restart_note = Gtk.Label()
-    restart_note.set_no_show_all(True)
-
-    def update_restart_note(box):
-        selected = box.get_active_id()
-        restart_note.set_text("Restart the application" if selected == "en" else "Перезапустите программу")
-        restart_note.set_visible(selected != tr("ru", "en"))
-
-    language.connect("changed", update_restart_note)
+    ui = Bindings()
+    header = _window_header(root, ui)
+    language = _language_picker(Gtk, ui)
     header.pack_end(language)
-    header.pack_end(restart_note)
     root.set_titlebar(header)
     root.add(layout)
     panel.set_size_request(330, -1)
@@ -14769,13 +14850,13 @@ def run_gui() -> None:
 
     from preview.maze_preview import MazeView, PreviewPanel, prepare_preview
     preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=10)
-    tabs.append_page(preview, Gtk.Label(label=tr("3D-превью", "3D preview")))
+    tabs.append_page(preview, ui.label(Text("3D-превью", "3D preview")))
     view = MazeView(Gtk.DrawingArea(hexpand=True, vexpand=True), _monster_tooltip)
-    panel_3d = PreviewPanel(preview, view, settings["highlights"])
-    hint = Gtk.Label(label=tr("Нажмите «Генерировать», чтобы увидеть лабиринт", "Click Generate to see the maze"))
+    panel_3d = PreviewPanel(preview, view, settings["highlights"], ui=ui)
+    hint = ui.label(Text("Нажмите «Генерировать», чтобы увидеть лабиринт", "Click Generate to see the maze"))
     hint.get_style_context().add_class("dim-label")
     panel_3d.overlay.add_overlay(hint)
-    panel.attach(Gtk.Label(label=tr("<b>Настройки</b>", "<b>Settings</b>"), use_markup=True, xalign=0), 0, 0, 2, 1)
+    panel.attach(ui.label(Text("<b>Настройки</b>", "<b>Settings</b>"), use_markup=True, xalign=0), 0, 0, 2, 1)
 
     world = Gtk.Entry()
     world.set_alignment(1.0)
@@ -14817,15 +14898,14 @@ def run_gui() -> None:
     """)
 
     floor_row, floors, _ = _integer_slider(
-        Gtk, slider_style, tr("Этажей", "Floors"), 1, GUI_MAX_FLOORS, settings["floors"])
-    floors.set_tooltip_text(
-        tr("До {0} этажей при старте на Y=64. Выше выбирайте меньше этажей.", "Up to {0} floors at Y=64. Choose fewer floors at higher elevations.").format(GUI_MAX_FLOORS)
-    )
+        Gtk, slider_style, Text("Этажей", "Floors"), 1, GUI_MAX_FLOORS, settings["floors"], ui=ui)
+    ui.tooltip(floors, Text(
+        "До {0} этажей при старте на Y=64. Выше выбирайте меньше этажей.",
+        "Up to {0} floors at Y=64. Choose fewer floors at higher elevations.").format(GUI_MAX_FLOORS))
     rooms_row, rooms, rooms_label = _integer_slider(
-        Gtk, slider_style, tr("Минимум комнат", "Minimum rooms"),
-        MAZE_MIN_ROOMS, gui_room_limit(settings["floors"]), settings["rooms"]
+        Gtk, slider_style, Text("Минимум комнат", "Minimum rooms"),
+        MAZE_MIN_ROOMS, gui_room_limit(settings["floors"]), settings["rooms"], ui=ui
     )
-    rooms_hint = tr("Максимум зависит от числа этажей. Обязательные комнаты могут увеличить итоговое число.", "The maximum depends on the number of floors. Required rooms can increase the total.")
     auto_seed = settings["seed"]
     seed = Gtk.Entry(text=auto_seed)
 
@@ -14848,17 +14928,20 @@ def run_gui() -> None:
 
     browse = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
     browse.set_halign(Gtk.Align.END)
-    browse.set_tooltip_text(tr("Выбрать папку мира", "Select world folder"))
-    browse.get_accessible().set_name(tr("Выбрать папку мира", "Select world folder"))
+    browse_label = Text("Выбрать папку мира", "Select world folder")
+    ui.tooltip(browse, browse_label)
+    ui.name(browse, browse_label)
     browse.connect("clicked", choose_world)
     world_picker = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-    world_picker.add(_entry_field(Gtk, world, tr("Папка мира", "World folder")))
+    world_picker.add(_entry_field(Gtk, world, Text("Папка мира", "World folder"), ui))
     world_picker.add(browse)
 
     mode = Gtk.Box(homogeneous=True)
     mode.get_style_context().add_class("linked")
-    auto = Gtk.RadioButton.new_with_label_from_widget(None, tr("Случайно", "Random"))
-    manual = Gtk.RadioButton.new_with_label_from_widget(auto, tr("План", "Plan"))
+    auto = Gtk.RadioButton.new_from_widget(None)
+    ui.set(auto, "label", Text("Случайно", "Random"))
+    manual = Gtk.RadioButton.new_from_widget(auto)
+    ui.set(manual, "label", Text("План", "Plan"))
     for option, icon in ((auto, "media-playlist-shuffle"), (manual, "view-list")):
         option.set_mode(False)
         button_icon(option, icon)
@@ -14869,20 +14952,20 @@ def run_gui() -> None:
     dimensions.add(rooms_row)
     panel.attach(dimensions, 0, 4, 2, 1)
     plan_bar = Gtk.Box(spacing=4)
-    plan_field, selector = _labeled_combo(Gtk, tr("План", "Plan"))
-    selector.get_accessible().set_name(tr("Выбор плана", "Select plan"))
+    plan_field, selector = _labeled_combo(Gtk, Text("План", "Plan"), ui)
+    ui.name(selector, Text("Выбор плана", "Select plan"))
     plan_bar.add(plan_field)
 
     def plan_button(icon, label):
         button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
-        button.set_tooltip_text(label)
-        button.get_accessible().set_name(label)
+        ui.tooltip(button, label)
+        ui.name(button, label)
         plan_bar.add(button)
         return button
 
-    edit = plan_button("document-edit-symbolic", tr("Редактировать план", "Edit plan"))
-    create = plan_button("list-add-symbolic", tr("Создать план", "Create plan"))
-    delete = plan_button("user-trash-symbolic", tr("Удалить план", "Delete plan"))
+    edit = plan_button("document-edit-symbolic", Text("Редактировать план", "Edit plan"))
+    create = plan_button("list-add-symbolic", Text("Создать план", "Create plan"))
+    delete = plan_button("user-trash-symbolic", Text("Удалить план", "Delete plan"))
     plan_summary = Gtk.Label(xalign=0)
     panel.attach(plan_bar, 0, 4, 2, 1)
     panel.attach(plan_summary, 0, 5, 2, 1)
@@ -14890,34 +14973,48 @@ def run_gui() -> None:
     room_plan = None
     panel.attach(world_picker, 0, 1, 2, 1)
 
-    stats_panel, populate_stats = _stats_table()
-    tabs.append_page(stats_panel, Gtk.Label(label=tr("Статистика", "Statistics")))
+    stats_panel, populate_stats = _stats_table(ui)
+    tabs.append_page(stats_panel, ui.label(Text("Статистика", "Statistics")))
     summary = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
     fill_row, fill_under, _ = _integer_slider(
-        Gtk, slider_style, tr("Заполнять", "Fill"), 0, FILL_TO_GROUND, settings["fill_under"],
-        upper_label=tr("до земли", "to ground"),
+        Gtk, slider_style, Text("Заполнять", "Fill"), 0, FILL_TO_GROUND, settings["fill_under"],
+        upper_label=Text("до земли", "to ground"), ui=ui,
     )
-    fill_under.set_tooltip_text(
-        tr(
+    ui.tooltip(
+        fill_under, Text(
             "Глубина заполнения пустот в блоках вниз от якоря. 0 — не заполнять. В режиме «до земли» опоры проходят "
             "сквозь траву и снег, в воде доходят до дна. Подпорки строятся и без заполнения.",
             "Fill depth in blocks below the anchor. Set to 0 to disable. “To ground” replaces grass and snow "
             "and extends supports to the seabed. Supports are built even without fill.")
     )
-    materials, selectors = _appearance_controls(Gtk, settings, seed, "Seed")
-    seed_hint = seed.get_tooltip_text()
+    materials, selectors = _appearance_controls(Gtk, settings, seed, "Seed", ui=ui)
     auto_appearance = _appearance_values(selectors)
     plan_structures = settings["plan_structures"]
     panel.attach(materials, 0, 8, 2, 1)
     options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     options.add(fill_row)
-    roof_row = Gtk.Box(spacing=12)
-    roof_exit = Gtk.Switch(valign=Gtk.Align.CENTER)
-    roof_exit.get_accessible().set_name(tr("Выход на крышу", "Roof exit"))
-    roof_exit.set_tooltip_text(tr("Добавить спуск по лестнице типа 3, если рядом с коридором есть подходящая крыша", "Add a type 3 staircase if there is space next to a corridor."))
-    roof_row.pack_start(Gtk.Label(label=tr("Выход на крышу", "Roof exit"), xalign=0), True, True, 0)
-    roof_row.pack_end(roof_exit, False, False, 0)
-    options.add(roof_row)
+
+    def switch_row(key, title, description):
+        row = Gtk.Box(spacing=12)
+        switch = Gtk.Switch(valign=Gtk.Align.CENTER, active=settings[key])
+        ui.name(switch, title)
+        ui.tooltip(switch, description)
+        row.pack_start(ui.label(title, xalign=0), True, True, 0)
+        row.pack_end(switch, False, False, 0)
+        options.add(row)
+        return row, switch
+
+    roof_row, roof_exit = switch_row(
+        "roof_exit", Text("Выход на крышу", "Roof exit"),
+        Text("Добавить спуск по лестнице типа 3, если рядом с коридором есть подходящая крыша",
+             "Add a type 3 staircase if there is space next to a corridor."))
+    _, interior = switch_row(
+        "interior", Text("Интерьер", "Interior"),
+        Text("Добавить обстановку комнат и декор коридоров в лабиринте", "Furnish rooms and decorate maze corridors"))
+    _, monsters = switch_row(
+        "monsters", Text("Добавить монстров", "Add mobs"),
+        Text("Призвать монстров при постройке лабиринта. Естественное появление мобов сохраняется",
+             "Summon mobs during construction. Natural spawning is unaffected."))
 
     def update_structure(combo):
         castle = combo.get_active_id() == "castle"
@@ -14926,33 +15023,16 @@ def run_gui() -> None:
 
     selectors["structure"].connect("changed", update_structure)
     update_structure(selectors["structure"])
-    interior_row = Gtk.Box(spacing=12)
-    interior = Gtk.Switch(valign=Gtk.Align.CENTER)
-    interior.get_accessible().set_name(tr("Интерьер", "Interior"))
-    interior.set_tooltip_text(tr("Добавить обстановку комнат и декор коридоров в лабиринте", "Furnish rooms and decorate maze corridors"))
-    interior_row.pack_start(Gtk.Label(label=tr("Интерьер", "Interior"), xalign=0), True, True, 0)
-    interior_row.pack_end(interior, False, False, 0)
-    options.add(interior_row)
-    interior.set_active(settings["interior"])
-    monster_row = Gtk.Box(spacing=12)
-    monsters = Gtk.Switch(valign=Gtk.Align.CENTER)
-    monsters.get_accessible().set_name(tr("Добавить монстров", "Add mobs"))
-    monsters.set_tooltip_text(tr("Призвать монстров при постройке лабиринта. Естественное появление мобов сохраняется", "Summon mobs during construction. Natural spawning is unaffected."))
-    monster_row.pack_start(Gtk.Label(label=tr("Добавить монстров", "Add mobs"), xalign=0), True, True, 0)
-    monster_row.pack_end(monsters, False, False, 0)
-    options.add(monster_row)
-    monsters.set_active(settings["monsters"])
     difficulty_row, read_difficulty = _segmented_choice(
-        Gtk, tr("Сложность", "Difficulty"), DIFFICULTIES, settings["difficulty"]
+        Gtk, Text("Сложность", "Difficulty"), DIFFICULTIES, settings["difficulty"], ui
     )
     monsters.bind_property("active", difficulty_row, "sensitive", GObject.BindingFlags.SYNC_CREATE)
     options.add(difficulty_row)
-    roof_exit.set_active(settings["roof_exit"])
     panel.attach(options, 0, 9, 2, 1)
     operations_label = Gtk.Label(xalign=0, valign=Gtk.Align.END, vexpand=True, selectable=True)
     panel.attach(operations_label, 0, 10, 2, 1)
     forecast = Gtk.Label(xalign=0)
-    forecast.set_tooltip_text(tr("Примерное число операций maze для текущих настроек", "Estimated maze operations for the current settings"))
+    ui.tooltip(forecast, Text("Примерное число операций maze для текущих настроек", "Estimated maze operations for the current settings"))
 
     def update_forecast(*_, reveal=True):
         levels = int(floors.get_value())
@@ -14960,9 +15040,9 @@ def run_gui() -> None:
         rooms_label.set_text(
             tr("Минимум комнат · всего {0}", "Minimum rooms · total {0}").format(_total_rooms(count, levels))
         )
-        rooms.set_tooltip_text(
-            f"{MAZE_MIN_ROOMS}–{gui_room_limit(levels)}. {rooms_hint}"
-        )
+        rooms_hint = tr("Максимум зависит от числа этажей. Обязательные комнаты могут увеличить итоговое число.",
+                        "The maximum depends on the number of floors. Required rooms can increase the total.")
+        rooms.set_tooltip_text(f"{MAZE_MIN_ROOMS}–{gui_room_limit(levels)}. {rooms_hint}")
         if manual.get_active():
             levels, count = len(room_plan), plan_count(room_plan)
             plan_summary.set_text(tr("Этажей — {0} · Комнат — {1}", "Floors: {0} · Rooms: {1}").format(levels, count))
@@ -15010,8 +15090,10 @@ def run_gui() -> None:
                 seed.set_text(auto_seed)
                 for key, combo in selectors.items():
                     combo.set_active_id(auto_appearance[key])
-        seed.set_tooltip_text(tr("Изменения действуют только на одну генерацию. Постоянный сид задаётся в редакторе плана.", "Changes apply to one build. Set the permanent seed in the plan editor.")
-                              if enabled and selected is not None else seed_hint)
+        ui.tooltip(seed, Text(
+            "Изменения действуют только на одну генерацию. Постоянный сид задаётся в редакторе плана.",
+            "Changes apply to one build. Set the permanent seed in the plan editor."
+        ) if enabled and selected is not None else SEED_HINT)
         dimensions.set_visible(not enabled)
         plan_bar.set_visible(enabled)
         plan_summary.set_visible(enabled)
@@ -15048,7 +15130,7 @@ def run_gui() -> None:
         try:
             save_room_plans(plan_path, plans, selected)
         except OSError as error:
-            show(tr("Не удалось запомнить выбор — {0}", "Could not save selection — {0}").format(error))
+            show(Text("Не удалось запомнить выбор — {0}", "Could not save selection — {0}").format(error))
 
     def open_editor(button):
         original = selected if button is edit else None
@@ -15076,7 +15158,7 @@ def run_gui() -> None:
                 apply_plan()
             else:
                 refresh_plans()
-            show(tr("План сохранён", "Plan saved"))
+            show(Text("План сохранён", "Plan saved"))
 
         seed_text = plans[original].seed_text if original is not None else seed.get_text()
         edit_room_plan(Gtk, root, plan, original or tr("План {0}", "Plan {0}").format(number), seed_text,
@@ -15101,12 +15183,12 @@ def run_gui() -> None:
         try:
             save_room_plans(plan_path, updated, next_name)
         except OSError as error:
-            show(tr("Не удалось удалить план — {0}", "Could not delete plan — {0}").format(error))
+            show(Text("Не удалось удалить план — {0}", "Could not delete plan — {0}").format(error))
             return
         plan_structures.pop(selected, None)
         plans, selected = updated, next_name
         refresh_plans()
-        show(tr("План удалён", "Plan deleted"))
+        show(Text("План удалён", "Plan deleted"))
 
     selection_handler = selector.connect("changed", select_plan)
     manual.connect("toggled", change_mode)
@@ -15154,14 +15236,24 @@ def run_gui() -> None:
         else:
             progress.set_fraction(value / 100)
             percent.set_text(f"{value}%")
-        status.set_text(description)
+        ui.set(status, "label", description)
 
     def show(text):
-        summary.set_text(text)
-        summary.set_tooltip_text(text)
+        ui.set(summary, "label", text)
+        ui.tooltip(summary, text)
 
     files = {}
     operations = {}
+    ground = False
+
+    def update_operations():
+        summary_text, warning = operation_summary(operations)
+        title = tr("⚠ Команд выше {0}", "⚠ Commands above {0}").format(COMMAND_LIMIT) if warning else tr("Операции · лимит {0}", "Operations · limit {0}").format(COMMAND_LIMIT)
+        if ground:
+            title += tr(" · фундамент по тактам", " · foundation built over ticks")
+        operations_label.set_text(title + "\n" + summary_text)
+        operations_label.set_tooltip_text(warning or tr("Верхняя оценка по четырём направлениям", "Upper estimate across four directions"))
+        return warning
 
     def export_zip(button):
         dialog = Gtk.FileChooserNative.new(
@@ -15181,9 +15273,9 @@ def run_gui() -> None:
                 return
             _export_datapack_zip(target, files)
         except (OSError, RuntimeError, ValueError) as error:
-            show(tr("Ошибка экспорта: {0}", "Export error: {0}").format(error))
+            show(Text("Ошибка экспорта: {0}", "Export error: {0}").format(error))
         else:
-            show(tr("Датапак сохранён в {0}", "Datapack saved to {0}").format(target))
+            show(Text("Датапак сохранён в {0}", "Datapack saved to {0}").format(target))
 
     def install_world(button):
         if not world.get_text().strip():
@@ -15199,9 +15291,9 @@ def run_gui() -> None:
                 return
             target = _install_datapack(path, files)
         except (OSError, RuntimeError) as error:
-            show(tr("Ошибка установки: {0}", "Installation error: {0}").format(error))
+            show(Text("Ошибка установки: {0}", "Installation error: {0}").format(error))
         else:
-            show(tr("Датапак установлен в {0}", "Datapack installed in {0}").format(target))
+            show(Text("Датапак установлен в {0}", "Datapack installed in {0}").format(target))
             dialog = Gtk.MessageDialog(
                 transient_for=root, modal=True, destroy_with_parent=True,
                 message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK,
@@ -15224,21 +15316,21 @@ def run_gui() -> None:
         try:
             _stop_gui_build(active_process)
         except (OSError, subprocess.CalledProcessError) as error:
-            show(tr("Не удалось остановить генерацию: {0}", "Could not stop generation: {0}").format(error))
+            show(Text("Не удалось остановить генерацию: {0}", "Could not stop generation: {0}").format(error))
             return
         stopping = True
         stop.set_sensitive(False)
-        status.set_text(tr("Остановка…", "Stopping…"))
+        ui.set(status, "label", Text("Остановка…", "Stopping…"))
         show("")
 
     def check_result(job, updates):
-        nonlocal active_process
+        nonlocal active_process, ground
         finished = job.done()
         latest = None
         while not updates.empty():
             latest = updates.get()
         if isinstance(latest, dict) and not stopping and not finished:
-            status.set_text(tr("Ожидание решения", "Waiting for a decision"))
+            ui.set(status, "label", Text("Ожидание решения", "Waiting for a decision"))
             show("")
             more = _confirm_more_passes(Gtk, root, **latest)
             if not more and isinstance(latest["missing"], list):
@@ -15247,19 +15339,19 @@ def run_gui() -> None:
                 try:
                     active_process.stdin.write("continue\n" if more else "finish\n")
                     active_process.stdin.flush()
-                    status.set_text(tr("Продолжаем поиск…", "Resuming search…") if more else tr("Сборка найденного варианта…", "Building selected layout…"))
-                    show(tr("Идёт сборка датапака…", "Building datapack…"))
+                    ui.set(status, "label", Text("Продолжаем поиск…", "Resuming search…") if more else Text("Сборка найденного варианта…", "Building selected layout…"))
+                    show(Text("Идёт сборка датапака…", "Building datapack…"))
                 except OSError as error:
-                    show(tr("Ошибка продолжения генерации: {0}", "Could not resume generation: {0}").format(error))
+                    show(Text("Ошибка продолжения генерации: {0}", "Could not resume generation: {0}").format(error))
                     stop_generation(stop)
         elif isinstance(latest, BuildStage) and not stopping:
             set_progress(latest.percent, latest.description)
-            show(tr("Подготовка предпросмотра…", "Preparing preview…") if latest.percent and latest.percent >= 93
-                 else tr("Идёт сборка датапака…", "Building datapack…"))
+            show(Text("Подготовка предпросмотра…", "Preparing preview…") if latest.percent and latest.percent >= 93
+                 else Text("Идёт сборка датапака…", "Building datapack…"))
         elif isinstance(latest, tuple) and not stopping:
             done, total, floor, levels = latest
             set_progress(70 * done // total,
-                         tr("Этаж {0}/{1} · Проходы {2}/{3}", "Floor {0}/{1} · Passes {2}/{3}").format(floor, levels, done, total))
+                         Text("Этаж {0}/{1} · Проходы {2}/{3}", "Floor {0}/{1} · Passes {2}/{3}").format(floor, levels, done, total))
         elif pulsing and not stopping:
             progress.pulse()
         if not finished:
@@ -15268,16 +15360,16 @@ def run_gui() -> None:
         stop.set_sensitive(False)
         build.set_sensitive(True)
         if stopping:
-            set_progress(0, tr("Остановлено", "Stopped"))
-            hint.set_text(tr("Генерация остановлена", "Generation stopped"))
+            set_progress(0, Text("Остановлено", "Stopped"))
+            ui.set(hint, "label", Text("Генерация остановлена", "Generation stopped"))
             return GLib.SOURCE_REMOVE
         try:
             report, total = job.result()
             _remove_obsolete_functions(DEFAULT_DATAPACK_DIR / "data" / NAMESPACE / "function")
             _write_files(DEFAULT_DATAPACK_DIR, report["files"])
         except (OSError, RuntimeError, ValueError) as error:
-            status.set_text(tr("Ошибка сборки", "Build error"))
-            hint.set_text(tr("Не удалось создать лабиринт", "Could not create maze"))
+            ui.set(status, "label", Text("Ошибка сборки", "Build error"))
+            ui.set(hint, "label", Text("Не удалось создать лабиринт", "Could not create maze"))
             show(str(error).splitlines()[-1])
         else:
             forecast.hide()
@@ -15286,24 +15378,22 @@ def run_gui() -> None:
             hint.hide()
             populate_stats(report["rows"])
             operations.update(report["operations"])
-            summary_text, warning = operation_summary(operations)
-            title = tr("⚠ Команд выше {0}", "⚠ Commands above {0}").format(COMMAND_LIMIT) if warning else tr("Операции · лимит {0}", "Operations · limit {0}").format(COMMAND_LIMIT)
-            if report.get("ground"):
-                title += tr(" · фундамент по тактам", " · foundation built over ticks")
-            operations_label.set_text(title + "\n" + summary_text)
-            operations_label.set_tooltip_text(warning or tr("Верхняя оценка по четырём направлениям", "Upper estimate across four directions"))
+            ground = report.get("ground")
+            warning = update_operations()
             files.update(report["files"])
             install.set_sensitive(True)
             export.set_sensitive(True)
-            set_progress(100, tr("Готово · Нет места для выхода на крышу", "Done · No space for a roof exit")
-                         if report.get("no_roof_exit") else tr("Готово · Проходов {0}", "Done · Passes: {0}").format(total))
-            show(warning or tr("Датапак готов · Функций: {0} · {1}", "Datapack ready · Functions: {0} · {1}").format(report['functions'], DEFAULT_DATAPACK_DIR))
+            set_progress(100, Text("Готово · Нет места для выхода на крышу", "Done · No space for a roof exit")
+                         if report.get("no_roof_exit") else Text("Готово · Проходов {0}", "Done · Passes: {0}").format(total))
+            show(warning or Text("Датапак готов · Функций: {0} · {1}", "Datapack ready · Functions: {0} · {1}").format(report['functions'], DEFAULT_DATAPACK_DIR))
         return GLib.SOURCE_REMOVE
 
     def collect_result(process, staging, updates):
         with staging:
             report, total = _read_gui_build(process, updates)
-            updates.put(BuildStage(97, tr("Предпросмотр · подготовка модели", "Preview · preparing model")))
+            updates.put(BuildStage(97, Text("Предпросмотр · подготовка модели", "Preview · preparing model")))
+            if report["solution_warning"]:
+                report["solution_warning"] = Text(*report["solution_warning"])
             prepare_preview(report, stage=lambda value, text: updates.put(BuildStage(value, text)))
             return report, total
 
@@ -15335,7 +15425,7 @@ def run_gui() -> None:
         try:
             active_process, staging = _start_gui_build(command)
         except OSError as error:
-            show(tr("Ошибка запуска: {0}", "Launch error: {0}").format(error))
+            show(Text("Ошибка запуска: {0}", "Launch error: {0}").format(error))
             return
         if manual.get_active() and selected is not None:
             seed.set_text(plans[selected].seed_text)
@@ -15350,24 +15440,28 @@ def run_gui() -> None:
         operations_label.set_tooltip_text(None)
         view.set_blocks([])
         panel_3d.update_types({})
-        hint.set_text(tr("Идёт генерация…", "Generating…"))
+        ui.set(hint, "label", Text("Идёт генерация…", "Generating…"))
         hint.show()
         populate_stats([])
-        show(tr("Идёт сборка датапака…", "Building datapack…"))
-        set_progress(0, tr("Подготовка", "Preparing"))
+        show(Text("Идёт сборка датапака…", "Building datapack…"))
+        set_progress(0, Text("Подготовка", "Preparing"))
         updates = SimpleQueue()
         job = executor.submit(collect_result, active_process, staging, updates)
         GLib.timeout_add(50, check_result, job, updates)
 
-    build = button_icon(Gtk.Button(label=tr("Генерировать", "Generate")), "media-playback-start")
+    def action_button(label, icon, sensitive=False):
+        button = Gtk.Button(sensitive=sensitive)
+        ui.set(button, "label", label)
+        return button_icon(button, icon)
+
+    build = action_button(Text("Генерировать", "Generate"), "media-playback-start", True)
     build.get_style_context().add_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION)
     build.connect("clicked", start)
-    stop = button_icon(Gtk.Button(label=tr("Остановить", "Stop"), sensitive=False), "media-playback-stop")
+    stop = action_button(Text("Остановить", "Stop"), "media-playback-stop")
     stop.connect("clicked", stop_generation)
-    install = button_icon(Gtk.Button(label=tr("Инсталлировать", "Install"), sensitive=False), "folder-download")
+    install = action_button(Text("Инсталлировать", "Install"), "folder-download")
     install.connect("clicked", install_world)
-    export = button_icon(Gtk.Button(label=tr("Экспортировать в ZIP", "Export to ZIP"), sensitive=False),
-                         "package-x-generic")
+    export = action_button(Text("Экспортировать в ZIP", "Export to ZIP"), "package-x-generic")
     export.connect("clicked", export_zip)
     actions = Gtk.Grid(column_spacing=6, row_spacing=5, column_homogeneous=True, row_homogeneous=True)
     actions.attach(build, 0, 0, 1, 1)
@@ -15380,7 +15474,22 @@ def run_gui() -> None:
     except (OSError, ValueError, TypeError) as error:
         plans, selected = {}, None
         plan_bar.set_sensitive(False)
-        show(tr("Не удалось загрузить планы — {0}", "Could not load plans — {0}").format(error))
+        show(Text("Не удалось загрузить планы — {0}", "Could not load plans — {0}").format(error))
+
+    def change_language(picker):
+        code = picker.get_active_id()
+        if not code or code == tr("ru", "en"):
+            return
+        localization.set_language(code)
+        ui.refresh()
+        if selected is None:
+            selector.get_model()[0][0] = tr("Без названия", "Untitled")
+        update_forecast(reveal=False)
+        if operations:
+            update_operations()
+
+    language.connect("changed", change_language)
+
     def close_window(*_):
         planned = manual.get_active()
         try:
@@ -15568,7 +15677,7 @@ def main() -> None:
         print(f"MINOTAURUS_PROGRESS {done} {attempts} {floor} {args.floors}", flush=True)
 
     def report_stage(value, description):
-        print("MINOTAURUS_STAGE", json.dumps([value, description]), flush=True)
+        print("MINOTAURUS_STAGE", json.dumps([value, description.translations]), flush=True)
 
     def ask_retry(missing, extra):
         nonlocal levels
@@ -15605,7 +15714,8 @@ def main() -> None:
         progress.close()
     functions_count = sum(1 for p in paths if p.suffix == ".mcfunction")
     if args.gui_progress:
-        report = {"rows": _chest_rows(stats), "functions": functions_count, "path": str(datapack_dir)}
+        rows = [(name.translations, count, items) for name, count, items in _chest_rows(stats)]
+        report = {"rows": rows, "functions": functions_count, "path": str(datapack_dir)}
         report["files"] = [str(path.relative_to(datapack_dir)) for path in paths]
         report["operations"] = stats["maze"]["operations"]
         report["ground"] = args.fill_under == FILL_TO_GROUND
@@ -15616,10 +15726,12 @@ def main() -> None:
         regions = stats["maze"]["regions"]
         from preview.maze_preview import preview_data
         east = datapack_dir / "data" / NAMESPACE / "function" / f"{FUNCTION_NAME}_east.mcfunction"
-        report_stage(93, tr("Предпросмотр · расстановка блоков", "Preview · placing blocks"))
+        report_stage(93, Text("Предпросмотр · расстановка блоков", "Preview · placing blocks"))
         with east.open(encoding="utf-8") as commands:
             report.update(preview_data(commands, regions, stats["maze"]["floor_ys"], report["markers"],
                                        args.wall, args.structure == "dungeon", stage=report_stage))
+        if report["solution_warning"]:
+            report["solution_warning"] = report["solution_warning"].translations
         print("MINOTAURUS_RESULT", json.dumps(report))
         return
     if args.roof_exit and not stats["maze"]["roof_exit"]:

@@ -10,7 +10,7 @@ from functools import cached_property, lru_cache
 from itertools import groupby
 from random import Random
 
-from localization import tr
+from localization import Bindings, Text, tr, translated_table
 
 from . import button_icon, lighting, resources
 from .monsters import MONSTER_LAYER, monster_model, outline, silhouette, trap_model
@@ -18,19 +18,19 @@ from .interior import (BOX, EMISSIVE, TILTED, DYE_COLORS, bars, block_parts, ent
                        railing, torch_axes, wall_mount)
 
 
-STAIR_LABEL = tr("Выход на {0}-й этаж", "Exit to floor {0}")
+STAIR_LABEL = ("Выход на {0}-й этаж", "Exit to floor {0}")
 
-MARKER_STYLES = {
+MARKER_STYLES = translated_table(lambda: {
     "entrance": (tr("Вход", "Entrance"), (0.02, 0.47, 0.26), -1),
     "exit": (tr("Выход", "Exit"), (0.78, 0.28, 0.04), 1),
-    "stair_entrance": (STAIR_LABEL, (0.02, 0.47, 0.26), -1),
-    "stair_exit": (STAIR_LABEL, (0.78, 0.28, 0.04), 1),
+    "stair_entrance": (tr(*STAIR_LABEL), (0.02, 0.47, 0.26), -1),
+    "stair_exit": (tr(*STAIR_LABEL), (0.78, 0.28, 0.04), 1),
     "trapdoor": (tr("Сундук с люком", "Trapdoor chest"), (0.50, 0.19, 0.68), 1),
     "roof_exit": (tr("Выход на крышу", "Roof exit"), (0.12, 0.32, 0.75), -1),
-}
+})
 
 
-ROOM_NAMES = {
+ROOM_NAMES = translated_table(lambda: {
     "bedroom": tr("Спальня", "Bedroom"),
     "library": tr("Библиотека", "Library"),
     "warehouse": tr("Склад", "Warehouse"),
@@ -67,43 +67,50 @@ ROOM_NAMES = {
     "staircase_type1": tr("Лестница 1", "Staircase 1"),
     "staircase_type2": tr("Лестница 2", "Staircase 2"),
     "staircase_type3": tr("Лестница 3", "Staircase 3"),
-}
+})
 
 
-def _preview_toggle(icon, title, description):
+def _preview_toggle(ui, icon, title, description):
     from gi.repository import Gtk
 
     button = Gtk.ToggleButton()
     button.set_image(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON))
-    button.set_tooltip_text(f"{title}\n{description}")
-    button.get_accessible().set_name(title)
+    ru, en = title.translations
+    ru_hint, en_hint = description.translations
+    ui.tooltip(button, Text(f"{ru}\n{ru_hint}", f"{en}\n{en_hint}"))
+    ui.name(button, title)
     return button
 
 
-def add_highlight_controls(bar, warning, view, selected=(), *, single_floor=False, show_solution=False):
+def add_highlight_controls(bar, warning, view, selected=(), *, single_floor=False, show_solution=False, ui=None):
     from gi.repository import Gtk, Pango
 
+    ui = ui or Bindings()
     floor = Gtk.ComboBoxText()
-    floor.set_tooltip_text(tr("Выделить этаж. Остальные этажи останутся едва видны", "Highlight a floor and dim the others"))
+    ui.tooltip(floor, Text("Выделить этаж. Остальные этажи останутся едва видны", "Highlight a floor and dim the others"))
     if not single_floor:
         bar.pack_start(floor, False, False, 0)
-    menu = button_icon(Gtk.MenuButton(label=tr("Выделить помещения ▾", "Highlight rooms ▾")), "edit-select-all")
+    menu = Gtk.MenuButton()
+    ui.set(menu, "label", Text("Выделить помещения ▾", "Highlight rooms ▾"))
+    button_icon(menu, "edit-select-all")
     bar.pack_start(menu, False, False, 0)
-    title = tr("Снять выделение", "Clear highlights")
+    title = Text("Снять выделение", "Clear highlights")
     clear = Gtk.Button.new_from_icon_name("edit-clear-symbolic", Gtk.IconSize.BUTTON)
-    clear.set_tooltip_text(title)
-    clear.get_accessible().set_name(title)
+    ui.tooltip(clear, title)
+    ui.name(clear, title)
     bar.pack_start(clear, False, False, 0)
     legend = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
     bar.pack_start(legend, True, True, 0)
     solution = _preview_toggle(
-        "emoji-flags-symbolic", tr("Путь решения", "Solution path"),
-        tr("Проверить проходимость и показать путь от входа до выхода",
+        ui, "emoji-flags-symbolic", Text("Путь решения", "Solution path"),
+        Text("Проверить проходимость и показать путь от входа до выхода",
            "Check whether the maze can be completed and show the route"))
     bar.pack_start(solution, False, False, 0)
 
     def update_warning():
         message = view.solution_warning if view.show_solution else ""
+        if isinstance(message, Text):
+            message = message.current()
         warning.set_text("⚠ " + message if message else "")
         warning.set_visible(bool(message))
 
@@ -123,12 +130,15 @@ def add_highlight_controls(bar, warning, view, selected=(), *, single_floor=Fals
     def get_highlights():
         return [k for k, check in checks.items() if check.get_active()]
 
-    def refresh(*_):
+    def update_legend():
         active = [k for k in get_highlights() if not single_floor or checks[k].get_sensitive()]
         legend.set_text(", ".join(ROOM_NAMES[kind] for kind in active))
         legend.set_tooltip_text(legend.get_text() or None)
+        return active
+
+    def refresh(*_):
         clear.set_sensitive(bool(get_highlights()) or floor.get_active() > 0)
-        view.highlight(active)
+        view.highlight(update_legend())
 
     for index, kind in enumerate(sorted(ROOM_NAMES, key=lambda k: ROOM_NAMES[k].casefold())):
         check = Gtk.CheckButton(label=ROOM_NAMES[kind])
@@ -151,7 +161,25 @@ def add_highlight_controls(bar, warning, view, selected=(), *, single_floor=Fals
         for check in checks.values():
             check.set_active(False)
 
+    room_counts = {}
+
+    def translate():
+        for number, row in enumerate(floor.get_model()):
+            row[0] = tr("Этаж {0}", "Floor {0}").format(number) if number else tr("Все этажи", "All floors")
+        for index, kind in enumerate(sorted(checks, key=lambda k: ROOM_NAMES[k].casefold())):
+            check = checks[kind]
+            grid.child_set_property(check, "left-attach", index // 9)
+            grid.child_set_property(check, "top-attach", index % 9)
+            check.set_label(f"{ROOM_NAMES[kind]}  ({room_counts.get(kind, 0)})")
+        update_legend()
+        update_warning()
+        view.redraw()
+
+    ui.callbacks.append(translate)
+
     def update(counts):
+        nonlocal room_counts
+        room_counts = counts
         floor.remove_all()
         floor.append("all", tr("Все этажи", "All floors"))
         heights = sorted(view.floors, key=abs)
@@ -178,9 +206,10 @@ class PreviewPanel:
     """Shared 3D viewport, display controls and room filters for both windows."""
 
     def __init__(self, preview, view, highlights=(), *, single_floor=False, inside=True,
-                 lighting=True, monsters=True, solution=False):
+                 lighting=True, monsters=True, solution=False, ui=None):
         from gi.repository import GObject, Gtk
 
+        ui = ui or Bindings()
         self.view = view
         self.single_floor = single_floor
         controls = Gtk.Box(spacing=5)
@@ -188,16 +217,18 @@ class PreviewPanel:
         warning = Gtk.Label(xalign=0, wrap=True, no_show_all=True)
         preview.pack_start(warning, False, False, 0)
         self.update_types, self.get_highlights = add_highlight_controls(
-            controls, warning, view, highlights, single_floor=single_floor, show_solution=solution)
+            controls, warning, view, highlights, single_floor=single_floor, show_solution=solution, ui=ui)
         self.overlay = Gtk.Overlay()
         view.attach(self.overlay)
         preview.pack_start(self.overlay, True, True, 0)
-        hint = Gtk.Label(label=tr("ЛКМ — перенос · ПКМ — поворот · Колесо — масштаб",
-                                  "Left drag to pan · Right drag to rotate · Scroll to zoom"),
-                         xalign=0, wrap=True)
+        hint = ui.label(Text("ЛКМ — перенос · ПКМ — поворот · Колесо — масштаб",
+                             "Left drag to pan · Right drag to rotate · Scroll to zoom"),
+                        xalign=0, wrap=True)
         hint.get_style_context().add_class("dim-label")
         preview.pack_end(hint, False, False, 0)
-        reset = button_icon(Gtk.Button(label=tr("Сбросить вид", "Reset view")), "view-refresh")
+        reset = Gtk.Button()
+        ui.set(reset, "label", Text("Сбросить вид", "Reset view"))
+        button_icon(reset, "view-refresh")
         reset.connect("clicked", self.reset)
         controls.pack_end(reset, False, False, 0)
         if single_floor:
@@ -206,16 +237,16 @@ class PreviewPanel:
             top.connect("clicked", lambda _: view.top_view())
             controls.pack_end(top, False, False, 0)
         self.inside = _preview_toggle(
-            "view-reveal-symbolic", tr("Внутри", "Inside"),
-            tr("Скрывать ближние стены, потолок при взгляде сверху и пол при взгляде снизу",
+            ui, "view-reveal-symbolic", Text("Внутри", "Inside"),
+            Text("Скрывать ближние стены, потолок при взгляде сверху и пол при взгляде снизу",
                "Hide nearby walls, the ceiling when looking down and the floor when looking up"))
         lighting_button = _preview_toggle(
-            "display-brightness-symbolic", tr("Освещение", "Lighting"),
-            tr("Показать свет от окон, фонарей, факелов и других источников внутри помещений",
+            ui, "display-brightness-symbolic", Text("Освещение", "Lighting"),
+            Text("Показать свет от окон, фонарей, факелов и других источников внутри помещений",
                "Show light from windows, lanterns, torches and other sources"))
         monsters_button = _preview_toggle(
-            "face-devilish-symbolic", tr("Монстры, ловушки и сундуки", "Mobs, traps and chests"),
-            tr("Выделить монстров, ловушки и сундуки. Без сида показаны возможные места плит",
+            ui, "face-devilish-symbolic", Text("Монстры, ловушки и сундуки", "Mobs, traps and chests"),
+            Text("Выделить монстров, ловушки и сундуки. Без сида показаны возможные места плит",
                "Highlight mobs, traps and chests. Without a seed, trap locations are approximate."))
         self.inside.connect("toggled", lambda button: view.set_inside(button.get_active()))
         lighting_button.connect("toggled", lambda button: view.set_lighting(button.get_active()))
@@ -1120,7 +1151,7 @@ def _trace_solution(cr, points, project, scale, width, floor_y):
 
 def check_route(blocks, regions, markers, inventories, *, route_info=None):
     """Return a continuous route, its trapdoor chests in visit order and any warning."""
-    blocked = tr("Путь от входа до выхода не найден.", "No route from entrance to exit was found.")
+    blocked = Text("Путь от входа до выхода не найден.", "No route from entrance to exit was found.")
     if not markers or not {"entrance", "exit"} <= markers.keys():
         return [], [], blocked
 
@@ -1170,7 +1201,7 @@ def check_route(blocks, regions, markers, inventories, *, route_info=None):
             route_info["solution_line"] = _solution_line([walkable[p] for p in path], regions, flat)
         return path, chests, ""
     if tunnels and _search_route(blocks, costs, start, end, set(), {})[0]:
-        return [], [], tr("Перед лазом в «Заросшем» дворе нет доступного склада с люком. "
+        return [], [], Text("Перед лазом в «Заросшем» дворе нет доступного склада с люком. "
                           "Добавьте склад или возьмите люк с собой.",
                           "No warehouse with a trapdoor is reachable before the Overgrown tunnel. "
                           "Add a warehouse or bring a trapdoor.")
@@ -1220,7 +1251,7 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
         by_column[x, z].append(((x, y, z, parts, kind), direction))
     if groups is not None or inside is not None:
         if stage:
-            stage(94, tr("Предпросмотр · группировка помещений", "Preview · grouping rooms"))
+            stage(94, Text("Предпросмотр · группировка помещений", "Preview · grouping rooms"))
         # A wall hidden by the neighbouring room becomes visible when highlighted.
         for index, (kind, bottom, top, cells) in enumerate(regions):
             # Keep shifted rooms, stairs and balconies on their planned floor.
@@ -1284,7 +1315,7 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
             occupied.difference_update(special)
             faces.extend((*face, blocks[face[:3]]) for face in visible_faces(occupied))
     if stage:
-        stage(95, tr("Предпросмотр · видимые грани", "Preview · visible faces"))
+        stage(95, Text("Предпросмотр · видимые грани", "Preview · visible faces"))
     surface = [(*pos, mask, blocks.pop(pos)) for pos, mask in partial.items()]
     if foundation:
         # Cull internal faces within the translucent shell, but keep the
@@ -1976,14 +2007,14 @@ class MazeView:
 
         model = list(render(blocks))
         if stage:
-            stage(98, tr("Предпросмотр · размеры модели", "Preview · model dimensions"))
+            stage(98, Text("Предпросмотр · размеры модели", "Preview · model dimensions"))
         if model:
             # Fit the rotation sphere once, independently of the camera angles.
             center = model_center(model)
             radius = max(math.dist(block[:3], center) for block in model)
             diameter = 2 * radius + math.sqrt(3)
         if stage:
-            stage(99, tr("Предпросмотр · выделение помещений", "Preview · highlighting rooms"))
+            stage(99, Text("Предпросмотр · выделение помещений", "Preview · highlighting rooms"))
         for kind, faces in (groups or {}).items():
             highlights[kind].extend(render(faces))
         return model, highlights, center, diameter

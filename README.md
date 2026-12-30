@@ -72,7 +72,7 @@ You can also run the script from your file manager. If the window does not open,
 
 ### Interface language
 
-On first launch the app selects Russian for a Russian system locale and English otherwise. Choose **English** or **Русский** in the window header, then close and reopen the app to apply your choice. The setting persists across launches. Your saved plan names, generated books and in-game messages stay unchanged.
+On first launch the app selects Russian for a Russian system locale and English otherwise. Choose **English** (US flag) or **Русский** (Russian flag) in the window header. The interface switches immediately and the app remembers your choice. Your saved plan names, generated books and in-game messages stay unchanged.
 
 ## Build your first maze
 

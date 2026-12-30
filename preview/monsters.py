@@ -4,8 +4,6 @@ from itertools import groupby
 import math
 import re
 
-from localization import tr
-
 from .interior import box, item_color, WOOD, METAL
 
 # Отдельный слой за пределами шести битов среза стен.
@@ -59,7 +57,7 @@ def trap_model(plate, target):
     else:
         dx, dz = target[0] - x, target[2] - z
         if dx or dz:
-            data = tr("Выстрел из соседнего блока", "Shot from an adjacent block")
+            data = "adjacent"
             # Полоса начинается в центре плиты и доходит до края мишени.
             def strip(u, v, width, depth, color):
                 if dz:
@@ -72,7 +70,7 @@ def trap_model(plate, target):
             strip(4, 0, 9, 2, RED)
             rows = TARGET_ROWS
         else:
-            data = tr("Выстрел из-под плиты", "Shot from under the plate")
+            data = "below"
             rows = PLATE_TARGET_ROWS
         for u, v, width, color in rows:
             tile(16*dx+u, 16*dz+v, width, 1, color)
