@@ -5,14 +5,14 @@
 **English** · [Русский](README.ru.md)
 
 <p>
-  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.14" src="https://img.shields.io/badge/Minotaurus-0.14-9c542a"></a>
+  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.15" src="https://img.shields.io/badge/Minotaurus-0.15-9c542a"></a>
   <img alt="Minecraft Java 26.4.1" src="https://img.shields.io/badge/Minecraft_Java-26.4.1-387548">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-306998">
   <img alt="Windows &amp; Linux" src="https://img.shields.io/badge/Windows_%7C_Linux-344354">
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0--only-675489"></a>
 </p>
 
-# Minotaurus 0.14
+# Minotaurus 0.15
 
 **Generate a multi-floor castle or dungeon for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
 
@@ -247,6 +247,17 @@ python3 utils/check_mazes.py --floors 1-3 --seeds 1-2 --rooms 9
 ```
 
 ## Release notes
+
+### 0.15
+
+- Added drag-and-drop placement for chests, armor stands and mobs in the floor editor. Turn mobs in 90° steps and inspect armor stand equipment in the 3D preview.
+- Added corner handles to resize rooms, individual room seeds and a view of other floors while editing. Double-click a room to centre the camera on it.
+- Added undo and redo in the editor and main settings. Save and Cancel now keep the editor open. Switching languages no longer requires a restart.
+- Added support for building over courtyards and swapping the entrance and exit of a courtyard maze. The solution path now marks trapdoor chests in pickup order.
+- Fixed saving a plan again after renaming it.
+- Fixed shortcuts around courtyard mazes and added a check that each maze can be solved.
+- Fixed the preview disappearing after a failed resize, removed unnecessary turns from the solution path and corrected label placement, glow lichen and decorated pots.
+- Fixed the operation estimate for `maze` to account for foundation depth and the **to ground** option.
 
 ### 0.14
 

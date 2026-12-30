@@ -114,7 +114,7 @@ if __name__ == "__main__" and len(sys.argv) == 1:
     localization.configure_gui_language()
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.14"                # версия генератора (выводится в чат Minecraft)
+VERSION = "0.15"                # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
