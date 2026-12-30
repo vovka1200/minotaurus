@@ -12911,8 +12911,8 @@ def _stats_table():
     from gi.repository import Gtk
 
     panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, border_width=8)
-    search = Gtk.SearchEntry(placeholder_text=tr("Найти предмет", "Find item"))
-    panel.pack_start(search, False, False, 0)
+    search = Gtk.SearchEntry()
+    panel.pack_start(_entry_field(Gtk, search, tr("Найти предмет", "Find item")), False, False, 0)
     grid = Gtk.Box()
     panel.pack_start(grid, True, True, 0)
 
@@ -13017,7 +13017,8 @@ def _window_header(root):
             (tr("Генерация", "Generation"), tr(
                 "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, "
                 "корзина удаляет план. В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт"
-                " (от {0} до {1} в зависимости от числа этажей). На каждом этаже будет ровно одна спальня. Ширина"
+                " (от {0} до {1} в зависимости от числа этажей). Перетащите ползунок или введите "
+                "число справа и нажмите Enter. На каждом этаже будет ровно одна спальня. Ширина"
                 " и длина библиотеки выбираются независимо из 5, 7, 9 и 11 блоков. У нового плана сид копируется "
                 "с панели. Изменения сида на панели действуют на одну генерацию, в редакторе — сохраняются вместе"
                 " с планом. Для повторения планировки используйте тот же Seed и настройки. Оставьте Seed пустым "
@@ -13025,7 +13026,8 @@ def _window_header(root):
                 "прервать сборку, нажмите «Остановить».",
                 "Choose Plan to use a saved layout. Use + to add a plan, the pencil to edit it or the trash icon "
                 "to delete it. In Random mode choose the floor count and minimum number of rooms ({0}–{1}, "
-                "depending on floor count). Each floor has one bedroom. Library width and length are chosen "
+                "depending on floor count). Drag the slider or type a number on the right and press Enter. "
+                "Each floor has one bedroom. Library width and length are chosen "
                 "independently from 5, 7, 9 and 11 blocks. New plans inherit the current seed. Change it in the "
                 "editor to save it permanently or on the panel for one build. Reuse the same settings and seed to"
                 " repeat a layout, or clear the seed for a random one. Click Generate to write the pack to "
@@ -13110,7 +13112,8 @@ def _window_header(root):
             (tr("Монстры", "Mobs"), tr(
                 "Включите «Добавить монстров», чтобы при постройке призвать монстров в комнатах, в тупиковых "
                 "коридорах, во дворах и на крышах. Внутри спален генератор монстров не призывает. Естественное "
-                "появление мобов сохраняется.\nНа уровне «Легко» все монстры ленивые, а у Минотавра одна фаза. "
+                "появление мобов сохраняется. Выберите один из трёх уровней в строке «Сложность»."
+                "\nНа уровне «Легко» все монстры ленивые, а у Минотавра одна фаза. "
                 "«Нормально» сохраняет настройки плана. На уровне «Сложно» у Минотавра 400 здоровья, "
                 "монстры с экипировкой получают полную железную или алмазную броню и 2–3 зачарованных "
                 "предмета. Разбойники сохраняют арбалеты, заклинатели — свои атаки.\nВ плане выберите этаж и помещение, нажмите «+ Монстр» и выберите вид из меню. "
@@ -13125,7 +13128,8 @@ def _window_header(root):
                 "каждого броска ведьма выбирает одно из отмеченных зелий. Удалите все атаки, чтобы вернуть "
                 "обычное поведение монстра.",
                 "Enable Add mobs to summon monsters when the maze is built. Natural spawning still follows "
-                "Minecraft rules. On Easy all mobs are lazy and the Minotaur has one phase. Normal follows "
+                "Minecraft rules. Select one of the three levels under Difficulty. "
+                "On Easy all mobs are lazy and the Minotaur has one phase. Normal follows "
                 "the plan. On Hard the Minotaur has 400 HP and equipped mobs get full iron or diamond armor "
                 "with 2–3 enchanted items. Pillagers keep crossbows and casters keep their attacks.\nSelect a room in the plan editor, click + Mob and choose a type. The type is fixed once added. Edit gear, attacks "
                 "and traits. Bedrooms have no summoned mobs. Select Automatic for room-specific behavior. Witches"
@@ -13379,49 +13383,180 @@ APPEARANCE_FIELDS = {
 }
 
 
+def _labeled_field(Gtk, control, name):
+    control.get_accessible().set_name(name)
+    field = Gtk.Overlay(hexpand=True)
+    field.add(control)
+    caption = Gtk.Label(label=name, halign=Gtk.Align.START, margin_start=10)
+    field.add_overlay(caption)
+    field.set_overlay_pass_through(caption, True)
+    return field, caption
+
+
+def _entry_field(Gtk, entry, name):
+    # GTK 3 hides its native placeholder on focus, even before typing.
+    field, caption = _labeled_field(Gtk, entry, name)
+    caption.get_style_context().add_class("dim-label")
+    caption.set_no_show_all(True)
+
+    def update(widget, preedit=""):
+        caption.set_visible(not widget.get_text() and not preedit)
+
+    entry.connect("changed", update)
+    entry.connect("preedit-changed", update)
+    entry.connect("map", lambda widget: caption.set_margin_start(widget.get_text_area().x + 1))
+    update(entry)
+    return field
+
+
+def _seed_field(Gtk, seed, name):
+    seed.set_width_chars(8)
+    seed.set_alignment(1.0)
+    seed.set_input_purpose(Gtk.InputPurpose.NUMBER)
+    seed.set_tooltip_text(tr("Оставьте поле пустым для случайного сида.", "Leave blank for a random seed."))
+    field, caption = _labeled_field(Gtk, seed, name)
+
+    # Keep scrolling digits and the selection inside the space after the label.
+    style = Gtk.CssProvider()
+    seed.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def reserve_caption(label):
+        width = label.get_layout().get_pixel_size()[0] + label.get_margin_start() + 8
+        style.load_from_data(f"entry {{ padding-left: {width}px; }}".encode())
+
+    caption.connect("style-updated", reserve_caption)
+    reserve_caption(caption)
+
+    return field
+
+
+def _integer_slider(Gtk, style, name, minimum, maximum, initial, *, upper_label=None):
+    slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, minimum, maximum, 1)
+    slider.set_draw_value(False)
+    slider.set_round_digits(0)
+    slider.set_value(initial)
+    slider.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    field, caption = _labeled_field(Gtk, slider, name)
+    entry = Gtk.Entry(width_chars=len(upper_label) if upper_label else 3, xalign=1.0,
+                      input_purpose=Gtk.InputPurpose.DIGITS)
+    entry.get_accessible().set_name(name)
+
+    def display_value(scale):
+        value = int(scale.get_value())
+        entry.set_text(upper_label if upper_label and value == maximum else str(value))
+
+    def apply_value(widget, *_):
+        try:
+            value = int(widget.get_text())
+        except ValueError:
+            display_value(slider)
+            return
+        if minimum <= value <= slider.get_adjustment().get_upper():
+            slider.set_value(value)
+        display_value(slider)
+
+    slider.connect("value-changed", display_value)
+    entry.connect("activate", apply_value)
+    entry.connect("focus-out-event", apply_value)
+    display_value(slider)
+
+    row = Gtk.Box()
+    row.get_style_context().add_class("linked")
+    row.add(field)
+    row.add(entry)
+    return row, slider, caption
+
+
+def _labeled_combo(Gtk, name):
+    from gi.repository import Pango
+
+    combo = Gtk.ComboBoxText()
+    field, caption = _labeled_field(Gtk, combo, name)
+    combo.set_popup_fixed_width(False)
+    for cell in combo.get_cells():
+        cell.set_property("xalign", 1.0)
+        cell.set_property("ellipsize", Pango.EllipsizeMode.END)
+    # Reserve space only in the closed view, leaving the popup full width.
+    caption.connect("size-allocate", lambda _, rect: combo.get_child().set_margin_start(rect.width + 10))
+    return field, combo
+
+
+def _segmented_choice(Gtk, name, choices, selected):
+    style = Gtk.CssProvider()
+    style.load_from_data(b"""
+        box {
+            border-radius: 100px;
+            background: alpha(currentColor, 0.09);
+        }
+        button {
+            border: none;
+            border-radius: 0;
+            padding: 7px 10px;
+            min-height: 1.6em;
+            background: transparent;
+            box-shadow: none;
+            text-shadow: none;
+        }
+        button:first-child { border-radius: 100px 0 0 100px; }
+        button:last-child { border-radius: 0 100px 100px 0; }
+        button:hover { background: alpha(currentColor, 0.08); }
+        button:checked {
+            background: @theme_selected_bg_color;
+            color: @theme_selected_fg_color;
+        }
+        button:checked:disabled {
+            background: alpha(currentColor, 0.18);
+            color: @insensitive_fg_color;
+            box-shadow: none;
+        }
+    """)
+    row = Gtk.Box(spacing=10)
+    row.add(Gtk.Label(label=name, xalign=0))
+    group = Gtk.Box(hexpand=True)
+    group.get_accessible().set_name(name)
+    group.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    row.add(group)
+    buttons = {}
+    previous = None
+    for key, label in choices.items():
+        button = Gtk.RadioButton.new_with_label_from_widget(previous, label)
+        button.set_mode(False)
+        button.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        group.pack_start(button, True, True, 0)
+        buttons[key] = button
+        previous = button
+    buttons[selected].set_active(True)
+
+    def read():
+        return next(key for key, button in buttons.items() if button.get_active())
+
+    return row, read
+
+
 def _appearance_controls(Gtk, values, seed, seed_label, *, title=None):
-    materials = Gtk.Grid(column_spacing=8, row_spacing=4 if title is not None else 6)
+    materials = Gtk.Grid(column_spacing=8, row_spacing=6)
     selectors = {}
 
-    def attach(index, label, widget):
-        caption = Gtk.Label(label=label, xalign=0)
-        if title is not None:
-            materials.attach(caption, index, 0, 1, 1)
-            materials.attach(widget, index, 1, 1, 1)
-        else:
-            materials.attach(caption, 0, index, 1, 1)
-            materials.attach(widget, 1, index, 1, 1)
-
+    seed_field = _seed_field(Gtk, seed, seed_label)
     if title is not None:
-        from gi.repository import Pango
         title.set_width_chars(14)
-        title.set_hexpand(True)
-        seed.set_width_chars(10)
-        attach(0, tr("Название плана", "Plan name"), title)
-        attach(1, seed_label, seed)
+        materials.attach(_entry_field(Gtk, title, tr("Название плана", "Plan name")), 0, 0, 1, 1)
+        materials.attach(seed_field, 1, 0, 1, 1)
     else:
         first = Gtk.Box(spacing=8)
-        seed.set_width_chars(8)
-        first.pack_start(seed, True, True, 0)
-        attach(0, seed_label, first)
+        first.add(seed_field)
+        materials.attach(first, 0, 0, 1, 1)
     for index, (option, (label, choices)) in enumerate(APPEARANCE_FIELDS.items()):
-        combo = Gtk.ComboBoxText(hexpand=option != "structure")
+        field, combo = _labeled_combo(Gtk, label)
         for key, caption in choices.items():
             combo.append(key, caption)
         combo.set_active_id(values[option] if values else next(iter(choices)))
-        combo.get_accessible().set_name(label)
         if title is not None:
-            # Keep long material names readable in the dropdown without widening the dialog.
-            combo.set_popup_fixed_width(False)
-            for renderer in combo.get_cells():
-                renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
-                if option == "wall":
-                    renderer.set_property("width-chars", 15)
-            attach(index+2, label, combo)
+            materials.attach(field, (index + 2) % 4, (index + 2) // 4, 1, 1)
         elif option == "structure":
-            first.pack_end(combo, False, False, 0)
+            first.pack_end(field, True, True, 0)
         else:
-            attach(index, label, combo)
+            materials.attach(field, 0, index, 1, 1)
         selectors[option] = combo
     selectors["wood"].set_tooltip_text(tr("Порода дерева для дверей, мебели и других деталей декора", "Wood for doors, furniture and decorations"))
     selectors["stairs"].set_tooltip_text(
@@ -14125,16 +14260,12 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                    lambda: move(anchor_key(current), None), "media-playlist-shuffle")
 
     def picker(label, options, value, callback):
-        line = Gtk.Box(spacing=6)
-        line.add(Gtk.Label(label=label, xalign=0))
-        combo = Gtk.ComboBoxText(hexpand=True)
+        field, combo = _labeled_combo(Gtk, label)
         for name in options.values():
             combo.append_text(name)
         combo.set_active(list(options).index(value))
-        combo.get_accessible().set_name(label)
         combo.connect("changed", lambda widget: callback(list(options)[widget.get_active()]))
-        line.add(combo)
-        details.add(line)
+        details.add(field)
 
     def restore_yards():
         nonlocal auto_yards
@@ -14539,10 +14670,8 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
     body = dialog.get_content_area()
     body.set_border_width(12)
     body.set_spacing(6)
-    title = Gtk.Entry(text=name, placeholder_text=tr("Название плана", "Plan name"))
-    title.get_accessible().set_name(tr("Название плана", "Plan name"))
-    plan_seed = Gtk.Entry(text=seed_text, placeholder_text=tr("Случайный", "Random"), hexpand=True)
-    plan_seed.get_accessible().set_name(tr("Сид плана", "Plan seed"))
+    title = Gtk.Entry(text=name)
+    plan_seed = Gtk.Entry(text=seed_text)
     controls, selectors = _appearance_controls(
         Gtk, appearance, plan_seed, tr("Сид плана", "Plan seed"), title=title)
     body.add(controls)
@@ -14646,39 +14775,57 @@ def run_gui() -> None:
     panel_3d.overlay.add_overlay(hint)
     panel.attach(Gtk.Label(label=tr("<b>Настройки</b>", "<b>Settings</b>"), use_markup=True, xalign=0), 0, 0, 2, 1)
 
-    world = Gtk.Entry(placeholder_text=tr("Выберите мир", "Select world"), hexpand=True)
+    world = Gtk.Entry()
     world.set_alignment(1.0)
     world.set_text(settings["world"])
     world.set_position(-1)
 
-    def slider_marks(slider, minimum, maximum):
-        slider.clear_marks()
-        step = 10 if maximum > 50 else 5
-        slider.add_mark(minimum, Gtk.PositionType.BOTTOM, None)
-        for value in range((minimum // step + 1) * step, maximum, step):
-            slider.add_mark(value, Gtk.PositionType.BOTTOM, None)
-        slider.add_mark(maximum, Gtk.PositionType.BOTTOM, None)
+    slider_style = Gtk.CssProvider()
+    slider_style.load_from_data(b"""
+        scale { padding: 0; }
+        scale trough {
+            min-height: 2.4em;
+            border: 1px solid alpha(currentColor, 0.26);
+            border-radius: 5px 0 0 5px;
+            background: alpha(currentColor, 0.03);
+            box-shadow: inset 0 -3px alpha(currentColor, 0.12);
+        }
+        scale highlight {
+            min-width: 6px;
+            background: alpha(@theme_selected_bg_color, 0.20);
+            border: none;
+            box-shadow: inset 0 -3px @theme_selected_bg_color;
+        }
+        scale:focus trough { border-color: @theme_selected_bg_color; }
+        scale:hover trough { background: alpha(currentColor, 0.08); }
+        scale slider {
+            min-width: 2px;
+            min-height: 2.4em;
+            margin: 0;
+            border: none;
+            border-radius: 2px;
+            background: linear-gradient(to top, @theme_selected_bg_color 6px, transparent 6px);
+            box-shadow: none;
+        }
+        scale:disabled highlight {
+            background: alpha(currentColor, 0.12);
+            box-shadow: inset 0 -3px alpha(currentColor, 0.3);
+        }
+        scale:disabled slider { background: transparent; }
+    """)
 
-    def integer_slider(name, minimum, maximum, initial):
-        slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, minimum, maximum, 1)
-        slider.set_digits(0)
-        slider.set_round_digits(0)
-        slider.set_value_pos(Gtk.PositionType.RIGHT)
-        slider.set_value(initial)
-        slider.get_accessible().set_name(name)
-        slider_marks(slider, minimum, maximum)
-        return slider
-
-    floors = integer_slider(tr("Этажей", "Floors"), 1, GUI_MAX_FLOORS, settings["floors"])
+    floor_row, floors, _ = _integer_slider(
+        Gtk, slider_style, tr("Этажей", "Floors"), 1, GUI_MAX_FLOORS, settings["floors"])
     floors.set_tooltip_text(
         tr("До {0} этажей при старте на Y=64. Выше выбирайте меньше этажей.", "Up to {0} floors at Y=64. Choose fewer floors at higher elevations.").format(GUI_MAX_FLOORS)
     )
-    rooms = integer_slider(tr("Минимум комнат", "Minimum rooms"), MAZE_MIN_ROOMS,
-                           gui_room_limit(settings["floors"]), settings["rooms"])
+    rooms_row, rooms, rooms_label = _integer_slider(
+        Gtk, slider_style, tr("Минимум комнат", "Minimum rooms"),
+        MAZE_MIN_ROOMS, gui_room_limit(settings["floors"]), settings["rooms"]
+    )
     rooms_hint = tr("Максимум зависит от числа этажей. Обязательные комнаты могут увеличить итоговое число.", "The maximum depends on the number of floors. Required rooms can increase the total.")
-    rooms_label = Gtk.Label(xalign=0)
     auto_seed = settings["seed"]
-    seed = Gtk.Entry(text=auto_seed, placeholder_text=tr("Случайный", "Random"))
+    seed = Gtk.Entry(text=auto_seed)
 
     confirmed_folder = None
 
@@ -14703,7 +14850,7 @@ def run_gui() -> None:
     browse.get_accessible().set_name(tr("Выбрать папку мира", "Select world folder"))
     browse.connect("clicked", choose_world)
     world_picker = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-    world_picker.add(world)
+    world_picker.add(_entry_field(Gtk, world, tr("Папка мира", "World folder")))
     world_picker.add(browse)
 
     mode = Gtk.Box(homogeneous=True)
@@ -14715,20 +14862,14 @@ def run_gui() -> None:
         button_icon(option, icon)
         mode.add(option)
     panel.attach(mode, 0, 3, 2, 1)
-    floor_label = Gtk.Label(label=tr("Этажей", "Floors"), xalign=0)
-    dimensions = Gtk.Grid(column_homogeneous=True, column_spacing=12)
-    for column, (label, slider) in enumerate(((floor_label, floors), (rooms_label, rooms))):
-        slider.set_hexpand(True)
-        dimensions.attach(label, column, 0, 1, 1)
-        dimensions.attach(slider, column, 1, 1, 1)
+    dimensions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+    dimensions.add(floor_row)
+    dimensions.add(rooms_row)
     panel.attach(dimensions, 0, 4, 2, 1)
     plan_bar = Gtk.Box(spacing=4)
-    selector = Gtk.ComboBoxText(hexpand=True)
+    plan_field, selector = _labeled_combo(Gtk, tr("План", "Plan"))
     selector.get_accessible().set_name(tr("Выбор плана", "Select plan"))
-    for cell in selector.get_cells():
-        cell.set_property("ellipsize", Pango.EllipsizeMode.END)
-        cell.set_property("max-width-chars", 15)
-    plan_bar.add(selector)
+    plan_bar.add(plan_field)
 
     def plan_button(icon, label):
         button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
@@ -14745,17 +14886,15 @@ def run_gui() -> None:
     panel.attach(plan_summary, 0, 5, 2, 1)
     plan_path = config_dir / "room-plan.json"
     room_plan = None
-    panel.attach(Gtk.Label(label=tr("Папка мира", "World folder"), xalign=0), 0, 1, 2, 1)
-    panel.attach(world_picker, 0, 2, 2, 1)
+    panel.attach(world_picker, 0, 1, 2, 1)
 
     stats_panel, populate_stats = _stats_table()
     tabs.append_page(stats_panel, Gtk.Label(label=tr("Статистика", "Statistics")))
     summary = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
-    fill_row = Gtk.Box(spacing=12)
-    fill_under = integer_slider(tr("Заполнять", "Fill"), 0, FILL_TO_GROUND, settings["fill_under"])
-    fill_under.connect("format-value", lambda _, value: (
-        tr("до земли", "to ground") if value == FILL_TO_GROUND else str(int(value))
-    ))
+    fill_row, fill_under, _ = _integer_slider(
+        Gtk, slider_style, tr("Заполнять", "Fill"), 0, FILL_TO_GROUND, settings["fill_under"],
+        upper_label=tr("до земли", "to ground"),
+    )
     fill_under.set_tooltip_text(
         tr(
             "Глубина заполнения пустот в блоках вниз от якоря. 0 — не заполнять. В режиме «до земли» опоры проходят "
@@ -14763,9 +14902,8 @@ def run_gui() -> None:
             "Fill depth in blocks below the anchor. Set to 0 to disable. “To ground” replaces grass and snow "
             "and extends supports to the seabed. Supports are built even without fill.")
     )
-    fill_row.pack_start(Gtk.Label(label=tr("Заполнять", "Fill"), xalign=0), False, False, 0)
-    fill_row.pack_end(fill_under, True, True, 0)
     materials, selectors = _appearance_controls(Gtk, settings, seed, "Seed")
+    seed_hint = seed.get_tooltip_text()
     auto_appearance = _appearance_values(selectors)
     plan_structures = settings["plan_structures"]
     panel.attach(materials, 0, 8, 2, 1)
@@ -14802,14 +14940,9 @@ def run_gui() -> None:
     monster_row.pack_end(monsters, False, False, 0)
     options.add(monster_row)
     monsters.set_active(settings["monsters"])
-    difficulty_row = Gtk.Box(spacing=12)
-    modes = tuple(DIFFICULTIES)
-    title = tr("Сложность", "Difficulty")
-    difficulty = integer_slider(title, 0, len(modes) - 1, modes.index(settings["difficulty"]))
-    difficulty.add_mark(1, Gtk.PositionType.BOTTOM, None)
-    difficulty.connect("format-value", lambda _, value: DIFFICULTIES[modes[round(value)]])
-    difficulty_row.pack_start(Gtk.Label(label=title), False, False, 0)
-    difficulty_row.pack_end(difficulty, True, True, 0)
+    difficulty_row, read_difficulty = _segmented_choice(
+        Gtk, tr("Сложность", "Difficulty"), DIFFICULTIES, settings["difficulty"]
+    )
     monsters.bind_property("active", difficulty_row, "sensitive", GObject.BindingFlags.SYNC_CREATE)
     options.add(difficulty_row)
     roof_exit.set_active(settings["roof_exit"])
@@ -14823,7 +14956,7 @@ def run_gui() -> None:
         levels = int(floors.get_value())
         count = int(rooms.get_value())
         rooms_label.set_text(
-            tr("Комнат · всего {0}", "Rooms · total {0}").format(_total_rooms(count, levels))
+            tr("Минимум комнат · всего {0}", "Minimum rooms · total {0}").format(_total_rooms(count, levels))
         )
         rooms.set_tooltip_text(
             f"{MAZE_MIN_ROOMS}–{gui_room_limit(levels)}. {rooms_hint}"
@@ -14876,7 +15009,7 @@ def run_gui() -> None:
                 for key, combo in selectors.items():
                     combo.set_active_id(auto_appearance[key])
         seed.set_tooltip_text(tr("Изменения действуют только на одну генерацию. Постоянный сид задаётся в редакторе плана.", "Changes apply to one build. Set the permanent seed in the plan editor.")
-                              if enabled and selected is not None else None)
+                              if enabled and selected is not None else seed_hint)
         dimensions.set_visible(not enabled)
         plan_bar.set_visible(enabled)
         plan_summary.set_visible(enabled)
@@ -14901,7 +15034,7 @@ def run_gui() -> None:
                 selector.set_active(0)
             else:
                 selector.set_active_id(selected)
-        selector.set_sensitive(bool(plans))
+        plan_field.set_sensitive(bool(plans))
         delete.set_sensitive(bool(plans))
         room_plan = None
         change_mode()
@@ -14984,7 +15117,6 @@ def run_gui() -> None:
         maximum = gui_room_limit(int(slider.get_value()))
         if maximum != rooms.get_adjustment().get_upper():
             rooms.set_range(MAZE_MIN_ROOMS, maximum)
-            slider_marks(rooms, MAZE_MIN_ROOMS, maximum)
         update_forecast()
 
     floors.connect("value-changed", update_room_limit)
@@ -15188,7 +15320,7 @@ def run_gui() -> None:
             depth = int(fill_under.get_value())
             command.extend(["--fill-under", "ground" if depth == FILL_TO_GROUND else str(depth)])
         if monsters.get_active():
-            command.extend(["--monsters", "--difficulty", modes[int(difficulty.get_value())]])
+            command.extend(["--monsters", "--difficulty", read_difficulty()])
         if not interior.get_active():
             command.append("--no-interior")
         if roof_row.get_sensitive() and roof_exit.get_active():
@@ -15263,7 +15395,7 @@ def run_gui() -> None:
                 "fill_under": int(fill_under.get_value()),
                 "interior": interior.get_active(),
                 "monsters": monsters.get_active(),
-                "difficulty": modes[int(difficulty.get_value())],
+                "difficulty": read_difficulty(),
                 "roof_exit": roof_exit.get_active(),
                 "highlights": panel_3d.get_highlights(),
             })

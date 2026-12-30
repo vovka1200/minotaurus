@@ -696,7 +696,7 @@ class ArmorLootTests(unittest.TestCase):
 
 
 class GuiSettingsTests(unittest.TestCase):
-    def test_save_selected_plan_before_generation(self):
+    def gui_modules(self):
         try:
             import gi
             gi.require_version("Gtk", "3.0")
@@ -707,12 +707,73 @@ class GuiSettingsTests(unittest.TestCase):
         if not Gtk.init_check()[0]:
             self.skipTest("Нужен дисплей")
 
-        def widgets(parent):
-            yield parent
-            if isinstance(parent, Gtk.Container):
-                for child in parent.get_children():
-                    yield from widgets(child)
+        return GLib, Gtk
 
+    def widgets(self, parent):
+        from gi.repository import Gtk
+
+        yield parent
+        if isinstance(parent, Gtk.Container):
+            for child in parent.get_children():
+                yield from self.widgets(child)
+
+    def test_inline_controls_follow_settings(self):
+        GLib, Gtk = self.gui_modules()
+        windows = []
+
+        def labels(control):
+            field = control.get_parent()
+            result = []
+            for child in field.get_children():
+                if isinstance(child, Gtk.Label):
+                    self.assertTrue(field.get_overlay_pass_through(child))
+                    result.append(child.get_text())
+            return result
+
+        def run():
+            root, = windows
+            try:
+                controls = {w.get_accessible().get_name(): w for w in self.widgets(root)
+                            if isinstance(w, (Gtk.ComboBoxText, Gtk.Scale, Gtk.Switch))}
+                entries = {w.get_accessible().get_name(): w for w in self.widgets(root)
+                           if isinstance(w, Gtk.Entry)}
+                floors = controls["Этажей"]
+                rooms = controls["Минимум комнат"]
+                floors.set_value(maze.GUI_MAX_FLOORS)
+                self.assertIn("Минимум комнат · всего 109", labels(rooms))
+                rooms.set_value(109)
+                floors.set_value(1)
+                self.assertEqual(entries["Минимум комнат"].get_text(), "30")
+                fill = controls["Заполнять"]
+                fill.set_value(maze.FILL_TO_GROUND)
+                self.assertEqual(entries["Заполнять"].get_text(), "до земли")
+                self.assertEqual(labels(controls["Тип"]), ["Тип"])
+                controls["Тип"].set_active_id("dungeon")
+                self.assertFalse(fill.is_sensitive())
+                modes = {w.get_label(): w for w in self.widgets(root)
+                         if isinstance(w, Gtk.RadioButton) and w.get_label() in maze.DIFFICULTIES.values()}
+                self.assertEqual(set(modes), set(maze.DIFFICULTIES.values()))
+                self.assertTrue(modes["Легко"].get_active())
+                self.assertFalse(modes["Сложно"].is_sensitive())
+                controls["Добавить монстров"].set_active(True)
+                self.assertTrue(modes["Сложно"].is_sensitive())
+                modes["Сложно"].clicked()
+                self.assertEqual([k for k, v in modes.items() if v.get_active()], ["Сложно"])
+                controls["Добавить монстров"].set_active(False)
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"):
+            path = Path(folder) / "minotaurus/settings.json"
+            maze._save_config(path, {"difficulty": "easy"})
+            maze.run_gui()
+            self.assertEqual(maze._load_gui_settings(path)["difficulty"], "hard")
+
+    def test_save_selected_plan_before_generation(self):
+        GLib, Gtk = self.gui_modules()
         name = "План 3"
         old = maze.SavedRoomPlan([[("bedroom", None, 1)]])
         new = maze.SavedRoomPlan([[("library", None, 1)], [("warehouse", None, 1)]],
@@ -725,7 +786,7 @@ class GuiSettingsTests(unittest.TestCase):
         def run():
             root, = windows
             try:
-                buttons = [w for w in widgets(root) if isinstance(w, Gtk.Button)]
+                buttons = [w for w in self.widgets(root) if isinstance(w, Gtk.Button)]
                 next(b for b in buttons if b.get_tooltip_text() == "Редактировать план").clicked()
                 next(b for b in buttons if b.get_label() == "Генерировать").clicked()
             finally:
@@ -740,6 +801,7 @@ class GuiSettingsTests(unittest.TestCase):
                 patch.object(maze, "_start_gui_build", side_effect=OSError) as start:
             config = Path(folder) / "minotaurus"
             maze._save_config(config / "settings.json", {"manual": True, "highlights": ["bedroom"],
+                                                        "monsters": True, "difficulty": "hard",
                                                         "plan_preview": {"highlights": ["library"]}})
             path = config / "room-plan.json"
             maze.save_room_plans(path, {name: old, "Другой": old}, name)
@@ -750,6 +812,7 @@ class GuiSettingsTests(unittest.TestCase):
             plans, selected = maze.load_room_plans(path)
             self.assertEqual((list(plans), selected), ([name, "Другой"], name))
             command, = start.call_args.args
+            self.assertEqual(command[command.index("--difficulty") + 1], "hard")
             self.assertEqual(json.loads(command[command.index("--room-plan") + 1]),
                              json.loads(json.dumps(new.floors)))
             for key in ("seed", *maze.APPEARANCE_FIELDS):

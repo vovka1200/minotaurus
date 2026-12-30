@@ -112,7 +112,9 @@ Select a floor to dim the others. The preview places labels outside rooms when s
 
 ## Design a floor plan
 
-In **Random** mode, the room slider sets a minimum for the whole maze. Required rooms can increase the final count. Leave the seed blank for a fresh result.
+In **Random** mode, the **Minimum rooms** slider shows your chosen minimum on the right and the total for the whole maze beside the label. Required rooms can increase the total.
+
+To set floors, minimum rooms or fill depth, drag the slider or type a number on the right and press **Enter**. Leave the seed blank for a fresh result.
 
 In **Plan** mode, click **+** to create a plan, the pencil to edit it or the trash icon to delete it. Give the plan a unique name. For example, to build a two-floor castle with a kitchen and a library, follow these steps.
 
@@ -158,7 +160,7 @@ With **Interior** enabled, include a warehouse before the first **Overgrown** co
 
 - **Castle** builds upwards. **Fill** sets the depth of masonry below the anchor. Set it to zero to keep only supports. The **to ground** setting after 32 (`--fill-under ground`) extends each foundation column down to terrain or the seabed, replacing grass and snow. In the preview, the foundation fades out over five blocks below the entrance anchor. Minecraft builds the foundation down to and including the entrance anchor level using `fill`, then extends each active column below the anchor by up to two blocks per tick. At odd depths the last pair may extend one block into the ground. `demaze` does not restore displaced soil. After `demaze`, wait for the foundation to disappear before replacing the datapack. **Roof exit** adds stairs where space permits.
 - **Dungeon** places the first floor at the entrance and each subsequent floor seven blocks lower. Leave five blocks below the lowest floor. **The beacon clears a one-block shaft up to Y=319.** Choose a site without buildings above it.
-- With **Add mobs** enabled, set **Difficulty** for the whole build with the slider or `--difficulty easy|normal|hard`. **Easy** makes every summoned mob lazy and gives the Minotaur one phase. **Normal** (default) keeps the usual traits and equipment. **Hard** doubles the Minotaur’s health to 400 HP. Equipped mobs get full iron or diamond armor and 2–3 enchanted items. Weapons are iron or diamond swords or axes. Pillagers keep crossbows and casters keep their attacks.
+- With **Add mobs** enabled, select **Easy**, **Normal** or **Hard** under **Difficulty** for the whole build, or use `--difficulty easy|normal|hard`. **Easy** makes every summoned mob lazy and gives the Minotaur one phase. **Normal** (default) keeps the usual traits and equipment. **Hard** doubles the Minotaur’s health to 400 HP. Equipped mobs get full iron or diamond armor and 2–3 enchanted items. Weapons are iron or diamond swords or axes. Pillagers keep crossbows and casters keep their attacks.
 - **Interior** controls furniture, loot, corridor details and courtyard plants. Turn it off to leave doorways open and keep the paths.
 - **Walls**, **Floor**, **Decor wood**, **Stair material** and **Decor color** customize building materials and furnishings. Plans retain their own appearance settings.
 
