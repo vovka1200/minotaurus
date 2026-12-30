@@ -966,6 +966,86 @@ class FloorEditorTests(unittest.TestCase):
             self.assertEqual(read()[0], [("library", None, 1), rows[1]])
             self.assertIn(maze.tr("Случайный", "Random"), model[library][2])
 
+    def test_resize_room_from_outline(self):
+        rows = [("library", (9, 7), 1), ("bedroom", None, 1)]
+        tree, view, read, button = self.editor(maze.DesignedPlan([rows], [{}], [], False))
+        from gi.repository import Gtk
+        resize = button(maze.tr("Изменить размер комнаты", "Resize room"))
+        self.assertIs(resize.get_parent(), view.overlay)
+        view.select((0, "0"))
+        self.assertTrue(resize.get_visible())
+        view.top_view()
+        with patch.object(Gtk.Menu, "popup_at_widget") as popup:
+            resize.clicked()
+            self.assertIs(popup.call_args.args[0], resize)
+        menu, = Gtk.Menu.get_for_attach_widget(resize)
+        self.assertEqual([item.get_label() for item in menu if item.get_active()], ["9 × 7"])
+        next(item for item in menu if item.get_label() == "5 × 5").activate()
+        menu.emit("selection-done")
+        self.assertEqual(read()[0][0], ("library", (5, 5), 1))
+        self.assertEqual(tree.get_model()[0, 0][2], "5 × 5  ▾")
+        self.assertEqual((view.yaw, view.pitch), (0, math.pi/2))
+        for key in ((0, "1"), (0, "entrance")):
+            view.select(key)
+            self.assertFalse(resize.get_visible())
+        tree.set_cursor((0,))
+        self.assertFalse(resize.get_visible())
+
+    def drag_size(self, view, action, dx, dz, expected):
+        button = next(b for b, name in view.room_buttons.items() if name == action)
+        self.assertTrue(button.get_visible())
+        fixed = "bottom" if action == "top" else "top"
+        corner = view.control_corners(view.corners)[fixed]
+        before = view.footprints[view.active]
+        view.scale = lambda *_: 16
+        project = view.plane_projection(600, 400, 16)
+        start = SimpleNamespace(button=1, x_root=250, y_root=150)
+        u, v = project(0, 0)
+        x, y = project(dx, dz)
+        end = SimpleNamespace(button=1, x_root=250+x-u, y_root=150+y-v)
+        with patch.object(button, "clicked") as click:
+            view.resize_press(button, start)
+            view.resize_drag(button, end)
+            size, cells = view.resize_preview
+            self.assertEqual(size, expected)
+            self.assertEqual(view.control_corners(view.corners)[fixed], corner)
+            self.assertEqual(view.footprints[view.active], before)
+            view.resize_release(button, end)
+            click.assert_not_called()
+        self.assertIsNone(view.resize_preview)
+        return cells
+
+    def test_drag_both_handles_snaps_to_library_sizes_after_rotation(self):
+        plan = maze.DesignedPlan([[("library", (7, 7), 1)]], [{}], [], False, facings=[{"0": "east"}])
+        _, view, read, _ = self.editor(plan)
+        view.select((0, "0"))
+        view.yaw, view.pitch = -0.3, 0.8
+        for action, dx, dz, size in (("top", 1.6, -0.4, (7, 9)), ("bottom", 2.2, 1.7, (9, 7))):
+            preview = self.drag_size(view, action, dx, dz, size)
+            self.assertEqual(view.footprints[view.active], preview)
+            self.assertEqual(read()[0][0][1], size)
+            self.assertEqual(read().positions[0]["0"], view.anchors[view.active])
+            self.assertEqual((view.yaw, view.pitch), (-0.3, 0.8))
+        view.yaw = -math.pi/2
+        preview = self.drag_size(view, "top", 2, 2, (11, 9))
+        self.assertEqual(view.footprints[view.active], preview)
+
+    def test_drag_warehouse_by_one_block_rejects_blocked_side(self):
+        pins = {"entrance": (-21, -13), "0": (-14, -23)}
+        rows = [("warehouse", (10, 7), 1)]
+        plan = maze.DesignedPlan([rows], [pins], [], False, facings=[{"0": "north"}])
+        _, view, read, _ = self.editor(plan, seed_text="3")
+        view.select((0, "0"))
+        view.top_view()
+        before = view.footprints[view.active]
+        self.drag_size(view, "bottom", 0, 1, (10, 8))
+        self.assertEqual(read()[0], rows)
+        self.assertEqual(read().positions[0], pins)
+        self.assertEqual(view.footprints[view.active], before)
+        preview = self.drag_size(view, "top", 0, -1, (10, 8))
+        self.assertEqual(read()[0][0][1], (10, 8))
+        self.assertEqual(view.footprints[view.active], preview)
+
     def test_blocked_warehouse_resize_keeps_preview_and_allows_retry(self):
         rows = [("warehouse", (10, 7), 1)]
         pins = {"entrance": (-21, -13), "0": (-14, -23)}
@@ -1268,22 +1348,25 @@ class FloorEditorTests(unittest.TestCase):
         x, z = view.anchors[key]
         right = button(maze.tr("Повернуть вправо на 90°", "Rotate right 90°"))
         left = button(maze.tr("Повернуть влево на 90°", "Rotate left 90°"))
-        for control in (left, right):
+        resize = button(maze.tr("Изменить размер комнаты", "Resize room"))
+        for control in (left, right, resize):
             self.assertIs(control.get_parent(), view.overlay)
             self.assertTrue(control.get_visible())
         button(maze.tr("Вид сверху", "Top view")).clicked()
         self.assertEqual((view.yaw, view.pitch), (0, math.pi/2))
         view.pivot = x, 0, z
-        view.scale = lambda *_: 6
+        view.scale = lambda *_: 12
         area = SimpleNamespace(get_allocated_width=lambda: 400, get_allocated_height=lambda: 300)
         for yaw, pitch, offset in ((0, math.pi/2, (0, 0)), (0.4, -0.8, (3, -2))):
             view.yaw, view.pitch = yaw, pitch
             view.offset = offset
-            project = view.plane_projection(400, 300, 6)
+            project = view.plane_projection(400, 300, 12)
             corners = [project(a+offset[0], b+offset[1]) for a, b in view.corners]
-            for control, (u, v) in ((left, min(corners)), (right, max(corners))):
+            free = set(corners) - {min(corners), max(corners)}
+            upper = min(free, key=lambda point: point[1])
+            for control, (u, v) in ((left, min(corners)), (right, max(corners)), (resize, upper)):
                 rect = SimpleNamespace()
-                view.position_turn_button(area, control, rect)
+                view.position_room_button(area, control, rect)
                 self.assertAlmostEqual(rect.x + rect.width/2, u, delta=0.5)
                 self.assertAlmostEqual(rect.y + rect.height/2, v, delta=0.5)
         view.offset = (0, 0)

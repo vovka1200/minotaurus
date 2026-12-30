@@ -10,8 +10,9 @@ from .maze_preview import MazeView
 
 class FloorView(MazeView):
     def __init__(self, area, select, move, monster_tooltip, preview_join):
-        self.turn_buttons = {}
+        self.room_buttons = {}
         self.corners = ()
+        self.resize_start = self.resize_options = self.resize_preview = None
         super().__init__(area, monster_tooltip)
         self.select = select
         self.move = move
@@ -48,8 +49,12 @@ class FloorView(MazeView):
         self.yaw, self.pitch = 0, math.pi/2
         self.redraw()
 
-    def add_rotation_controls(self, overlay, rotate):
-        from gi.repository import Gtk
+    def add_room_controls(self, overlay, rotate, size_menu, resize_shapes, apply_resize):
+        from gi.repository import Gdk, Gtk
+
+        self.resize_shapes = resize_shapes
+        self.apply_resize = apply_resize
+        title_size = tr("Изменить размер комнаты", "Resize room")
 
         self.overlay = overlay
         style = Gtk.CssProvider()
@@ -58,46 +63,143 @@ class FloorView(MazeView):
                      background: #103341; color: white; border: 2px solid #21e5ef; }
             button:hover, button:focus { background: #006d79; border-color: white; }
         """)
-        for step, icon, title in (
-            (-1, "object-rotate-left-symbolic", tr("Повернуть влево на 90°", "Rotate left 90°")),
-            (1, "object-rotate-right-symbolic", tr("Повернуть вправо на 90°", "Rotate right 90°")),
+        for action, icon, title, callback in (
+            ("left", "object-rotate-left-symbolic", tr("Повернуть влево на 90°", "Rotate left 90°"),
+             lambda _: rotate(-1)),
+            ("right", "object-rotate-right-symbolic", tr("Повернуть вправо на 90°", "Rotate right 90°"),
+             lambda _: rotate(1)),
+            ("top", "view-fullscreen-symbolic", title_size, size_menu),
+            ("bottom", "view-fullscreen-symbolic", title_size, size_menu),
         ):
             button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
             button.set_no_show_all(True)
             button.set_tooltip_text(title)
             button.get_accessible().set_name(title)
             button.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-            button.connect("clicked", lambda _, turn=step: rotate(turn))
-            self.turn_buttons[button] = step
+            button.connect("clicked", callback)
+            if action in ("top", "bottom"):
+                button.add_events(Gdk.EventMask.POINTER_MOTION_MASK)
+                button.connect("button-press-event", self.resize_press)
+                button.connect("motion-notify-event", self.resize_drag)
+                button.connect("button-release-event", self.resize_release)
+                button.connect("grab-broken-event", self.cancel_resize)
+            self.room_buttons[button] = action
             overlay.add_overlay(button)
-        overlay.connect("get-child-position", self.position_turn_button)
+        overlay.connect("get-child-position", self.position_room_button)
 
-    def set_active(self, key):
+    @staticmethod
+    def outer_corners(cells):
+        # Use real outer corners even for L-shaped yards and kitchens with pantries.
+        return [(x+a/2, z+b/2) for x, z in cells for a in (-1, 1) for b in (-1, 1)
+                if (x+a, z) not in cells and (x, z+b) not in cells]
+
+    def control_corners(self, corners):
+        project = self.plane_projection(0, 0, 1)
+
+        def screen(point):
+            # At quarter turns, tiny rounding errors can swap handles after translation.
+            u, v = project(*point)
+            return round(u, 9), round(v, 9)
+
+        ordered = sorted(corners, key=screen)
+        free = sorted(ordered[1:-1], key=lambda point: screen(point)[1])
+        return dict(left=ordered[0], right=ordered[-1], top=free[0], bottom=free[-1])
+
+    def set_active(self, key, *, resizable=False):
         self.active = key
-        self.corners = ()
-        if key in self.anchors:
-            # Use real outer corners even for L-shaped yards and kitchens with pantries.
-            cells = self.footprints[key]
-            self.corners = [(x+a/2, z+b/2) for x, z in cells for a in (-1, 1) for b in (-1, 1)
-                            if (x+a, z) not in cells and (x, z+b) not in cells]
-        for button in self.turn_buttons:
-            button.set_visible(bool(self.corners))
+        self.resize_start = self.resize_options = self.resize_preview = None
+        self.corners = self.outer_corners(self.footprints[key]) if key in self.anchors else ()
+        for button, action in self.room_buttons.items():
+            button.set_visible(bool(self.corners) and (action in ("left", "right") or resizable))
         self.redraw()
+
+    def resize_press(self, button, event):
+        if event.button != 1:
+            return False
+        # The button moves with the outline, so measure the drag in screen coordinates.
+        self.resize_start = event.x_root, event.y_root
+        self.resize_options = None
+        return True
+
+    def resize_targets(self, action):
+        fixed = "bottom" if action == "top" else "top"
+        current = self.control_corners(self.corners)
+        x, z = current[action]
+        fx, fz = current[fixed]
+        targets = {}
+        for size, cells in self.resize_shapes():
+            corners = self.control_corners(self.outer_corners(cells))
+            # Translate each permitted shape so the opposite handle stays put.
+            dx, dz = int(fx-corners[fixed][0]), int(fz-corners[fixed][1])
+            a, b = corners[action]
+            shifted = {(u+dx, v+dz) for u, v in cells}
+            targets[a+dx-x, b+dz-z] = size, shifted
+        return targets
+
+    def resize_drag(self, button, event):
+        if self.resize_start is None:
+            return False
+        x, y = self.resize_start
+        du, dv = event.x_root-x, event.y_root-y
+        scale = self.scale(self.overlay.get_allocated_width(), self.overlay.get_allocated_height())
+        if self.resize_options is None:
+            # One legal step can be smaller than GTK's usual drag threshold.
+            if max(abs(du), abs(dv)) < min(4, max(2, scale/2)):
+                return True
+            self.resize_options = self.resize_targets(self.room_buttons[button])
+        if self.resize_options and scale and abs(self.pitch) >= math.radians(1):
+            delta = self.floor_delta(du/scale, dv/scale)
+            nearest = min(self.resize_options, key=lambda point: math.dist(point, delta))
+            preview = self.resize_options[nearest]
+            if preview is not self.resize_preview:
+                self.resize_preview = preview
+                self.corners = self.outer_corners(preview[1])
+                self.redraw()
+        return True
+
+    def cancel_resize(self, *_):
+        if self.resize_start is None:
+            return
+        self.resize_start = self.resize_options = self.resize_preview = None
+        self.corners = self.outer_corners(self.footprints[self.active])
+        self.redraw()
+
+    def resize_release(self, button, event):
+        if event.button != 1 or self.resize_start is None:
+            return False
+        self.resize_drag(button, event)
+        click = self.resize_options is None
+        preview = self.resize_preview
+        self.cancel_resize()
+        if click:
+            button.clicked()
+        elif preview and preview[1] != self.footprints[self.active]:
+            self.apply_resize(*preview)
+        return True
 
     def redraw(self, area=None):
         super().redraw(area)
-        if self.turn_buttons and self.corners:
+        if self.room_buttons and self.corners:
             self.overlay.queue_allocate()
 
-    def position_turn_button(self, overlay, button, rect):
-        if button not in self.turn_buttons or not self.corners:
+    def position_room_button(self, overlay, button, rect):
+        if button not in self.room_buttons or not self.corners:
             return False
         width, height = overlay.get_allocated_width(), overlay.get_allocated_height()
         project = self.plane_projection(width, height, self.scale(width, height))
         dx, dz = self.offset
-        corners = [project(x+dx, z+dz) for x, z in self.corners]
-        u, v = min(corners) if self.turn_buttons[button] < 0 else max(corners)
+        corners = self.control_corners(self.corners)
         size = button.get_preferred_size()[1]
+        action = self.room_buttons[button]
+        a, b = corners[action]
+        u, v = project(a+dx, b+dz)
+        if action in ("top", "bottom"):
+            # Keep the rotation arrows clickable when zoomed out.
+            for side in ("left", "right"):
+                a, b = corners[side]
+                x, y = project(a+dx, b+dz)
+                if abs(u-x) < size.width and abs(v-y) < size.height:
+                    v = y + (size.height+2) * (-1 if action == "top" else 1)
         rect.width, rect.height = size.width, size.height
         rect.x = round(u-size.width/2)
         rect.y = round(v-size.height/2)
@@ -234,7 +336,7 @@ class FloorView(MazeView):
 
     def draw_labels(self, area, cr):
         self.marker_hits.clear()
-        cells = self.footprints.get(self.active)
+        cells = self.resize_preview[1] if self.resize_preview else self.footprints.get(self.active)
         if cells:
             width, height = area.get_allocated_width(), area.get_allocated_height()
             project = self.plane_projection(width, height, self.scale(width, height))
@@ -253,3 +355,18 @@ class FloorView(MazeView):
             cr.stroke()
             cr.restore()
         super().draw_labels(area, cr)
+        if self.resize_preview:
+            w, h = self.resize_preview[0]
+            text = f"{w} × {h}"
+            u, v = project(*self.anchors[self.active])
+            cr.save()
+            cr.select_font_face("Sans", 0, 1)
+            cr.set_font_size(15)
+            cr.move_to(u-cr.text_extents(text)[2]/2, v+5)
+            cr.text_path(text)
+            cr.set_source_rgb(0.06, 0.2, 0.25)
+            cr.set_line_width(4)
+            cr.stroke_preserve()
+            cr.set_source_rgb(1, 1, 1)
+            cr.fill()
+            cr.restore()

@@ -8780,10 +8780,9 @@ def _plan_payload(plan):
     return plan
 
 
-def _design_group(kind, size, rng, color, pantry, final, treasury, passages=None):
-    """Build at the origin first so even asymmetric rooms can be packed by their bounds."""
+def _design_dimensions(kind, size, rng):
     face = rng.choice(DIR_ORDER)
-    side = living = None
+    side = None
     if kind in MAZE_COURTYARD_TYPES:
         length, width, side = rng.choice([
             option for option in courtyard_options(kind)
@@ -8793,6 +8792,13 @@ def _design_group(kind, size, rng, color, pantry, final, treasury, passages=None
         width, length = size or rng.choice(ROOM_SIZES[kind])
     else:
         width = length = None
+    return face, length, width, side
+
+
+def _design_group(kind, size, rng, color, pantry, final, treasury, passages=None):
+    """Build at the origin first so even asymmetric rooms can be packed by their bounds."""
+    face, length, width, side = _design_dimensions(kind, size, rng)
+    living = None
     if kind == COURTYARD2_FUNCTION_NAME:
         # Keep all four possible doorways available for editing, including
         # the ones omitted by the seeded layout.
@@ -13061,7 +13067,10 @@ def _window_header(root, ui):
                 "Наведите указатель на значок, чтобы увидеть название команды.\n\n"
                 "Выберите этаж в дереве. Нажмите «Добавить комнату» и выберите тип комнаты или двора. "
                 "После добавления тип изменить нельзя. Если справа есть стрелка ▾, нажмите на размер "
-                "и выберите ширину и длину или «Случайный». Если для комнаты или коридоров мало места, "
+                "и выберите ширину и длину или «Случайный». На рамке выбранной комнаты потяните мышью "
+                "за любую из двух кнопок с диагональными стрелками. Рамка меняется с допустимым шагом. "
+                "Отпустите кнопку мыши, чтобы применить размер и закрепить комнату. Щелчок открывает меню "
+                "размеров. Если для комнаты или коридоров мало места, "
                 "редактор оставит прежний размер и превью и покажет причину.\n\n"
                 "Перетащите комнату, лестницу или подпись входа и выхода. "
                 "Под деревом в разделе «Проходы» отметьте нужные двери комнаты или двора. "
@@ -13091,7 +13100,9 @@ def _window_header(root, ui):
                 "Hover over an icon to see its command name.\n\n"
                 "Select a floor in the tree. Click Add room and choose a room or courtyard type. "
                 "The type is fixed once added. If you see ▾ on the right, click the size to choose "
-                "dimensions or Random. If there is too little space for the room or its corridors, "
+                "dimensions or Random. Drag either diagonal arrow on the room outline to snap to available "
+                "sizes. Release to apply the size and pin the room. Click either arrow to open the size menu. "
+                "If there is too little space for the room or its corridors, "
                 "the editor keeps the previous size and preview and explains why.\n\n"
                 "Drag a room, staircase, entrance label or exit label to pin it. "
                 "Under Passages, choose which doors of the selected room or courtyard to keep open. "
@@ -14206,7 +14217,6 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     view = FloorView(area, select_model, move, _monster_tooltip, preview_join)
     panel_3d = PreviewPanel(right, view, single_floor=True, **(preview_settings or {}))
     panel_3d.overlay.set_size_request(320, 220)
-    view.add_rotation_controls(panel_3d.overlay, rotate)
 
     def tool_button(title, icon, action=None):
         widget = button_icon(Gtk.MenuButton() if action is None else Gtk.Button(), icon)
@@ -14408,7 +14418,49 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     def size_label(size):
         return f"{size[0]} × {size[1]}" if size else tr("Случайный", "Random")
 
-    def open_sizes(tree, path, column):
+    def resize_shapes():
+        level, key = view.active
+        placed = next(r for r in layout[shown] if r.get("design_key") == view.active)
+        kind = placed["type"]
+        actual = placed["width"], placed["length"]
+        if kind in MAZE_COURTYARD_TYPES:
+            actual = tuple(sorted(actual))
+        yield actual, placed["footprint"]
+        try:
+            value = number()
+        except ValueError as error:
+            status.set_text(str(error))
+            return
+        for size in ROOM_SIZES[kind]:
+            if size == actual:
+                continue
+            # Reproduce the seeded orientation and handedness of asymmetric courtyards.
+            rng = random.Random(f"{value}:{level}:{key}:{kind}")
+            _, length, width, side = _design_dimensions(kind, size, rng)
+            shape = _room_geometry(kind, placed["face"], (0, 0), length, width, side)
+            yield size, shape["footprint"]
+
+    def change_size(node, size, cells=None, *, fit=False):
+        nonlocal layout
+        room = floors[node[0]][int(node[1])]
+        if room.size == size:
+            return
+        previous = room.size, room.position
+        room.size = size
+        if cells is not None:
+            x0, z0, x1, z1 = _maze_bounds([{"footprint": cells}])
+            room.position = (x0+x1)//2, (z0+z1)//2
+        try:
+            layout = geometry(read())
+        except ValueError as error:
+            room.size, room.position = previous
+            status.set_text(tr("Размер не изменён. {0}", "Size unchanged. {0}").format(error))
+            return
+        if cells is not None:
+            room.saved_position = None
+        rebuild(node, calculate=False, fit=fit)
+
+    def open_sizes(tree, path, column, button=None):
         node = store[path][1]
         if len(node) != 2 or not node[1].isdigit():
             return False
@@ -14418,31 +14470,32 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             return False
 
         def choose(_, size):
-            nonlocal layout
-            if room.size == size:
-                return
-            previous = room.size
-            room.size = size
-            try:
-                layout = geometry(read())
-            except ValueError as error:
-                room.size = previous
-                status.set_text(tr("Размер не изменён. {0}", "Size unchanged. {0}").format(error))
-                return
-            rebuild(node, calculate=False)
+            change_size(node, size, fit=button is None)
 
-        tree.set_cursor(path)
+        if button is None:
+            tree.set_cursor(path)
         menu = Gtk.Menu()
-        menu.attach_to_widget(tree)
+        menu.attach_to_widget(button or tree)
         menu.connect("selection-done", lambda widget: widget.destroy())
         for size in [None, *sizes]:
             item = Gtk.CheckMenuItem(label=size_label(size), draw_as_radio=True, active=size == room.size)
             item.connect("activate", choose, size)
             menu.append(item)
         menu.show_all()
-        menu.popup_at_rect(tree.get_bin_window(), tree.get_cell_area(path, column),
-                           Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, Gtk.get_current_event())
+        if button is None:
+            menu.popup_at_rect(tree.get_bin_window(), tree.get_cell_area(path, column),
+                               Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, Gtk.get_current_event())
+        else:
+            menu.popup_at_widget(button, Gdk.Gravity.SOUTH, Gdk.Gravity.NORTH, Gtk.get_current_event())
         return True
+
+    def resize_room(button):
+        open_sizes(tree, paths[current[:2]], column, button)
+
+    def apply_resize(size, cells):
+        change_size(view.active, size, cells)
+
+    view.add_room_controls(panel_3d.overlay, rotate, resize_room, resize_shapes, apply_resize)
 
     def click_item(tree, event):
         if event.button != 1 or event.type != Gdk.EventType.BUTTON_PRESS:
@@ -14701,7 +14754,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         display = len(floors)-1 if room and room.kind == MINOTAUR_YARD else level
         if refresh or shown != display:
             render(display, fit)
-        view.set_active(key)
+        view.set_active(key, resizable=room is not None and len(ROOM_SIZES[room.kind]) > 1)
         show_caption(key)
 
     def show_caption(key, point=None):

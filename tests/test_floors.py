@@ -2379,7 +2379,7 @@ class PreviewTests(unittest.TestCase):
         blocks = surface_blocks(commands, "", [("warehouse", -9, -3, cells)], inside=inside)
         view = FloorView.__new__(FloorView)
         view.area = Mock()
-        view.turn_buttons = {}
+        view.room_buttons = {}
         passages = {"warehouse": [(0, (2, -6.5, 0), (0, -1), "entrance"),
                                   (0, (1.5, -6.5, 4), (0, 1), "exit")]}
         view.set_prepared(view.prepare_blocks(blocks), sections=view.prepare_sections(inside), passages=passages)
