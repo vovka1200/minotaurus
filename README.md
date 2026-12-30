@@ -127,7 +127,7 @@ The first four buttons above the tree add a floor, room, staircase or mob. **Cop
 To build a two-floor castle with a kitchen and a library, follow these steps.
 
 1. Select the first floor in the tree. Click **Add room** and choose **Kitchen** from the menu. The room type is fixed once added. Add a pantry on the same floor. Each pantry needs its own kitchen.
-2. Click **Add floor** and add a library there. In the tree, click **Random ▾** to the right of the library name to choose its dimensions. You can also select the row and press **Enter**. Rooms with a fixed size have no arrow.
+2. Click **Add floor** and add a library there. In the tree, click **Random ▾** to the right of the library name to choose its dimensions. You can also select the row and press **Enter**. Rooms with a fixed size have no arrow. If there is too little space for the room or its corridors, the editor keeps the previous size and preview and explains why.
 3. Add a garden courtyard or a fountain. Once you add a courtyard manually, the generator uses only the courtyards you specify.
 4. Select a room, click **Add mob** and choose a mob type from the menu. The type is fixed once added. Expand the mob to edit its weapons, armor, attacks and trait. Enable **Add mobs** on the main panel. Bedrooms do not summon mobs. Natural spawning still follows Minecraft rules.
 5. Choose materials, set a plan seed, save and generate. Changing the seed on the main panel affects one build. Edit the plan to change its saved seed.

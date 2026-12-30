@@ -966,6 +966,34 @@ class FloorEditorTests(unittest.TestCase):
             self.assertEqual(read()[0], [("library", None, 1), rows[1]])
             self.assertIn(maze.tr("Случайный", "Random"), model[library][2])
 
+    def test_blocked_warehouse_resize_keeps_preview_and_allows_retry(self):
+        rows = [("warehouse", (10, 7), 1)]
+        pins = {"entrance": (-21, -13), "0": (-14, -23)}
+        plan = maze.DesignedPlan([rows], [pins], [], False, facings=[{"0": "north"}])
+        tree, view, read, _ = self.editor(plan, seed_text="3")
+        from gi.repository import Gtk
+        self.show_tree(tree)
+        path = Gtk.TreePath((0, 0))
+        key = (0, "0")
+
+        def resize(label):
+            with patch.object(Gtk.Menu, "popup_at_rect"):
+                tree.row_activated(path, tree.get_column(0))
+            menu, = Gtk.Menu.get_for_attach_widget(tree)
+            next(item for item in menu if item.get_label() == label).activate()
+            menu.emit("selection-done")
+
+        before = view.footprints[key].copy()
+        # Extending the warehouse leaves too little room for the entrance junction.
+        resize("10 × 8")
+        self.assertEqual(view.footprints[key], before)
+        self.assertEqual(view.active, key)
+        self.assertEqual(tree.get_model()[path][2], "10 × 7  ▾")
+        self.assertEqual(read()[0], rows)
+        resize("8 × 7")
+        self.assertNotEqual(view.footprints[key], before)
+        self.assertEqual(read()[0], [("warehouse", (8, 7), 1)])
+
     def test_plan_tree_toolbar_uses_distinct_icons_in_one_row(self):
         tree, _, _, button = self.editor(self.plan())
         from gi.repository import Gtk

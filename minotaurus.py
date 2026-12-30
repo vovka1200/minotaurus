@@ -13061,7 +13061,8 @@ def _window_header(root, ui):
                 "Наведите указатель на значок, чтобы увидеть название команды.\n\n"
                 "Выберите этаж в дереве. Нажмите «Добавить комнату» и выберите тип комнаты или двора. "
                 "После добавления тип изменить нельзя. Если справа есть стрелка ▾, нажмите на размер "
-                "и выберите ширину и длину или «Случайный».\n\n"
+                "и выберите ширину и длину или «Случайный». Если для комнаты или коридоров мало места, "
+                "редактор оставит прежний размер и превью и покажет причину.\n\n"
                 "Перетащите комнату, лестницу или подпись входа и выхода. "
                 "Под деревом в разделе «Проходы» отметьте нужные двери комнаты или двора. "
                 "Последний проход закрыть нельзя. При повороте двери поворачиваются вместе с помещением. "
@@ -13090,7 +13091,8 @@ def _window_header(root, ui):
                 "Hover over an icon to see its command name.\n\n"
                 "Select a floor in the tree. Click Add room and choose a room or courtyard type. "
                 "The type is fixed once added. If you see ▾ on the right, click the size to choose "
-                "dimensions or Random.\n\n"
+                "dimensions or Random. If there is too little space for the room or its corridors, "
+                "the editor keeps the previous size and preview and explains why.\n\n"
                 "Drag a room, staircase, entrance label or exit label to pin it. "
                 "Under Passages, choose which doors of the selected room or courtyard to keep open. "
                 "At least one must stay open. The doors rotate with the room. "
@@ -14416,9 +14418,18 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             return False
 
         def choose(_, size):
-            if room.size != size:
-                room.size = size
-                rebuild(node)
+            nonlocal layout
+            if room.size == size:
+                return
+            previous = room.size
+            room.size = size
+            try:
+                layout = geometry(read())
+            except ValueError as error:
+                room.size = previous
+                status.set_text(tr("Размер не изменён. {0}", "Size unchanged. {0}").format(error))
+                return
+            rebuild(node, calculate=False)
 
         tree.set_cursor(path)
         menu = Gtk.Menu()
@@ -14817,7 +14828,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 target = target[:-1]
             reveal(target)
             tree.expand_row(paths[target], False)
-        selected(selection, refresh=calculate or not fit, fit=fit)
+        selected(selection, refresh=True, fit=fit)
 
     pending = None
 
