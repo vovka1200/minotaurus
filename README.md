@@ -14,7 +14,7 @@
 
 # Minotaurus 0.15
 
-**Generate a multi-floor castle or dungeon for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
+**Generate a multi-floor castle, desert palace or dungeon for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
 
 **[Download the generator (ZIP)](https://github.com/vovka1200/minotaurus/archive/refs/heads/main.zip)** · [Windows](#windows-x64) · [Linux](#linux) · [First maze](#build-your-first-maze) · [Command line](#command-line)
 
@@ -22,7 +22,7 @@
 | --- | --- |
 | Generate a maze from a seed or design each floor by hand | [Plan editor](#design-a-floor-plan) |
 | Locate traps, explore courtyards and inspect chest contents | [3D preview and statistics](#explore-the-preview) |
-| Choose materials, furnish rooms and place monsters | [Castle and dungeon settings](#castle-and-dungeon-settings) |
+| Choose materials, furnish rooms and place monsters | [Castle, palace and dungeon settings](#castle-palace-and-dungeon-settings) |
 | Build a whole maze or try a single library, courtyard or staircase | [Minecraft commands](#datapack-functions) |
 
 [Troubleshooting](#troubleshooting) · [Development](#development) · [Release notes](#release-notes)
@@ -182,8 +182,9 @@ After a move or rotation the editor routes corridors around rooms and may reposi
 
 With **Interior** enabled, include a warehouse before the first **Overgrown** courtyard and between consecutive Overgrown courtyards. A warehouse on an earlier floor also works. Look for the return trapdoor in a warehouse beyond the courtyard. If none is reachable, check the treasury. If you remove the treasury, include a warehouse for the return trip.
 
-### Castle and dungeon settings
+### Castle, palace and dungeon settings
 
+- **Desert Palace** (`--structure palace`) uses the castle layout with smooth sandstone walls framed by regular sandstone. Rooms have jungle plank floors. Passage arches and corridor floors use cut sandstone. Sand replaces gravel in the courtyards. The Minotaur’s maze uses chiseled sandstone wherever the castle has cracked stone bricks. Each exposed roof corner has a block flanked by two stairs. Free roofs at least 9×9 blocks across have round domes up to two blocks high. Sandstone stairs and slabs smooth the outer slope, and upside-down stairs round the ceiling inside. The treasury keeps its beacon mechanism under the dome.
 - **Castle** builds upwards. Stone brick and cobblestone walls grow patches of moss, mostly in corners and along the bottom of each floor. **Fill** sets the depth of masonry below the anchor. Set it to zero to keep only supports. The **to ground** setting after 32 (`--fill-under ground`) extends each foundation column down to terrain or the seabed, replacing grass and snow. In the preview, the foundation fades out over five blocks below the entrance anchor. Minecraft builds the foundation down to and including the entrance anchor level using `fill`, then extends each active column below the anchor by up to two blocks per tick. At odd depths the last pair may extend one block into the ground. `demaze` does not restore displaced soil. After `demaze`, wait for the foundation to disappear before replacing the datapack. **Roof exit** adds stairs where space permits.
 - **Dungeon** places the first floor at the entrance and each subsequent floor seven blocks lower. Leave five blocks below the lowest floor. **The beacon clears a one-block shaft up to Y=319.** Choose a site without buildings above it.
 - With **Add mobs** enabled, select **Easy**, **Normal** or **Hard** under **Difficulty** for the whole build, or use `--difficulty easy|normal|hard`. **Easy** makes every summoned mob lazy and gives the Minotaur one phase. **Normal** (default) keeps the usual traits and equipment. **Hard** doubles the Minotaur’s health to 400 HP. Equipped mobs get full iron or diamond armor and 2–3 enchanted items. Weapons are iron or diamond swords or axes. Pillagers keep crossbows and casters keep their attacks.
@@ -208,7 +209,7 @@ python3 minotaurus.py --wall spruce_planks --floor-block birch_planks --wood che
 python3 minotaurus.py --world "$HOME/.minecraft/saves/Test World" --seed 42
 ```
 
-Use `--no-interior` to omit furnishings, `--stairs` to set the indoor stair material and `--fill-under N` to fill gaps below a castle. Run `python3 minotaurus.py --help` for the full option list. Console help is in Russian.
+Use `--no-interior` to omit furnishings, `--stairs` to set the indoor stair material and `--fill-under N` to fill gaps below a castle or palace. Run `python3 minotaurus.py --help` for the full option list. Console help is in Russian.
 
 ## Datapack functions
 
@@ -230,7 +231,7 @@ The public maze functions select a rotation from the player's facing direction. 
 - **The world picker warns about a missing file.** Select the world folder itself, one level above `datapacks`. Check for `level.dat`.
 - **The generator cannot align floors or place rooms.** Click **Continue** to try more layouts while keeping successful ones. If the search stalls, change the seed or reduce the number of rooms on the affected floors.
 - **The operation estimate exceeds the limit.** Check both `maze` and `demaze`. Minecraft may interrupt a function above 65,536 operations at the default limit. Set a seed, set **Fill** to zero and generate again. Reduce rooms or floors if necessary.
-- **The maze exceeds world height.** Start lower for a castle or higher for a dungeon. Allow seven blocks per additional floor and check the available space before building.
+- **The maze exceeds world height.** Start lower for a castle or palace, or higher for a dungeon. Allow seven blocks per additional floor and check the available space before building.
 
 ## Development
 

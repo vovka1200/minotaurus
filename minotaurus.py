@@ -3665,7 +3665,7 @@ def kitchen_structure_commands(
 
 def pantry_structure_commands(
     face: str, origin: tuple[int, int], layout: dict, entity_tag: str | None = None,
-    *, interior: bool = True,
+    *, interior: bool = True, palace=False,
 ) -> list[str]:
     p = lambda f, u, r: rel(face, f, u, r, origin)
     corner = layout["corner"]
@@ -3683,6 +3683,8 @@ def pantry_structure_commands(
         f"setblock {p(0, 1, -corner)} minecraft:oak_button[face=wall,facing={OPPOSITE_DIRECTIONS[face]}]",
         f"setblock {p(2, 0, 0)} minecraft:oak_pressure_plate[powered=false]",
     ]
+    if palace:
+        commands.append(f"fill {p(3, -1, -1)} {p(5, -1, 1)} minecraft:jungle_planks")
     if not interior:
         return commands
     commands += [
@@ -3717,6 +3719,7 @@ def pantry_structure_commands(
 def generate_kitchen_commands(
     seed: int | None = None,
     face: str = "east",
+    *, palace=False,
 ) -> list[str]:
     """Возвращает строки функции minotaurus:kitchen."""
     rng = random.Random(seed) if seed is not None else random.Random()
@@ -3733,7 +3736,7 @@ def generate_kitchen_commands(
     commands += kitchen_structure_commands(face, (0, 0), rooms[0]["kitchen"])
     if len(rooms) > 1:
         pantry = rooms[1]
-        commands += pantry_structure_commands(pantry["face"], pantry["origin"], pantry["pantry"])
+        commands += pantry_structure_commands(pantry["face"], pantry["origin"], pantry["pantry"], palace=palace)
     return commands
 
 
@@ -3931,7 +3934,7 @@ def roll_forge_layout(rng: random.Random, flag_color: str | None = None) -> dict
 
 def forge_structure_commands(
     face: str, origin: tuple[int, int], layout: dict, entity_tag: str | None = None,
-    *, interior: bool = True,
+    *, interior: bool = True, palace=False,
 ) -> list[str]:
     p = lambda f, u, r: rel(face, f, u, r, origin)
     commands = [
@@ -3941,6 +3944,8 @@ def forge_structure_commands(
         f"setblock {p(1, 0, 0)} minecraft:oak_door[half=lower,facing={face}]",
         f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={face}]",
     ]
+    if palace:
+        commands.append(f"fill {p(2, -1, -4)} {p(10, -1, 4)} minecraft:jungle_planks")
     for r in (-5, 5):
         commands += wall_openings(face, origin, 2, r, 9, y=4)
     commands += wall_openings(face, origin, 11, -4, 9, across=True, y=4)
@@ -4252,7 +4257,7 @@ def _copper_lock_tick_commands():
     ]
 
 
-def treasury_structure_commands(face, origin, layout, *, interior=True):
+def treasury_structure_commands(face, origin, layout, *, interior=True, palace=False):
     """Зал 13×13×6 с железной облицовкой внутри обычной оболочки."""
     p = lambda f, y, r: rel(face, f, y, r, origin)
     commands = [
@@ -4265,6 +4270,8 @@ def treasury_structure_commands(face, origin, layout, *, interior=True):
         f"setblock {p(3, -1, -1)} minecraft:waxed_cut_copper_stairs[facing={RIGHT_DIRECTIONS[face]},shape=outer_right]",
         f"setblock {p(3, -1, 1)} minecraft:waxed_cut_copper_stairs[facing={LEFT_DIRECTIONS[face]},shape=outer_left]",
     ]
+    if palace:
+        commands.append(f"fill {p(3, -2, -6)} {p(15, -2, 6)} minecraft:jungle_planks")
     if not interior:
         return commands
     commands += _copper_door(p, (1, 0), face, (1, 0))
@@ -8036,8 +8043,8 @@ def _without_windows(commands, kind):
                      and " minecraft:stone_brick_stairs[half=top,facing=" in line)]
 
 
-def _room_build_commands(placement, rng, *, interior=True) -> list[str]:
-    commands = _room_structure_commands(placement, rng, interior=interior)
+def _room_build_commands(placement, rng, *, interior=True, palace=False) -> list[str]:
+    commands = _room_structure_commands(placement, rng, interior=interior, palace=palace)
     if placement.get("dungeon"):
         commands = _without_windows(commands, placement["type"])
     if interior:
@@ -8059,14 +8066,14 @@ def _room_build_commands(placement, rng, *, interior=True) -> list[str]:
 
 
 def _room_structure_commands(
-    placement: dict, rng: random.Random | None, *, interior: bool = True
+    placement: dict, rng: random.Random | None, *, interior: bool = True, palace=False
 ) -> list[str]:
     """Команды постройки одной комнаты лабиринта в её координатах."""
     room_type = placement["type"]
     face = placement["face"]
     origin = placement["origin"]
     if room_type == "treasury":
-        return treasury_structure_commands(face, origin, placement["treasury"], interior=interior)
+        return treasury_structure_commands(face, origin, placement["treasury"], interior=interior, palace=palace)
     if room_type in MAZE_COURTYARD_TYPES:
         return courtyard_structure_commands(
             face, origin, placement["length"], placement["width"],
@@ -8117,7 +8124,7 @@ def _room_structure_commands(
             face, origin, placement["warehouse"], interior=interior
         )
     if room_type == "pantry":
-        return pantry_structure_commands(face, origin, placement["pantry"], MAZE_ENTITY_TAG, interior=interior)
+        return pantry_structure_commands(face, origin, placement["pantry"], MAZE_ENTITY_TAG, interior=interior, palace=palace)
     if room_type == "kitchen":
         return kitchen_structure_commands(
             face, origin, placement["kitchen"], MAZE_ENTITY_TAG, interior=interior
@@ -8127,7 +8134,7 @@ def _room_structure_commands(
             face, origin, placement["barracks"], MAZE_ENTITY_TAG, interior=interior
         )
     if room_type == "forge":
-        return forge_structure_commands(face, origin, placement["forge"], MAZE_ENTITY_TAG, interior=interior)
+        return forge_structure_commands(face, origin, placement["forge"], MAZE_ENTITY_TAG, interior=interior, palace=palace)
     if room_type == "laboratory":
         return laboratory_structure_commands(
             face, origin, placement.get("laboratory_crates"), interior=interior,
@@ -10152,10 +10159,84 @@ def _furniture_commands(room, lines, targets):
     return lines
 
 
+def _palace_finish(kind, lines, room=None):
+    """Отделка стен после закрытия лишних проходов и защиты железных дверей."""
+    # У отдельных функций комнат нет плана. Восстанавливаем контур по тем же
+    # командам кладки, включая оба крыла Г-образного коридора.
+    footprint = set()
+    openings = set()
+    heights = {}
+    corridor = kind.startswith("corridor_type")
+    for i, line in enumerate(lines):
+        if not corridor and line.endswith(" minecraft:oak_planks"):
+            lines[i] = line.removesuffix("oak_planks") + "jungle_planks"
+        if room is not None and kind not in (*STAIRCASE_TYPES, *MAZE_COURTYARD_TYPES):
+            continue
+        match = _BLOCK_COMMAND.fullmatch(line)
+        if not match:
+            continue
+        block = match[3]
+        if block not in ("minecraft:stone_bricks", "minecraft:air") and "_door[half=lower" not in block:
+            continue
+        coords = [int(v[1:] or 0) for v in (match[1] or match[2]).split()]
+        (x0, x1), (y0, y1), (z0, z1) = [sorted(pair) for pair in zip(coords[:3], coords[-3:])]
+        if block == "minecraft:stone_bricks":
+            if kind in MAZE_COURTYARD_TYPES and match[1] and y0 == 5:
+                lines[i] = line.removesuffix("stone_bricks") + "cut_sandstone"
+            if kind == STAIRCASE3_FUNCTION_NAME:
+                # Вдоль короткой лестницы рёбра следуют за ступенями.
+                for x in range(x0, x1+1):
+                    for z in range(z0, z1+1):
+                        heights[x, z] = y1 - 4
+            elif room is None and y0 <= 0 and y1 >= 3:
+                footprint.update((x, z) for x in range(x0, x1+1) for z in range(z0, z1+1))
+        elif y1 - y0 <= 2 and x1 - x0 + z1 - z0 <= 1:
+            openings.update((x, y0, z) for x in range(x0, x1+1) for z in range(z0, z1+1))
+
+    if kind in (*MAZE_BRIDGE_TYPES, BALCONY_TYPE1):
+        return []
+    if heights:
+        footprint = set(heights)
+    if room is not None:
+        footprint = room["footprint"] - room.get("balcony_cells", set())
+        if kind not in STAIRCASE_TYPES:
+            openings = {(x, 0, z) for door in room["doors"] if door["used"] or door["role"]
+                        for x, z in _door_cells(door)}
+    # Рёбра по периметру пола и крыши, а также вертикальные углы остаются
+    # из обычного песчаника. Меняем только сплошную кладку между ними.
+    trim = []
+    ceiling = _vertical_bounds({"type": kind})[1] if kind != STAIRCASE3_FUNCTION_NAME else 4
+    if kind in MAZE_COURTYARD_TYPES:
+        ceiling = 4
+    corners = _facade_corners(footprint)
+    for dx, dz in DIR_VECTORS.values():
+        sx, sz = -dz, dx
+        side = {(x, z) for x, z in footprint - corners if (x+dx, z+dz) not in footprint}
+        for x, z in sorted(side):
+            base = heights.get((x, z), 0)
+            if (x-sx, z-sz) in side and heights.get((x-sx, z-sz), 0) == base:
+                continue
+            a, b = x, z
+            while (a+sx, b+sz) in side and heights.get((a+sx, b+sz), 0) == base:
+                a, b = a+sx, b+sz
+            trim.append(f"fill ~{x} ~{base} ~{z} ~{a} ~{base+ceiling-1} ~{b} "
+                        "minecraft:smooth_sandstone replace minecraft:sandstone")
+    for x, y, z in sorted(openings):
+        for dx, dz in DIR_VECTORS.values():
+            if (x+dx, z+dz) in footprint or (x-dx, z-dz) not in footprint:
+                continue
+            h = 3 if kind in SPIRAL_STAIRCASE_TYPES else 2
+            trim.append(f"fill ~{x-dz} ~{y} ~{z-dx} ~{x+dz} ~{y+h} ~{z+dx} "
+                        "minecraft:cut_sandstone replace minecraft:smooth_sandstone")
+            break
+    return trim
+
+
 def _maze_room_commands(
-    placements: list[dict], decor_rng: random.Random | None, *, interior: bool = True, targets=None
+    placements: list[dict], decor_rng: random.Random | None, *, interior: bool = True, targets=None, palace=False
 ) -> list[str]:
     commands: list[str] = []
+    trim = []
     traps = []
     torches = set()
     has_jukebox = False
@@ -10178,11 +10259,14 @@ def _maze_room_commands(
         y = placement.get("y", 0)
         corridor = placement["type"].startswith("corridor_type")
         group = []
-        lines = _room_build_commands(placement, decor_rng, interior=interior)
+        lines = _room_build_commands(placement, decor_rng, interior=interior, palace=palace)
         if placement["type"] == "bedroom" and "room_seed" in placement:
             lines = _room_build_commands(placement, random.Random(placement["room_seed"]), interior=interior)
         if interior and "object_moves" in placement and placement["type"] not in MAZE_COURTYARD_TYPES:
             lines = _furniture_commands(placement, lines, targets)
+        if palace:
+            for line in _palace_finish(placement["type"], lines, placement):
+                trim.append(f"execute positioned ~ ~{y} ~ run {line}" if y else line)
         for command in lines:
             if corridor and "corridor_light" in command and " run setblock " in command:
                 x, h, z = (int(v[1:] or 0) for v in command.split()[-4:-1])
@@ -10231,6 +10315,7 @@ def _maze_room_commands(
         commands.extend(_dark_traps(commands, traps, torches, placements[0].get("dungeon")))
     # Отделка общих проёмов выполняется после стен и полов соседних помещений.
     commands.sort(key=lambda line: line.endswith((DOOR_FRAME, DEEPSLATE_FRAME, YARD_APPROACH)))
+    commands.extend(trim)
     return commands
 
 
@@ -10711,8 +10796,102 @@ def _fill_under_commands(
     return commands
 
 
+def _palace_corners(edges, columns):
+    """У выпуклого угла обе ступени поднимаются к общему блоку."""
+    corners, stairs = {}, {}
+    for (x, z), level in edges:
+        sides = []
+        for direction, (dx, dz) in DIR_VECTORS.items():
+            if not any(a <= level <= b for a, b in columns.get((x + dx, z + dz), ())):
+                sides.append(direction)
+        if len(sides) != 2 or OPPOSITE_DIRECTIONS[sides[0]] == sides[1]:
+            continue
+        corners[(x, z), level] = "stone_bricks"
+        for direction in sides:
+            dx, dz = DIR_VECTORS[direction]
+            key = (x - dx, z - dz), level
+            if key in edges:
+                stairs[key] = f"stone_brick_stairs[facing={direction},half=bottom]"
+    return stairs | corners
+
+
+def _dome_stair(dx, dz, *, inside=False):
+    """Снаружи ступени поднимаются к центру, изнутри спускаются к стенам."""
+    if inside:
+        dx, dz = -dx, -dz
+    horizontal = "east" if dx > 0 else "west"
+    vertical = "south" if dz > 0 else "north"
+    facing = horizontal if abs(dx) >= abs(dz) else vertical
+    shape = ""
+    if abs(dx) == abs(dz):
+        corner = "inner" if inside else "outer"
+        side = "right" if RIGHT_DIRECTIONS[facing] == vertical else "left"
+        shape = f",shape={corner}_{side}"
+    half = "top" if inside else "bottom"
+    return f"stone_brick_stairs[facing={facing},half={half}{shape}]"
+
+
+def _palace_domes(placements, tops, covered, passages, blocks, remove, fixtures):
+    """Два круглых яруса над свободной частью крыши. Координаты центра удвоены."""
+    openings = []
+    for room in placements:
+        kind = room["type"]
+        if kind in (*MAZE_COURTYARD_TYPES, *MAZE_BRIDGE_TYPES, *STAIRCASE_TYPES, BALCONY_TYPE1):
+            continue
+        xs, zs = zip(*room["footprint"])
+        width, depth = max(xs) - min(xs) + 1, max(zs) - min(zs) + 1
+        if min(width, depth) < 9 or len(room["footprint"]) != width * depth:
+            continue
+        diameter = min(width, depth) - 3
+        cx, cz = min(xs) + max(xs), min(zs) + max(zs)
+        top = _vertical_bounds(room)[1]
+        disk = {}
+        for x, z in sorted(room["footprint"]):
+            distance = (2 * x - cx)**2 + (2 * z - cz)**2
+            if distance <= diameter**2:
+                disk[x, z] = distance
+        if any(tops.get(cell) != top or (cell, top) in covered or cell in passages
+               or (cell, top + 1) in blocks for cell in disk):
+            continue
+        beacon = _beacon_column(room) if kind == "treasury" else None
+        for cell, distance in disk.items():
+            inner = distance <= (diameter - 2)**2
+            cap = distance <= (diameter - 4)**2
+            if cell == beacon:
+                blocks[cell, top + 2] = "glass"
+                continue
+            x, z = cell
+            fixture = (x, top - 1, z) in fixtures
+            # Скругляем сплошную кладку снаружи каждого проёма, сохраняя
+            # весь просвет обоих ярусов и опору для подвесных фонарей.
+            if not inner:
+                blocks[cell, top + 1] = _dome_stair(cx - 2*x, cz - 2*z)
+                if beacon is None and not fixture:
+                    blocks[cell, top] = _dome_stair(cx - 2*x, cz - 2*z, inside=True)
+                continue
+            if not cap:
+                blocks[cell, top + 1] = ("stone_bricks" if beacon is not None else
+                                         _dome_stair(cx - 2*x, cz - 2*z, inside=True))
+                blocks[cell, top + 2] = "stone_brick_slab[type=bottom]"
+            elif distance > max(2, diameter - 6)**2:
+                blocks[cell, top + 2] = _dome_stair(cx - 2*x, cz - 2*z)
+            else:
+                blocks[cell, top + 2] = "stone_bricks"
+            # Под крышей сокровищницы скрыта поршневая заслонка маяка.
+            if beacon is not None:
+                continue
+            if remove:
+                if cap:
+                    pos = f"~{x} ~{top + 1} ~{z}"
+                    openings.append(f"fill {pos} {pos} minecraft:air replace minecraft:iron_chain")
+            else:
+                material = "iron_chain" if fixture else "air"
+                openings.append(f"fill ~{x} ~{top} ~{z} ~{x} ~{top + int(cap)} ~{z} minecraft:{material}")
+    return openings
+
+
 def _roof_commands(
-    placements: list[dict], *, remove: bool = False, covered=()
+    placements: list[dict], *, remove: bool = False, covered=(), palace=False, fixtures=()
 ) -> list[str]:
     """Зубцы на открытых краях и проходы между соседними крышами."""
     tops = {}
@@ -10825,24 +11004,28 @@ def _roof_commands(
                 landings.add(landing)
                 break
 
-    for (cell, level), facing in teeth.items():
+    ornaments = (_palace_corners(teeth, columns) if palace else {
+        key: f"stone_brick_stairs[facing={facing},half=bottom]" for key, facing in teeth.items()
+    })
+    for (cell, level), ornament in ornaments.items():
         if level == tops[cell] and (cell in passages or cell in landings):
             continue
         # Под навесом возможны подпорки и сплошное заполнение.
         mode = " keep" if level < tops[cell] else ""
-        blocks[cell, level + 1] = f"stone_brick_stairs[facing={facing},half=bottom]{mode}"
+        blocks[cell, level + 1] = ornament + mode
 
+    openings = _palace_domes(placements, tops, covered, passages | landings, blocks, remove, fixtures) if palace else []
     commands = []
     # Снимаем лестницы до удаления их опор.
     for (x, z), level in reversed(blocks) if remove else blocks:
         pos = f"~{x} ~{level} ~{z}"
         block = blocks[(x, z), level]
         if remove:
-            material = block.split("[")[0]
+            material = block.split("[")[0].removesuffix(" keep")
             commands.append(f"fill {pos} {pos} minecraft:air replace minecraft:{material}")
         else:
             commands.append(f"setblock {pos} minecraft:{block}")
-    return commands
+    return commands + openings
 
 
 MONSTER_TAG = "minotaurus_monster"
@@ -11612,6 +11795,7 @@ def _start_chest_commands(face, placements, mobs, *, traps=False):
     ]
 
 
+CRACKED_WALLS = {"stone_bricks", "deepslate_bricks", "nether_bricks"}
 MOSSY_WALLS = {"stone_bricks": "mossy_stone_bricks", "cobblestone": "mossy_cobblestone"}
 
 
@@ -11690,6 +11874,7 @@ def _maze_variant_commands(
     monsters: bool = False,
     difficulty: str = "normal",
     wall: str = "stone_bricks",
+    palace: bool = False,
 ) -> list[str]:
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}_{target_face}, "
@@ -11707,10 +11892,15 @@ def _maze_variant_commands(
         covered = set()
         commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under,
                                          covered=covered, deferred=deferred)
-    commands += _maze_room_commands(placements, decor_rng, interior=interior)
+    commands += _maze_room_commands(placements, decor_rng, interior=interior, palace=palace)
     if not dungeon:
         commands += _castle_moss_commands(placements, seed, wall)
-        commands += _roof_commands(placements, covered=covered)
+        fixtures = ()
+        if palace and interior:
+            from preview.maze_preview import block_map
+            fixtures = block_map(line for line in commands
+                                 if "minecraft:lantern[hanging=true" in line or "minecraft:iron_chain[" in line)
+        commands += _roof_commands(placements, covered=covered, palace=palace, fixtures=fixtures)
     elif interior:
         for room in placements:
             if room["type"] == "treasury":
@@ -11849,13 +12039,13 @@ def _optimize_functions(functions, stage=_ignore_stage, materials=None, *, dunge
             bodies[face] = _merge_blocks(_function_text(lines, materials, dungeon=dungeon).splitlines())
 
 
-def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, wall="stone_bricks", monsters=False, difficulty="normal"):
+def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, palace=False, wall="stone_bricks", monsters=False, difficulty="normal"):
     build, remove = {}, {}
     maze, _ = _maze_commands(
-        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior, monsters=monsters, wall=wall, difficulty=difficulty,
+        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior, monsters=monsters, wall=wall, palace=palace, difficulty=difficulty,
     )
     demaze, _ = _demaze_commands(
-        seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage, monsters=monsters,
+        seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage, monsters=monsters, palace=palace,
     )
     return {FUNCTION_NAME: (maze, build), DEMAZE_FUNCTION_NAME: (demaze, remove)}
 
@@ -12467,6 +12657,7 @@ def _maze_commands(
     monsters: bool = False,
     difficulty: str = "normal",
     wall: str = "stone_bricks",
+    palace: bool = False,
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
@@ -12560,7 +12751,7 @@ def _maze_commands(
     for i, direction in enumerate(DIR_ORDER):
         stage(73 + i, Text("Команды строительства · направление {0}/4", "Build commands · direction {0}/4").format(i + 1))
         variant_commands[direction] = _maze_variant_commands(
-            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters, wall=wall, difficulty=difficulty
+            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters, wall=wall, palace=palace, difficulty=difficulty
         )
     commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies)
     return commands, planned_rooms
@@ -12576,6 +12767,7 @@ def _demaze_commands(
     bodies: dict[str, list[str]] | None = None,
     stage: StageReporter = _ignore_stage,
     monsters: bool = False,
+    palace: bool = False,
 ) -> tuple[list[str], int]:
     """Возвращает (команды demaze.mcfunction, N)."""
     if built is None:
@@ -12647,7 +12839,7 @@ def _demaze_commands(
         if not variants[direction] or not variants[direction][0].get("dungeon"):
             covered = set()
             under = _fill_under_commands(variants[direction], "minecraft:air", fill_under=fill_under, covered=covered)
-            body += _roof_commands(variants[direction], remove=True, covered=covered)
+            body += _roof_commands(variants[direction], remove=True, covered=covered, palace=palace)
             body += under
         variant_commands[direction] = body
     commands += _direction_commands(DEMAZE_FUNCTION_NAME, variant_commands, bodies)
@@ -12742,7 +12934,7 @@ WALL_BLOCKS = translated_table(lambda: {**STONE_BLOCKS, **PLANKS})
 FLOOR_BLOCKS = translated_table(lambda: {**PLANKS, **STONE_BLOCKS, "smooth_stone": tr("Гладкий камень", "Smooth stone")})
 STAIR_MATERIALS = translated_table(lambda: {**WOOD_TYPES, **STONE_BLOCKS})
 
-_MERGE_BLOCKS = {"minecraft:" + name for name in (*FLOOR_BLOCKS, "air", "cobweb", "gravel", "mushroom_stem",
+_MERGE_BLOCKS = {"minecraft:" + name for name in (*FLOOR_BLOCKS, "air", "cobweb", "gravel", "sand", "mushroom_stem",
                                                      "red_mushroom_block", "brown_mushroom_block", "dripstone_block")}
 
 # Блоки постройки и фильтры удаления крыши, без предметов в сундуках.
@@ -12757,6 +12949,8 @@ def _material_map(wall, floor, wood, stairs="default"):
     blocks = {}
     if wall != "stone_bricks":
         blocks["stone_bricks"] = wall
+        blocks["cracked_stone_bricks"] = f"cracked_{wall}" if wall in CRACKED_WALLS else wall
+        blocks["mossy_stone_bricks"] = MOSSY_WALLS.get(wall, wall)
         if wall in PLANKS:
             stem = wall.removesuffix("_planks")
             blocks["stone_brick_wall"] = f"{stem}_fence"
@@ -12766,6 +12960,10 @@ def _material_map(wall, floor, wood, stairs="default"):
             blocks["stone_brick_wall"] = f"{railing}_wall"
         for part in ("stairs", "slab"):
             blocks[f"stone_brick_{part}"] = f"{stem}_{part}"
+    if floor == "cut_sandstone":
+        blocks["gravel"] = "sand"
+        blocks["chiseled_stone_bricks"] = "chiseled_sandstone"
+        blocks["cracked_stone_bricks"] = "chiseled_sandstone"
     if wood != "default":
         for original in ("oak", "birch", "spruce", "dark_oak"):
             for part in ("planks", "stairs", "door", "trapdoor", "fence", "shelf", "button", "pressure_plate", "log"):
@@ -12790,8 +12988,10 @@ def _function_text(commands, materials, *, dungeon=False):
     wall = materials.get("stone_bricks", "stone_bricks")
     moss = MOSSY_WALLS.get(wall)
     extra = (moss,) if moss and f"minecraft:{moss} replace minecraft:{wall}" in content else ()
+    if materials.get("oak_planks") == "cut_sandstone":
+        extra = ("smooth_sandstone", "cut_sandstone", "jungle_planks")
     if extra:
-        content = content.replace(BUTTON_WALL, _can_place_on(wall, moss))
+        content = content.replace(BUTTON_WALL, _can_place_on(wall, *extra))
     elif "stone_bricks" in materials:
         content = content.replace(BUTTON_WALL, BUTTON_WALL.replace("stone_bricks", wall))
     if LIGHT_PLACEMENT in content:
@@ -12815,7 +13015,9 @@ def _function_text(commands, materials, *, dungeon=False):
             stem = floor.removesuffix("_planks") if floor in PLANKS else "stone"
             return match[0][:-len(block)] + f"{stem}_pressure_plate"
         # Защита стен и пола у двери учитывает материал стен коридора.
-        if (yard and block in ("stone_bricks", "stone_brick_stairs", "stone_brick_slab")
+        if (yard and materials.get("oak_planks") != "cut_sandstone"
+                and block in ("stone_bricks", "stone_brick_stairs", "stone_brick_slab",
+                              "cracked_stone_bricks", "mossy_stone_bricks")
                 and not match[0].endswith((DOOR_FRAME, YARD_APPROACH))):
             return match[0]
         return match[0][:-len(block)] + materials.get(block, block)
@@ -12938,6 +13140,9 @@ def write_datapack(
     if flag_color is None:
         flag_color = random.Random(seed).choice(BANNER_COLORS)
     dungeon = structure == "dungeon"
+    palace = structure == "palace"
+    if palace:
+        wall, floor = "sandstone", "cut_sandstone"
     # План строится один раз и используется и для maze, и для demaze.
     canonical_face = "east"
     built_variants = _build_maze_variants(
@@ -12946,7 +13151,7 @@ def write_datapack(
         dungeon=dungeon, monsters=monsters,
     )
     functions = _generate_maze_functions(
-        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters, wall=wall, difficulty=difficulty,
+        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters, wall=wall, palace=palace, difficulty=difficulty,
     )
     # Одно зерно для всех поворотов. Для декора, который выбирает сама
     # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
@@ -12966,7 +13171,7 @@ def write_datapack(
         counts = stats if face == canonical_face else None
         _record_laboratory_stats(counts, LABORATORY_FUNCTION_NAME)
         rooms = {
-            "forge": forge_structure_commands(face, (0, 0), forge),
+            "forge": forge_structure_commands(face, (0, 0), forge, palace=palace),
             LABORATORY_FUNCTION_NAME: laboratory_structure_commands(face, (0, 0), laboratory_crates),
             BEDROOM_FUNCTION_NAME: generate_bedroom_commands(
                 seed, face, counts, build_seed=build_seed, color=flag_color
@@ -13000,13 +13205,15 @@ def write_datapack(
                 build_seed, face, flag_color, allow_balcony=not dungeon
             ),
             WAREHOUSE_FUNCTION_NAME: generate_warehouse_commands(build_seed, face, counts),
-            KITCHEN_FUNCTION_NAME: generate_kitchen_commands(build_seed, face),
+            KITCHEN_FUNCTION_NAME: generate_kitchen_commands(build_seed, face, palace=palace),
             BARRACKS_FUNCTION_NAME: generate_barracks_commands(
                 build_seed, face, counts, color=flag_color
             ),
             ARMORY_FUNCTION_NAME: generate_armory_commands(build_seed, face, counts),
         }
         for name, commands in rooms.items():
+            if palace:
+                commands.extend(_palace_finish(name, commands))
             variants.setdefault(name, {})[face] = _without_windows(commands, name) if dungeon else commands
 
     standalone = _pantry_snow_functions()
@@ -13589,11 +13796,11 @@ def _window_header(root, ui):
                 "warehouse beyond the courtyard. If none is reachable, check the treasury chest. "
                 "If you remove the treasury, include a warehouse for the return trip.")),
             (tr("Тип лабиринта", "Maze type"), tr(
-                "Справа от сида выберите «Замок» (по умолчанию) или «Подземелье». В подземелье"
+                "Справа от сида выберите «Замок» (по умолчанию), «Дворец в пустыне» или «Подземелье». У дворца гладкие песчаниковые стены с рёбрами из песчаника. Пол комнат — из досок тропического дерева, арки и пол коридоров — из пиленого песчаника. На больших крышах — круглые купола из ступеней и плит. В подземелье"
                 " этажи идут вниз от входа с шагом 7 блоков. Окон нет, во дворах-лабиринтах растут грибы и "
                 "капельники. Над маяком до высоты Y=319 расчищается шахта шириной в один блок. Выберите место без"
                 " построек над подземельем.",
-                "Choose Castle (default) or Dungeon next to the seed. Dungeon floors descend 7 "
+                "Choose Castle (default), Desert Palace or Dungeon next to the seed. The palace has smooth sandstone walls with sandstone edges, jungle plank room floors, cut sandstone arches and corridor floors, and round domes built with stairs and slabs on large roofs. Dungeon floors descend 7 "
                 "blocks at a time from the entrance. They have no windows and feature mushrooms and dripstone in "
                 "maze courtyards. The beacon clears a one-block shaft up to Y=319. Keep the area above it clear "
                 "of buildings.")),
@@ -13898,7 +14105,7 @@ DEFAULT_GUI_SEED = 42
 
 
 APPEARANCE_FIELDS = translated_table(lambda: {
-    "structure": (Text("Тип", "Type"), {"castle": tr("Замок", "Castle"), "dungeon": tr("Подземелье", "Dungeon")}),
+    "structure": (Text("Тип", "Type"), {"castle": tr("Замок", "Castle"), "palace": tr("Дворец в пустыне", "Desert Palace"), "dungeon": tr("Подземелье", "Dungeon")}),
     "color": (Text("Цвет декора", "Decor color"), {"random": tr("Случайный", "Random"), **BANNER_COLOR_NAMES}),
     "wall": (Text("Стены", "Walls"), WALL_BLOCKS),
     "floor_block": (Text("Пол", "Floor"), FLOOR_BLOCKS),
@@ -14105,6 +14312,18 @@ def _appearance_controls(Gtk, values, seed, seed_label, *, title=None, ui=None):
         else:
             materials.attach(field, 0, index, 1, 1)
         selectors[option] = combo
+
+    def update_materials(combo):
+        palace = combo.get_active_id() == "palace"
+        for key, label in (("wall", tr("Гладкий песчаник", "Smooth sandstone")),
+                           ("floor_block", tr("Доски / песчаник", "Planks / sandstone"))):
+            control = selectors[key]
+            control.set_sensitive(not palace)
+            for row in control.get_model():
+                row[0] = label if palace else APPEARANCE_FIELDS[key][1][row[1]]
+
+    selectors["structure"].connect("changed", update_materials)
+    update_materials(selectors["structure"])
     ui.tooltip(selectors["wood"], Text("Порода дерева для дверей, мебели и других деталей декора", "Wood for doors, furniture and decorations"))
     ui.tooltip(selectors["stairs"], Text(
         "Внутри по умолчанию используется дуб. На крыше ступени всегда из материала стен.",
@@ -14125,6 +14344,7 @@ def _appearance_controls(Gtk, values, seed, seed_label, *, title=None, ui=None):
             _, choices = APPEARANCE_FIELDS[option]
             for row in combo.get_model():
                 row[0] = choices[row[1]]
+        update_materials(selectors["structure"])
 
     ui.callbacks.append(translate)
     return materials, selectors
@@ -15462,9 +15682,11 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                     markers[role] = route[role] = (x, 0.5, z)
                     marker_keys[role] = (level, role)
         targets = {}
-        commands = _maze_room_commands(rooms, random.Random(value), targets=targets)
+        commands = _maze_room_commands(rooms, random.Random(value), targets=targets, palace=settings["structure"] == "palace")
         commands += _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False,
                                       targets=targets)
+        if settings["structure"] == "palace":
+            settings = dict(settings, wall="sandstone", floor_block="cut_sandstone")
         commands += _castle_moss_commands(rooms, value, settings["wall"])
         materials = _material_map(settings["wall"], settings["floor_block"], settings["wood"], settings["stairs"])
         lines = _function_text(commands, materials, dungeon=dungeon).splitlines()
@@ -16197,7 +16419,7 @@ def run_gui() -> None:
              "Summon mobs during construction. Natural spawning is unaffected."))
 
     def update_structure(combo):
-        castle = combo.get_active_id() == "castle"
+        castle = combo.get_active_id() != "dungeon"
         fill_row.set_sensitive(castle)
         roof_row.set_sensitive(castle)
 
@@ -16825,10 +17047,10 @@ def main() -> None:
         "--no-interior", dest="interior", action="store_false",
         help="построить лабиринт с открытыми дверными проёмами, без мебели, добычи, декора коридоров, мелких растений и грибов во дворах",
     )
-    parser.add_argument("--structure", choices=("castle", "dungeon"), default="castle",
-                        help="тип лабиринта — замок (по умолчанию) или подземелье. "
+    parser.add_argument("--structure", choices=("castle", "palace", "dungeon"), default="castle",
+                        help="тип лабиринта — замок (по умолчанию), дворец в пустыне с полом из тропического дерева в комнатах и пиленого песчаника в коридорах или подземелье. "
                              "В подземелье шахта над маяком расчищается до Y=319. "
-                             "Параметры --roof-exit и --fill-under действуют только в замке")
+                             "Параметры --roof-exit и --fill-under действуют в замке и дворце")
     parser.add_argument(
         "--roof-exit", action="store_true",
         help="добавить спуск из коридора на подходящую нижнюю крышу по лестнице типа 3",
@@ -16964,7 +17186,7 @@ def main() -> None:
         report_stage(93, Text("Предпросмотр · расстановка блоков", "Preview · placing blocks"))
         with east.open(encoding="utf-8") as commands:
             report.update(preview_data(commands, regions, stats["maze"]["floor_ys"], report["markers"],
-                                       args.wall, args.structure == "dungeon", stage=report_stage))
+                                       ("sandstone" if args.structure == "palace" else args.wall), args.structure == "dungeon", stage=report_stage))
         if report["solution_warning"]:
             report["solution_warning"] = report["solution_warning"].translations
         print("MINOTAURUS_RESULT", json.dumps(report))

@@ -1430,7 +1430,7 @@ def block_color(material):
         ("mycelium", (111, 95, 116)), ("gravel", (132, 127, 127)),
         ("leaves", (67, 97, 27)), ("grass", (84, 109, 51)), ("glass", (143, 206, 219)),
         ("smooth_sandstone", (230, 217, 168)),
-        ("sandstone", (218, 204, 158)), ("cobblestone", (122, 122, 122)),
+        ("sandstone", (218, 204, 158)), ("sand", (219, 207, 163)), ("cobblestone", (122, 122, 122)),
         ("deepslate", (75, 75, 82)), ("nether_brick", (69, 34, 39)),
         ("stone_brick", (122, 122, 122)), ("smooth_stone", (176, 176, 176)),
         ("oxidized_copper_chest", (82, 162, 132)), ("weathered_copper_chest", (108, 150, 110)),

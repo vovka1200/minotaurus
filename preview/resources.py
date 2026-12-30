@@ -115,7 +115,7 @@ def material_textures(woods):
     result = {name: name for name in (
         "mossy_stone_bricks", "mossy_cobblestone",
         "cracked_stone_bricks", "cracked_deepslate_bricks", "cracked_nether_bricks",
-        "stone", "smooth_stone", "chiseled_stone_bricks", "gravel", "moss_block", "glass",
+        "stone", "smooth_stone", "chiseled_stone_bricks", "gravel", "sand", "moss_block", "glass",
         "dripstone_block", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem",
         "glow_lichen", "shroomlight", "sea_lantern", "soul_sand", "packed_ice", "gold_block", "iron_block",
         "diamond_block", "redstone_block", "crafting_table_top", "cartography_table_top",
@@ -123,7 +123,7 @@ def material_textures(woods):
         "furnace_top", "blast_furnace_top", "furnace_side", "blast_furnace_side",
         "piston_top_sticky", "piston_bottom", "jukebox_top", "barrel_top", "barrel_bottom",
         "hay_block_top", "target_top", "carved_pumpkin", "pumpkin_top",
-        "bookshelf", "mycelium_top", "dirt_path_top", "dirt", "sandstone_top", "obsidian")}
+        "bookshelf", "mycelium_top", "dirt_path_top", "dirt", "sandstone_top", "cut_sandstone", "chiseled_sandstone", "obsidian")}
     result.update(waxed_copper_block="copper_block", block_display="copper_block",
                   waxed_copper_bulb="copper_bulb_lit", waxed_cut_copper_stairs="cut_copper",
                   crafting_table="crafting_table_front", cartography_table="cartography_table_side1",
