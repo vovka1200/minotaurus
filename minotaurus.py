@@ -13012,7 +13012,7 @@ def _window_header(root, ui):
     def show_help(action, parameter):
         dialog = Gtk.Dialog(title=tr("Справка Minotaurus", "Minotaurus help"), transient_for=root, modal=True)
         dialog.set_default_size(580, 510)
-        scroll = Gtk.ScrolledWindow(vexpand=True)
+        scroll = Gtk.ScrolledWindow(vexpand=True, margin_top=12, margin_bottom=12)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
         scroll.add(body)
@@ -13256,6 +13256,7 @@ def _window_header(root, ui):
             label = Gtk.Label(xalign=0, wrap=True, selectable=True, max_width_chars=66)
             label.set_markup(f"<b>{title}</b>\n{text}")
             body.add(label)
+        dialog.set_focus(scroll)  # Фокус на первом тексте прокручивает справку мимо логотипа.
         dialog.show_all()
         dialog.run()
         dialog.destroy()
