@@ -476,7 +476,7 @@ class FloorEditorTests(unittest.TestCase):
                 views.append(FloorView(*args))
                 return views[-1]
             factory.side_effect = capture
-            pane, read = maze._plan_columns(Gtk, plan, seed, selectors, status, preview_settings)
+            pane, read, _ = maze._plan_columns(Gtk, plan, seed, selectors, status, preview_settings)
         self.addCleanup(controls.destroy)
         self.addCleanup(pane.destroy)
         view, = views

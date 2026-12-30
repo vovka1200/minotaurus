@@ -894,6 +894,68 @@ class GuiSettingsTests(unittest.TestCase):
                 flag = "--" + key.replace("_", "-")
                 self.assertEqual(command[command.index(flag) + 1], str(getattr(new, key)))
 
+    def test_save_and_cancel_keep_plan_editor_open(self):
+        GLib, Gtk = self.gui_modules()
+        windows, states = [], []
+
+        def respond(dialog):
+            widgets = list(self.widgets(dialog.get_content_area()))
+            title, seed = [w for w in widgets if isinstance(w, Gtk.Entry)][:2]
+            structure = next(w for w in widgets if isinstance(w, Gtk.ComboBoxText))
+            tree = next(w for w in widgets if isinstance(w, Gtk.TreeView))
+            add = next(w for w in widgets if isinstance(w, Gtk.Button)
+                       and w.get_tooltip_text() == maze.tr("Добавить этаж", "Add floor"))
+            states.append((title.get_text(), seed.get_text(), structure.get_active_id(), len(tree.get_model())))
+            step = len(states)
+            if step == 1:
+                title.set_text("Draft")
+                add.clicked()
+                return Gtk.ResponseType.CANCEL
+            if step == 2:
+                title.set_text("First")
+                seed.set_text("73")
+                structure.set_active_id("dungeon")
+                add.clicked()
+            elif step == 3:
+                title.set_text("Other")  # Duplicate name, keep the previous save.
+                seed.set_text("42")
+                structure.set_active_id("castle")
+            elif step == 4:
+                return Gtk.ResponseType.CANCEL
+            elif step == 5:
+                title.set_text("Renamed")
+            elif step == 6:
+                seed.set_text("81")
+            else:
+                return Gtk.ResponseType.DELETE_EVENT
+            return Gtk.ResponseType.ACCEPT
+
+        def run():
+            root, = windows
+            try:
+                next(w for w in self.widgets(root) if isinstance(w, Gtk.Button)
+                     and w.get_tooltip_text() == maze.tr("Создать план", "Create plan")).clicked()
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"), \
+                patch.object(Gtk.Dialog, "run", respond), patch.object(maze, "initial_room_plan", return_value=[[]]):
+            config = Path(folder) / "minotaurus"
+            maze._save_config(config / "settings.json", {"manual": True})
+            path = config / "room-plan.json"
+            maze.save_room_plans(path, {"Other": maze.SavedRoomPlan([[]])}, "Other")
+            maze.run_gui()
+            self.assertEqual(len(states), 7)
+            self.assertEqual(states[0], states[1])
+            self.assertEqual(states[4], ("First", "73", "dungeon", 2))
+            self.assertEqual(states[-1], ("Renamed", "81", "dungeon", 2))
+            plans, selected = maze.load_room_plans(path)
+            self.assertEqual((set(plans), selected), ({"Other", "Renamed"}, "Renamed"))
+            self.assertEqual(plans[selected].seed, 81)
+
     def test_large_room_slider_values(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "settings.json"

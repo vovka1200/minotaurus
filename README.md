@@ -122,6 +122,8 @@ To set floors, minimum rooms or fill depth, drag the slider or type a number on 
 
 In **Plan** mode, click **+** to create a plan, the pencil to edit it or the trash icon to delete it. The editor’s top toolbar starts with **Save** and **Cancel**. Use the fields to their right to give the plan a unique name and choose its seed, structure and materials.
 
+Click **Save** to save the plan and keep editing. **Cancel** restores the last saved version, or the initial settings if you haven’t saved since opening the editor. Both buttons keep the window open. Closing the window discards unsaved changes.
+
 The first four buttons above the tree add a floor, room, staircase or mob. **Copy**, **Paste** and **Delete** follow, with **Random position** on the far right. Hover over an icon to see its command name.
 
 To build a two-floor castle with a kitchen and a library, follow these steps.
@@ -130,7 +132,7 @@ To build a two-floor castle with a kitchen and a library, follow these steps.
 2. Click **Add floor** and add a library there. In the tree, click **Random ▾** to the right of the library name to choose its dimensions. You can also select the row and press **Enter** or click either diagonal arrow on the room outline. Drag either diagonal arrow to resize the room while keeping the opposite corner in place. The outline snaps to available sizes. Release to apply the size and pin the room. Rooms with a fixed size have no arrow. If there is too little space for the room or its corridors, the editor keeps the previous size and preview and explains why.
 3. Add a garden courtyard or a fountain. Once you add a courtyard manually, the generator uses only the courtyards you specify.
 4. Select a room, click **Add mob** and choose a mob type from the menu. The type is fixed once added. Expand the mob to edit its weapons, armor, attacks and trait. Enable **Add mobs** on the main panel. Bedrooms do not summon mobs. Natural spawning still follows Minecraft rules.
-5. Choose materials, set a plan seed, save and generate. Changing the seed on the main panel affects one build. Edit the plan to change its saved seed.
+5. Choose materials, set a plan seed, save, close the editor and click **Generate**. Changing the seed on the main panel affects one build. Edit the plan to change its saved seed.
 
 **Position rooms in the 3D cutaway.** Select a room in the tree or on the model. Drag it with the left mouse button to pin its X/Z coordinates to the block grid. Use **Top view** for precise placement. Right drag rotates the model, scrolling zooms and dragging empty space moves the rotation centre along the floor at a fixed height. Click **Reset view** to fit the floor or highlighted rooms.
 
@@ -152,7 +154,7 @@ Door choices are saved in the plan and rotate with the room. With only one openi
 
 **Staircases.** Each pair of adjacent floors starts with one staircase. Select any floor except the last and click **Add stairs** to add another route to the next floor, up in a castle or down in a dungeon. The preview labels each staircase with its destination, such as “Exit to floor 2”. A green triangle marks the passage to the next floor and an orange triangle marks the passage to the previous floor. Stair numbers match on both floors. You can move, rotate or delete a staircase from either floor. At least one staircase must remain between adjacent floors.
 
-**Move the entrance and exit.** Both start in automatic positions. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. The coordinates above the preview refer to the doorway. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Use **Random position** to restore automatic placement.
+**Move the entrance and exit.** Both start in automatic positions. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Use **Random position** to restore automatic placement.
 
 After a move or rotation the editor routes corridors around rooms and may reposition unpinned rooms. Drag a room along a straight corridor towards a junction. Within three blocks, the doorway snaps to the opening and the connecting corridor disappears from the preview. Release to pin the room or drag back to undo the snap. Exterior walls and corners may touch. Keep doorways and the space in front of windows clear. An invalid move keeps the previous position and orientation. Set a seed to reproduce the preview.
 

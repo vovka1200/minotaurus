@@ -13061,8 +13061,9 @@ def _window_header(root, ui):
                 " repeat a layout, or clear the seed for a random one. Click Generate to write the pack to "
                 "dist/minotaurus/. Click Stop to cancel.").format(MAZE_MIN_ROOMS, gui_room_limit(GUI_MAX_FLOORS))),
             (tr("Конструктор этажа", "Floor editor"), tr(
-                "Слева на верхней панели находятся кнопки «Сохранить» и «Отмена». "
-                "Справа от них задайте название, сид, тип и оформление плана.\n\n"
+                "На верхней панели задайте название, сид, тип и оформление плана. "
+                "«Сохранить» записывает план. «Отмена» сбрасывает правки с момента открытия или последнего сохранения. "
+                "Обе кнопки оставляют редактор открытым. Чтобы закрыть его, нажмите крестик.\n\n"
                 "На панели над деревом первые четыре кнопки добавляют этаж, комнату, лестницу и монстра. "
                 "Наведите указатель на значок, чтобы увидеть название команды.\n\n"
                 "Выберите этаж в дереве. Нажмите «Добавить комнату» и выберите тип комнаты или двора. "
@@ -13094,8 +13095,9 @@ def _window_header(root, ui):
                 "Корзина удаляет в том числе автоматические дворы и сокровищницу. Без сокровищницы выход "
                 "сохраняется, а маяк и шахта над ним не строятся. Чтобы вернуть зал, на последнем этаже "
                 "выберите «Добавить комнату» → «Сокровищница».",
-                "The top toolbar starts with Save and Cancel. Use the fields to their right to set the plan "
-                "name, seed, structure and appearance.\n\n"
+                "Set the plan name, seed, structure and appearance on the top toolbar. "
+                "Save writes the plan to disk. Cancel discards changes since you opened or last saved the plan. "
+                "Both buttons keep the editor open. Click the window’s close button to exit the editor.\n\n"
                 "The first four buttons above the tree add a floor, room, staircase or mob. "
                 "Hover over an icon to see its command name.\n\n"
                 "Select a floor in the tree. Click Add room and choose a room or courtyard type. "
@@ -13984,11 +13986,7 @@ def _editor_trapdoor_route(plans, level, seed, dungeon):
                 solution_chests=local(stops), solution_warning=warning)
 
 
-def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
-    from gi.repository import Gdk, GLib, Pango
-    from preview.floor_view import FloorView
-    from preview.maze_preview import PreviewPanel, prepare_preview, preview_data
-
+def _editable_plan(plan):
     floors = [_editable_floor(rows) for rows in plan]
     pins = copy.deepcopy(getattr(plan, "positions", [{} for _ in floors]))
     saved = copy.deepcopy(getattr(plan, "saved_positions", [{} for _ in floors]))
@@ -14003,6 +14001,15 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             room.saved_position = saved[level].pop(str(index), None)
             room.facing = facings[level].pop(str(index), None)
             room.passages = passages[level].pop(str(index), None)
+    return floors, pins, saved, facings, passages, stair_keys, auto_yards, treasury
+
+
+def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
+    from gi.repository import Gdk, GLib, Pango
+    from preview.floor_view import FloorView
+    from preview.maze_preview import PreviewPanel, prepare_preview, preview_data
+
+    floors, pins, saved, facings, passages, stair_keys, auto_yards, treasury = _editable_plan(plan)
     current = (0,)
     layout = []
     shown = None
@@ -14169,7 +14176,6 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             except ValueError:
                 return False
         panel_3d.set_model(report, keep_camera=True)
-        show_caption(key, point)
         return True
 
     pane = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, vexpand=True, wide_handle=True)
@@ -14210,9 +14216,6 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     left.add(scroll)
     details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     left.add(details)
-    caption = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
-    caption.set_no_show_all(True)
-    right.add(caption)
     area = Gtk.DrawingArea(hexpand=True, vexpand=True)
     view = FloorView(area, select_model, move, _monster_tooltip, preview_join)
     panel_3d = PreviewPanel(right, view, single_floor=True, **(preview_settings or {}))
@@ -14755,16 +14758,6 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         if refresh or shown != display:
             render(display, fit)
         view.set_active(key, resizable=room is not None and len(ROOM_SIZES[room.kind]) > 1)
-        show_caption(key)
-
-    def show_caption(key, point=None):
-        if key not in view.anchors:
-            caption.hide()
-            return
-        x, z = point or view.anchors[key]
-        name = store[paths[current[:2]]][0].split("  ·  ")[0]
-        caption.set_text(f"{name}    X {x}   Z {z}")
-        caption.show()
 
     selection = tree.get_selection()
     handler = selection.connect("changed", selected)
@@ -14890,20 +14883,35 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         pending = None
         rebuild(current)
 
-    def schedule(*_):
+    def cancel_refresh():
         nonlocal pending
         if pending:
             GLib.source_remove(pending)
+            pending = None
+
+    def schedule(*_):
+        nonlocal pending
+        cancel_refresh()
         pending = GLib.timeout_add(200, refresh)
 
+    def restore(plan):
+        nonlocal floors, pins, saved, facings, passages, stair_keys, auto_yards, treasury
+        cancel_refresh()
+        floors, pins, saved, facings, passages, stair_keys, auto_yards, treasury = _editable_plan(plan)
+        rebuild(current if current[0] < len(floors) else (len(floors)-1,))
+
     def validate():
+        nonlocal layout
         result = read()
-        geometry(result)
+        checked = geometry(result)
+        if pending:
+            cancel_refresh()
+            layout = checked
+            rebuild(current, calculate=False)
         return result
 
     def close_editor(_):
-        if pending:
-            GLib.source_remove(pending)
+        cancel_refresh()
         if preview_settings is not None:
             preview_settings.update(panel_3d.get_settings())
 
@@ -14912,7 +14920,7 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         combo.connect("changed", schedule)
     pane.connect("destroy", close_editor)
     rebuild(current)
-    return pane, validate
+    return pane, validate, restore
 
 
 def _plan_toolbar(Gtk, dialog, title, seed, appearance):
@@ -14983,23 +14991,38 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
     dialog.set_focus(title)
     body.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
     status = Gtk.Label(xalign=0, wrap=True)
-    columns, read_plan = _plan_columns(Gtk, plan, plan_seed, selectors, status, preview_settings)
+    title.connect("changed", lambda _: status.set_text(""))
+    columns, read_plan, restore_plan = _plan_columns(Gtk, plan, plan_seed, selectors, status, preview_settings)
     body.pack_start(columns, True, True, 0)
     body.add(status)
     _fit_window(dialog, 1180, 720)
     dialog.show_all()
     try:
-        while dialog.run() == Gtk.ResponseType.ACCEPT:
+        appearance = _appearance_values(selectors)
+        while True:
+            response = dialog.run()
+            if response == Gtk.ResponseType.CANCEL:
+                title.set_text(name)
+                plan_seed.set_text(seed_text)
+                for key, combo in selectors.items():
+                    combo.set_active_id(appearance[key])
+                restore_plan(plan)
+                continue
+            if response != Gtk.ResponseType.ACCEPT:
+                break
             try:
                 result = read_plan()
                 value = plan_seed.get_text().strip()
                 number = int(value) if value else None
-                saved = SavedRoomPlan(result, number, **_appearance_values(selectors))
-                save(title.get_text().strip(), saved)
+                values = _appearance_values(selectors)
+                saved = SavedRoomPlan(result, number, **values)
+                new_name = title.get_text().strip()
+                save(new_name, saved)
             except (ValueError, OSError) as error:
                 status.set_text(str(error))
             else:
-                return
+                name, plan, seed_text, appearance = new_name, result, saved.seed_text, values
+                status.set_text(tr("План сохранён", "Plan saved"))
     finally:
         dialog.destroy()
 
@@ -15413,7 +15436,7 @@ def run_gui() -> None:
             number += 1
 
         def save(name, result):
-            nonlocal selected, plans
+            nonlocal selected, plans, original
             if not name:
                 raise ValueError(tr("Введите название плана", "Enter a plan name"))
             if name != original and name in plans:
@@ -15429,6 +15452,7 @@ def run_gui() -> None:
             if name == original:
                 apply_plan()
             else:
+                original = name
                 refresh_plans()
             show(Text("План сохранён", "Plan saved"))
 
