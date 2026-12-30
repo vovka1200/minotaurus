@@ -246,8 +246,8 @@ class PreviewPanel:
                "Show light from windows, lanterns, torches and other sources"))
         monsters_button = _preview_toggle(
             ui, "face-devilish-symbolic", Text("Монстры, ловушки и сундуки", "Mobs, traps and chests"),
-            Text("Выделить монстров, ловушки и сундуки. Без сида показаны возможные места плит",
-               "Highlight mobs, traps and chests. Without a seed, trap locations are approximate."))
+            Text("Выделить монстров, ловушки, сундуки и стойки для брони. Без сида показаны возможные места плит",
+               "Highlight mobs, traps, chests and armor stands. Without a seed, trap locations are approximate."))
         self.inside.connect("toggled", lambda button: view.set_inside(button.get_active()))
         lighting_button.connect("toggled", lambda button: view.set_lighting(button.get_active()))
         monsters_button.connect("toggled", lambda button: view.set_monsters(button.get_active()))
@@ -1255,8 +1255,8 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
         partial[pos] = list(railing(pos, blocks, partial))
     # Entities may share a cell with a chair or plate and never occlude neighbours.
     by_column = defaultdict(list)
-    for (x, y, z), parts, kind, direction in entities:
-        by_column[x, z].append(((x, y, z, parts, kind), direction))
+    for (x, y, z), parts, kind, direction, data in entities:
+        by_column[x, z].append(((x, y, z, parts, kind), direction, data))
     if groups is not None or inside is not None:
         if stage:
             stage(94, Text("Предпросмотр · группировка помещений", "Preview · grouping rooms"))
@@ -1309,7 +1309,7 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
                             level = lighting.OUTDOORS if roof else levels.get((cell[0], y, cell[1]), default)
                             layer = layers.setdefault(MONSTER_LAYER, {}).setdefault(kind, [])
                             layer.append((x, y, z, parts, level, mob, data))
-                for entry, direction in by_column.get(tuple(cell), ()):
+                for entry, direction, data in by_column.get(tuple(cell), ()):
                     if bottom <= entry[1] <= top:
                         decor.append(entry)
                         if inside is not None:
@@ -1317,7 +1317,8 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
                             if entry[1] >= bottom + (3 if kind == "treasury" else 2) + PLAN_HEIGHT:
                                 direction |= ABOVE_PLAN
                             layer = layers.setdefault(direction, {}).setdefault(kind, [])
-                            layer.append((*entry[:4], level, entry[4]))
+                            record = (*entry[:4], level, entry[4])
+                            layer.append(record if data is None else (*record, data))
             if inside is not None:
                 # Neighbours in other sections can disappear independently.
                 sections = room_sections(kind, bottom, top, cells, occupied, mounts, blocks, floor_y)
@@ -1352,7 +1353,7 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
                 t = (ANCHOR_Y - face[1]) / (FOUNDATION_FADE + 1)
                 surface[i] = (*face, 1 - t*t*(3 - 2*t))
     surface.extend((*face, blocks[face[:3]]) for face in visible_faces(blocks))
-    surface.extend((*pos, parts, kind) for pos, parts, kind, _ in entities)
+    surface.extend((*pos, parts, kind) for pos, parts, kind, _, _ in entities)
     return surface
 
 

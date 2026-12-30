@@ -95,6 +95,17 @@ class PreviewMonsterTests(unittest.TestCase):
                  for section in sections.values() for _, _, _, material, data in section.targets]
         self.assertEqual(cards, ["Сундук\nСтрела × 17"] * 2)
 
+    def test_armor_stand_tooltip(self):
+        nbt = maze.armor_stand_nbt(maze.MONSTER_ARMOR["diamond"], 9, entity_tag="maze")
+        lines = ["setblock ~ ~-1 ~ stone",
+                 "execute align xyz positioned ~0.5 ~ ~0.5 run summon minecraft:armor_stand ~ ~ ~ " + nbt]
+        inside = {}
+        surface_blocks(lines, "", [("armory", -3, 6, [(0, 0)])], inside=inside)
+        sections = MazeView.prepare_sections(json.loads(json.dumps(inside)))
+        cards = [maze._monster_tooltip(material, data)
+                 for section in sections.values() for _, _, _, material, data in section.targets]
+        self.assertEqual(cards, ["Стойка для брони\nАлмазные ботинки\nАлмазный шлем"])
+
     def test_chest_special_items(self):
         data = ",".join((maze.chest_item_snbt("experience_bottle", 2, 0),
                          maze.enchanted_book_nbt(1, "sharpness", 3),

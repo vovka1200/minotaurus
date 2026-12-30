@@ -114,7 +114,7 @@ The preview loads textures for glow lichen, decorated pots and other blocks from
 | **Lighting** | Show light from windows, torches and lanterns |
 | **Solution path** | Follow the translucent cyan line from entrance to exit. It runs just right of centre so you can see both legs of a round trip. Each room or corridor has at most one route arrow. It points out of the turn closest to the centre. On a straight route, it sits one block past the centre. Where the route crosses itself, the later stretch arcs over the earlier one and the room’s route arrow is hidden. If a crawl tunnel is unavoidable, the route leads to a warehouse first. Purple arrows mark the trapdoor chests in pickup order. A warning appears if you cannot reach a trapdoor before the tunnel. Select a floor to see its part of the route. Doors are assumed open. |
 | **Highlight rooms** | Locate specific room types |
-| **Mobs, traps and chests** | Inspect spawns, trap positions and chest contents |
+| **Mobs, traps and chests** | Inspect spawns, trap positions, chest contents and equipment on armor stands |
 
 Select a floor to dim the others. The preview places labels outside rooms when space allows. Each arrow points to the outer corner of the marked block’s top face. The preview checks all four diagonals at 45° to the screen horizontal and chooses the shortest route to the outer edge of the maze with room for the label. When a floor is selected, only that floor counts. Hover over a marker to see details, click to pin the tooltip and press **Esc** to close it. In **Statistics**, search for an item or click a column heading to sort. Counts are grouped by room type across all floors.
 

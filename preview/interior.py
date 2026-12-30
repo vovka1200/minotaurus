@@ -82,7 +82,7 @@ def entity_model(command, height):
         facing = tuple(DIRECTIONS)[int(re.search(r"facing:(\d)b", data)[1])]
     elif kind == "item_frame":
         facing = FRAME_FACING[int(re.search(r"Facing:(\d)b", data)[1])]
-    return pos, list(entity_parts(kind, data, facing)), kind, WALL.get(facing, 0)
+    return pos, list(entity_parts(kind, data, facing)), kind, WALL.get(facing, 0), data if kind == "armor_stand" else None
 
 
 def entity_parts(kind, data, facing):

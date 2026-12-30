@@ -11041,6 +11041,8 @@ def _chest_tooltip(data):
 
 def _monster_tooltip(mob, data):
     """Показываем итоговую экипировку после случайного выбора при сборке."""
+    if mob == "armor_stand":
+        return tr("Стойка для брони\n", "Armor stand\n") + "\n".join(_equipment_lines(mob, data))
     if mob.endswith("chest"):
         return _chest_tooltip(data)
     if mob == "trap":
@@ -11063,11 +11065,16 @@ def _monster_tooltip(mob, data):
         choices = [label for key, label in CASTER_ATTACKS[mob].items()
                    if tag and key in tag[1]]
         lines.append(tr("Атаки — ", "Attacks — ") + (", ".join(choices) or tr("автоматически", "automatic")))
+    lines.extend(_equipment_lines(mob, data))
+    return "\n".join(lines)
+
+
+def _equipment_lines(mob, data):
     slots = {"head": tr("Шлем", "Helmet"), "chest": tr("Нагрудник", "Chestplate"), "legs": tr("Поножи", "Leggings"), "feet": tr("Ботинки", "Boots")}
     enchants = {"protection": tr("Защита", "Protection"), "sharpness": tr("Острота", "Sharpness"), "power": tr("Сила", "Power"), "quick_charge": tr("Быстрая зарядка", "Quick Charge")}
     gear = {}
     for slot, item, components in re.findall(
-            r'(mainhand|head|chest|legs|feet):\{id:"minecraft:(\w+)"(.*?)(?=,\w+:\{id:|},drop_chances:)', data):
+            r'(mainhand|head|chest|legs|feet):\{id:"minecraft:(\w+)"(.*?)(?=,\w+:\{id:|},drop_chances:|$)', data):
         if slot == "mainhand":
             text = _gear_options(mob, False)[0][item]
         else:
@@ -11083,10 +11090,9 @@ def _monster_tooltip(mob, data):
         if '"minecraft:unbreakable"' in components:
             text += tr(" · Неломаемый", " · Unbreakable")
         gear[slot] = text
-    if mob not in CASTER_ATTACKS:
-        lines.append(gear.pop("mainhand", tr("Без оружия", "Unarmed")))
-    lines.extend(gear.values() or [tr("Без брони", "No armor")])
-    return "\n".join(lines)
+    if mob != "armor_stand" and mob not in CASTER_ATTACKS:
+        yield gear.pop("mainhand", tr("Без оружия", "Unarmed"))
+    yield from gear.values() or [tr("Без брони", "No armor")]
 
 
 def _armor_stand_cells(room):
@@ -13249,7 +13255,7 @@ def _window_header(root, ui):
                 "треугольник указывает внутрь, оранжевый — наружу. Ромб означает проход в обе стороны. "
                 "Единственный проход комнаты считается входом. Подпись у лестницы показывает, "
                 "на какой этаж она ведёт. Во внутреннем виде доступны "
-                "освещение и подсказки для монстров, ловушек и сундуков. Монстры показаны для обычной сложности. "
+                "освещение и подсказки для монстров, ловушек, сундуков и стоек для брони. Монстры показаны для обычной сложности. "
                 "Корзина удаляет в том числе автоматические дворы и сокровищницу. Без сокровищницы выход "
                 "сохраняется, а маяк и шахта над ним не строятся. Чтобы вернуть зал, на последнем этаже "
                 "выберите «Добавить комнату» → «Сокровищница».",
@@ -13295,8 +13301,8 @@ def _window_header(root, ui):
                 "Selected rooms show green triangles pointing in, orange triangles "
                 "pointing out and diamonds for two-way passages. A room’s only doorway counts as an entrance. "
                 "Each staircase label shows which floor it leads to. "
-                "Inside view supports lighting and tooltips for mobs, traps and "
-                "chests. Mobs are shown at normal difficulty. You can delete automatic courtyards and the "
+                "Inside view supports lighting and tooltips for mobs, traps, "
+                "chests and armor stands. Mobs are shown at normal difficulty. You can delete automatic courtyards and the "
                 "treasury. Removing the treasury keeps the exit and omits the beacon and its shaft. "
                 "Select the last floor and choose Add room → Treasury to bring it back.")),
             (tr("Двор «Заросший»", "Overgrown courtyard"), tr(
@@ -13395,7 +13401,7 @@ def _window_header(root, ui):
                 "этажами стрелки указывают на проёмы лестниц. Подземелье открывается в режиме «Внутри». "
                 "При взгляде строго сверху срез на высоте двух блоков над полом показывает окна и проходы. "
                 "В режиме «Внутри» включите «Освещение», чтобы увидеть свет от факелов и фонарей. Включите «Монстры, "
-                "ловушки и сундуки», чтобы найти ловушки и осмотреть добычу. Наведите указатель на сундук или "
+                "ловушки и сундуки», чтобы найти ловушки и осмотреть добычу. Наведите указатель на сундук, стойку для брони или "
                 "монстра для подробностей. Щелчок закрепляет подсказку, Esc закрывает её. На вкладке «Статистика» "
                 "нажмите заголовок столбца для сортировки.",
                 "Hover over an icon above the preview to see what it does. "
@@ -13407,7 +13413,7 @@ def _window_header(root, ui):
                 "If a tunnel requires a trapdoor, a purple arrow marks the warehouse "
                 "chest. A warning appears if you cannot reach a trapdoor before the tunnel. Inside hides nearby "
                 "walls. From directly above, the cutaway shows windows and doorways two blocks above the floor. "
-                "Turn on Inside to enable Lighting and Mobs, traps and chests. Hover over a marker to see details. Click to pin the tooltip "
+                "Turn on Inside to enable Lighting and Mobs, traps and chests. Hover over a chest, armor stand or mob to see details. Click to pin the tooltip "
                 "and press Esc to close it. Click a column heading in Statistics to sort.")),
             (tr("Установка", "Installation"), tr(
                 "Выберите папку мира кнопкой с иконкой папки. Если в ней нет файла <tt>level.dat</tt>, программа "
