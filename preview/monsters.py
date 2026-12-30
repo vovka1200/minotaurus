@@ -223,33 +223,38 @@ def silhouette(cr, blocks, pivot, angles, scale, width, height):
     return depth
 
 
-def outline(cr, *, selected=False):
+def outline(cr, silhouettes, *, selected=False):
     """Оставляем только внешнюю часть штрихов вокруг общего силуэта."""
     import cairo
 
     # Сначала объединяем детали в растровую маску. Повторная обводка
     # сотен пересекающихся рёбер особенно дорога для лап пауков.
     cr.save()
-    left, top, right, bottom = cr.path_extents()
-    path = cr.copy_path()
     cr.new_path()
-    cr.rectangle(left-7, top-7, right-left+14, bottom-top+14)
+    # Не обрабатываем пустое пространство между объектами на каждом проходе.
+    # Оставляем запас под самую широкую обводку и сглаживание.
+    for (left, top, right, bottom), _ in silhouettes:
+        x, y = math.floor(left)-6, math.floor(top)-6
+        cr.rectangle(x, y, math.ceil(right)+6-x, math.ceil(bottom)+6-y)
     cr.clip()
     cr.push_group_with_content(cairo.CONTENT_ALPHA)
-    cr.append_path(path)
+    for _, path in silhouettes:
+        cr.append_path(path)
     cr.set_source_rgba(1, 1, 1, 1)
     cr.fill()
     mask = cr.pop_group()
     base = mask.get_matrix()
     cr.push_group()
-    strokes = (((5, (0, 0, 0, .32)), (3.5, (1, 1, 1, 1))) if selected else
-               ((4, (0, 0, 0, .13)), (1.5, (1, .97, .80, .96))))
-    for radius, color in strokes:
+    # Целые смещения по осям и диагоналям позволяют Cairo копировать
+    # пиксели маски без интерполяции на каждом проходе.
+    strokes = (((5, 4, (0, 0, 0, .32)), (4, 2, (1, 1, 1, 1))) if selected else
+               ((4, 3, (0, 0, 0, .13)), (2, 1, (1, .97, .80, .96))))
+    for radius, d, color in strokes:
         cr.set_source_rgba(*color)
-        for i in range(8):
-            angle = i*math.pi/4
+        for dx, dy in ((radius, 0), (0, radius), (-radius, 0), (0, -radius),
+                       (d, d), (-d, d), (-d, -d), (d, -d)):
             offset = cairo.Matrix(*base)
-            offset.translate(radius*math.cos(angle), radius*math.sin(angle))
+            offset.translate(dx, dy)
             mask.set_matrix(offset)
             cr.mask(mask)
     mask.set_matrix(base)

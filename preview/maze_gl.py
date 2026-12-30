@@ -87,9 +87,14 @@ in vec2 texcoord;
 flat in int kind;
 uniform sampler2D tiles;
 uniform float detail;
+uniform vec4 stroke;
 uniform int firstPlant;
 out vec4 pixel;
 void main() {
+    if (stroke.a > 0.0) {
+        pixel = vec4(stroke.rgb * stroke.a, stroke.a);
+        return;
+    }
     pixel = tint;
     if (kind != 0) {
         ivec2 pos = clamp(ivec2(texcoord * 16.0), 0, 15);
@@ -143,7 +148,7 @@ class Renderer:
     def __init__(self):
         self.program = program()
         self.locations = {key: gl.glGetUniformLocation(self.program, key.encode())
-                          for key in ("center", "camera", "scale", "opacity", "detail", "tiles", "firstPlant")}
+                          for key in ("center", "camera", "scale", "opacity", "detail", "tiles", "firstPlant", "stroke")}
         self.tiles = ct.c_uint()
         gl.glGenTextures(1, ct.byref(self.tiles))
         gl.glActiveTexture(0x84C0)
@@ -155,8 +160,9 @@ class Renderer:
                         0x1908, 0x1401, ct.c_char_p(atlas))
         gl.glBindTexture(0x0DE1, 0)
         self.vao = ct.c_uint()
-        # Exterior, focused floor, selection, translucent foundations, editor background.
-        self.buffers = (ct.c_uint * 5)()
+        # Exterior, focused floor, selection, translucent foundations, editor background,
+        # all outlined objects and the selected mob.
+        self.buffers = (ct.c_uint * 7)()
         gl.glGenVertexArrays(1, ct.byref(self.vao))
         gl.glGenBuffers(len(self.buffers), self.buffers)
         self.uploaded = [None] * len(self.buffers)
@@ -215,6 +221,39 @@ class Renderer:
             gl.glDepthMask(1)
             gl.glDisable(0x0BE2)
 
+    def draw_outlines(self, view, width, height, factor):
+        # Reuse the finished scene's depth buffer as a silhouette mask. With
+        # constant depth and GL_LESS, each pixel is written only once. Draw
+        # the original shapes invisibly, then the inner and outer rings.
+        gl.glEnable(0x0BE2)
+        gl.glBlendFunc(1, 0x0303)
+        gl.glDepthRange(ct.c_double(.5), ct.c_double(.5))
+        stroke = self.locations["stroke"]
+        try:
+            for index, blocks in enumerate(view.outline_blocks(), 5):
+                if not blocks:
+                    continue
+                gl.glClear(DEPTH_BUFFER)
+                gl.glViewport(0, 0, width, height)
+                gl.glUniform4f(stroke, *map(ct.c_float, (1, 1, 1, 1)))
+                gl.glColorMask(0, 0, 0, 0)
+                self.layer(index, blocks, 1)
+                gl.glColorMask(1, 1, 1, 1)
+                rings = (((4, 2, (1, 1, 1, 1)), (5, 4, (0, 0, 0, .32))) if index == 6 else
+                         ((2, 1, (1, .97, .80, .96)), (4, 3, (0, 0, 0, .45))))
+                for r, d, color in rings:
+                    gl.glUniform4f(stroke, *map(ct.c_float, color))
+                    for dx, dy in ((r, 0), (0, r), (-r, 0), (0, -r),
+                                   (d, d), (-d, d), (-d, -d), (d, -d)):
+                        gl.glViewport(dx*factor, dy*factor, width, height)
+                        gl.glDrawArraysInstanced(0x0004, 0, 18, len(blocks))
+        finally:
+            gl.glColorMask(1, 1, 1, 1)
+            gl.glUniform4f(stroke, *map(ct.c_float, (0, 0, 0, 0)))
+            gl.glViewport(0, 0, width, height)
+            gl.glDepthRange(ct.c_double(0), ct.c_double(1))
+            gl.glDisable(0x0BE2)
+
     def render(self, area, view):
         w, h = area.get_allocated_width(), area.get_allocated_height()
         factor = area.get_scale_factor()
@@ -248,6 +287,8 @@ class Renderer:
                     self.layer(index, blocks, opacity)
                 else:
                     self.draw_exterior(blocks, opacity, view.yaw, view.pitch)
+            if view.inside and view.monsters and view.floors:
+                self.draw_outlines(view, w*factor, h*factor, factor)
             gl.glBindTexture(0x0DE1, 0)
             gl.glBindVertexArray(0)
             gl.glBindBuffer(ARRAY_BUFFER, 0)

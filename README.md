@@ -103,7 +103,7 @@ For manual installation, copy the entire `dist/minotaurus` folder into your worl
 
 Hover over an icon in the toolbar above the preview to see its name and function. Turn on **Inside** to enable **Lighting** and **Mobs, traps and chests**.
 
-In **Inside** mode, mobs appear wherever the plan spawns them. Turn on **Mobs, traps and chests** to see their outlines and inspect their equipment.
+In **Inside** mode, mobs appear wherever the plan spawns them. Turn on **Mobs, traps and chests** to see their outlines and inspect their equipment. With OpenGL, outlines stay visible as you move the camera. With Cairo, they reappear when you stop moving or zooming.
 
 The preview loads textures for glow lichen, decorated pots and other blocks from Minecraft Java 26.4.1 in the default game directory. It uses built-in artwork when textures are unavailable. Game assets stay out of the datapack.
 

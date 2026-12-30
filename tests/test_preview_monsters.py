@@ -145,6 +145,68 @@ class PreviewMonsterTests(unittest.TestCase):
         self.assertIn("Неломаемый", describe("skeleton", "bow", "iron", courtyard=True))
         self.assertIn("Острота 1", describe("zombie"))
 
+    def test_cairo_camera_motion_defers_outlines_until_last_event(self):
+        import gi
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk, GLib
+        from preview.maze_preview import Section
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = 100
+        view.area.get_allocated_height.return_value = 100
+        block = (0, 0, 0, 63, (1, 1, 1), 0)
+        view.set_prepared(view.prepare_blocks([], {}),
+                          sections={MONSTER_LAYER: Section([block], {}, [])})
+        view.set_inside(True)
+        view.set_monsters(True)
+        view.monster_hits = [Mock()]
+        view.origin = (3, 10, 10, 0, .6, 1)
+        with patch.object(GLib, "timeout_add", side_effect=[11, 12]) as timer, \
+                patch.object(GLib, "source_remove") as remove, \
+                patch.object(view, "draw_monsters") as outlines:
+            view.drag(view.area, Mock(x=20, y=15))
+            self.assertFalse(view.monster_hits)
+            view.draw_labels(view.area, Mock())
+            view.scroll(view.area, Mock(direction=Gdk.ScrollDirection.UP))
+            remove.assert_called_once_with(11)
+            view.draw_labels(view.area, Mock())
+            outlines.assert_not_called()
+            self.assertTrue(view.blocks)
+            view.area.reset_mock()
+            timer.call_args.args[1]()
+            view.area.queue_draw.assert_called_once_with()
+            view.draw_labels(view.area, Mock())
+            outlines.assert_called_once()
+
+    def test_gl_reuses_outline_blocks_and_projects_only_for_hit_testing(self):
+        from preview.interior import box
+        from preview.maze_preview import Section
+
+        view = MazeView.__new__(MazeView)
+        view.area = view.gl_area = Mock()
+        view.labels = Mock()
+        view.area.get_allocated_width.return_value = 100
+        view.area.get_allocated_height.return_value = 100
+        block = (0, 0, 0, box(0, 0, 0, 16, 16, 16)[3], (1, 1, 1), 0)
+        section = Section([block], {}, [], (("forge", 0, 1, "spider", ""),))
+        view.set_prepared(view.prepare_blocks([], {}), sections={MONSTER_LAYER: section})
+        view.set_inside(True)
+        view.set_monsters(True)
+        view.monster_tooltip = maze._monster_tooltip
+        view.pivot = (0, 0, 0)
+        blocks, selected = view.outline_blocks()
+        self.assertEqual(blocks, [block])
+        self.assertFalse(selected)
+        with patch.object(view, "project_targets", wraps=view.project_targets) as project:
+            view.camera_moved(view.area)
+            view.draw_labels(view.area, Mock())
+            self.assertIs(view.outline_blocks()[0], blocks)
+            project.assert_not_called()
+            for _ in range(2):
+                self.assertEqual(view.monster_at(50, 50), maze._monster_tooltip("spider", ""))
+            project.assert_called_once()
+
     def test_outline_and_hit(self):
         try:
             import cairo
@@ -175,6 +237,24 @@ class PreviewMonsterTests(unittest.TestCase):
         self.assertLess(red(17), red(0))
         self.assertEqual(view.monster_at(40, 40), maze._monster_tooltip("spider", ""))
         self.assertIsNone(view.monster_at(10, 40))
+
+    def test_outline_clips_each_object_but_merges_overlaps(self):
+        import cairo
+        from preview.monsters import outline
+
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 160, 60)
+        cr = cairo.Context(surface)
+        silhouettes = []
+        for x in (10, 20, 120):
+            cr.rectangle(x, 20, 20, 20)
+            silhouettes.append((cr.path_extents(), cr.copy_path()))
+            cr.new_path()
+        outline(cr, silhouettes)
+        row = surface.get_data().cast("I")[30*160:31*160]
+        self.assertTrue(row[9] and row[40] and row[119] and row[140])
+        self.assertFalse(any(row[10:40]))
+        self.assertFalse(any(row[46:114]))
+        self.assertTrue(cr.in_clip(80, 30))
 
     def test_selected_mob_has_thicker_white_outline(self):
         import cairo

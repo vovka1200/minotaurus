@@ -1808,6 +1808,10 @@ class MazeView:
     labels = None
 
     monster_hits = ()
+    outline_timer = None
+    hit_projection = None
+    outline_layers = None
+    selected_mob = None
     pressed_monster = None
     monster_popover = None
     hover_timer = None
@@ -1970,6 +1974,7 @@ class MazeView:
                 if focused or self.floor_y is None:
                     for kind, faces in groups.items():
                         self.groups[kind].extend(faces)
+        self.outline_layers = None
         self.selected = [block for kind in self.highlighted for block in self.groups[kind]]
 
     def render_layers(self):
@@ -1985,6 +1990,7 @@ class MazeView:
     def redraw(self, area=None):
         self.clear_hover()
         self.monster_hits = ()
+        self.hit_projection = None
         if self.inside or self.cut is not None:
             self.update_sections()
         if self.gl_area:
@@ -2054,6 +2060,7 @@ class MazeView:
         if kinds != self.highlighted:
             self.highlighted = kinds
             self.recenter()
+        self.outline_layers = None
         self.selected = [block for kind in self.highlighted for block in self.groups[kind]]
         self.redraw()
 
@@ -2314,6 +2321,23 @@ class MazeView:
         cx, cy, cz = start
         self.pivot = cx - u*c - v*s*sp, cy + v*cp, cz + u*s - v*c*sp
 
+    def camera_moved(self, area):
+        # Модели остаются в сцене. Дорогие контуры и области для подсказок
+        # строим один раз, когда перестают приходить события движения.
+        if not self.gl_area and self.inside and self.monsters and self.floors:
+            from gi.repository import GLib
+            if self.outline_timer:
+                GLib.source_remove(self.outline_timer)
+
+            def restore_outlines():
+                self.outline_timer = None
+                if self.inside and self.monsters:
+                    self.area.queue_draw()
+                return GLib.SOURCE_REMOVE
+
+            self.outline_timer = GLib.timeout_add(100, restore_outlines)
+        self.redraw(area)
+
     def drag(self, area, event):
         if not self.origin:
             self.hover_monster(area, event.x, event.y)
@@ -2333,7 +2357,7 @@ class MazeView:
                 yaw, pitch, direction = start
                 self.yaw = yaw + direction * dx * 0.009
                 self.pitch = min(math.pi/2, max(-math.pi/2, pitch + dy * 0.008))
-            self.redraw(area)
+            self.camera_moved(area)
 
     def scroll(self, area, event):
         from gi.repository import Gdk
@@ -2344,7 +2368,7 @@ class MazeView:
             self.zoom = self.max_zoom
         if self.origin and self.origin[0] == 1:
             self.origin = (1, event.x, event.y, *self.pivot)
-        self.redraw(area)
+        self.camera_moved(area)
         return True
 
     def draw(self, area, cr):
@@ -2533,6 +2557,11 @@ class MazeView:
             return self.monster_tooltip(*hit[:2])
 
     def object_at(self, x, y):
+        if self.hit_projection and self.monster_tooltip:
+            import cairo
+            cr = cairo.Context(cairo.RecordingSurface(cairo.CONTENT_ALPHA, None))
+            self.project_targets(cr, *self.hit_projection)
+            self.hit_projection = None
         if not self.monster_hits or not self.monster_tooltip:
             return None
         import cairo
@@ -2547,8 +2576,7 @@ class MazeView:
                     return mob, data, point
         return None
 
-    def draw_monsters(self, cr, angles, scale, width, height):
-        hits = []
+    def visible_targets(self):
         for floor, sections in self.floors.items():
             if self.floor_y is not None and floor != self.floor_y:
                 continue
@@ -2558,16 +2586,33 @@ class MazeView:
                 for i, (kind, start, end, mob, data) in enumerate(section.targets):
                     if self.selected and kind not in self.highlighted:
                         continue
-                    depth = silhouette(cr, section.blocks[start:end], self.pivot, angles, scale, width, height)
-                    if depth != -math.inf:
-                        point = section.target_points[i] if section.target_points else None
-                        hits.append((depth, cr.path_extents(), cr.copy_path(), mob, data, point))
+                    point = section.target_points[i] if section.target_points else None
+                    yield section.blocks[start:end], mob, data, point
+
+    def outline_blocks(self):
+        # Срез стен и выбор комнат сбрасывают кэш. При вращении в пределах
+        # одного среза на видеокарте остаются те же два буфера.
+        if self.outline_layers is None or self.outline_layers[0] is not self.selected_mob:
+            normal, selected = [], []
+            for blocks, _, _, point in self.visible_targets():
+                normal.extend(blocks)
+                if self.selected_mob and self.object_targets.get(point) is self.selected_mob:
+                    selected.extend(blocks)
+            self.outline_layers = self.selected_mob, normal, selected
+        return self.outline_layers[1:]
+
+    def project_targets(self, cr, angles, scale, width, height):
+        hits = []
+        for blocks, mob, data, point in self.visible_targets():
+            depth = silhouette(cr, blocks, self.pivot, angles, scale, width, height)
+            if depth != -math.inf:
+                hits.append((depth, cr.path_extents(), cr.copy_path(), mob, data, point))
         self.monster_hits = sorted(hits, key=lambda entry: entry[0], reverse=True)
-        if hits:
-            cr.new_path()
-            for _, _, path, _, _, _ in hits:
-                cr.append_path(path)
-            outline(cr)
+
+    def draw_monsters(self, cr, angles, scale, width, height):
+        self.project_targets(cr, angles, scale, width, height)
+        if self.monster_hits:
+            outline(cr, [(bounds, path) for _, bounds, path, *_ in self.monster_hits])
 
     def plane_projection(self, width, height, scale):
         """Project the room outline and its doorway symbols in the same X/Z plane."""
@@ -2635,8 +2680,12 @@ class MazeView:
         project = self.plane_projection(width, height, scale)
         if self.show_solution and self.solution_line:
             self.draw_solution(cr, project, scale)
-        if self.inside and self.monsters and self.floors:
-            self.draw_monsters(cr, (c, s, cp, sp), scale, width, height)
+        if self.inside and self.monsters and self.floors and not self.outline_timer:
+            if self.gl_area:
+                # OpenGL draws the outlines. Only project paths on pointer demand.
+                self.hit_projection = (c, s, cp, sp), scale, width, height
+            else:
+                self.draw_monsters(cr, (c, s, cp, sp), scale, width, height)
         labels = []
         if min(width, height) >= 120:
             cr.save()

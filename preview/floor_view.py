@@ -531,11 +531,9 @@ class FloorView(MazeView):
     def draw_monsters(self, cr, angles, scale, width, height):
         super().draw_monsters(cr, angles, scale, width, height)
         if self.selected_mob:
-            for _, _, path, _, _, point in self.monster_hits:
+            for _, bounds, path, _, _, point in self.monster_hits:
                 if self.object_targets.get(point) is self.selected_mob:
-                    cr.new_path()
-                    cr.append_path(path)
-                    outline(cr, selected=True)
+                    outline(cr, [(bounds, path)], selected=True)
                     break
 
     def draw_labels(self, area, cr):
