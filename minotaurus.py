@@ -13048,6 +13048,8 @@ def _window_header(root, ui):
                 " repeat a layout, or clear the seed for a random one. Click Generate to write the pack to "
                 "dist/minotaurus/. Click Stop to cancel.").format(MAZE_MIN_ROOMS, gui_room_limit(GUI_MAX_FLOORS))),
             (tr("Конструктор этажа", "Floor editor"), tr(
+                "Слева на верхней панели находятся кнопки «Сохранить» и «Отмена». "
+                "Справа от них задайте название, сид, тип и оформление плана.\n\n"
                 "Выберите этаж в дереве. Нажмите «+ Комната» и выберите тип комнаты или двора. "
                 "После добавления тип изменить нельзя. Перетащите комнату, лестницу или подпись входа и выхода. "
                 "Под деревом в разделе «Проходы» отметьте нужные двери комнаты или двора. "
@@ -13069,6 +13071,8 @@ def _window_header(root, ui):
                 "Корзина удаляет в том числе автоматические дворы и сокровищницу. Без сокровищницы выход "
                 "сохраняется, а маяк и шахта над ним не строятся. Чтобы вернуть зал, на последнем этаже "
                 "выберите «+ Комната» → «Сокровищница».",
+                "The top toolbar starts with Save and Cancel. Use the fields to their right to set the plan "
+                "name, seed, structure and appearance.\n\n"
                 "Select a floor in the tree. Click + Room and choose a room or courtyard type. "
                 "The type is fixed once added. Drag a room, staircase, entrance label or exit label to pin it. "
                 "Under Passages, choose which doors of the selected room or courtyard to keep open. "
@@ -13493,17 +13497,26 @@ def _integer_slider(Gtk, style, name, minimum, maximum, initial, *, upper_label=
     return row, slider, caption
 
 
-def _labeled_combo(Gtk, name, ui=None):
+def _labeled_combo(Gtk, name, ui=None, *, compact=False):
     from gi.repository import Pango
 
     combo = Gtk.ComboBoxText()
     field, caption = _labeled_field(Gtk, combo, name, ui or Bindings())
     combo.set_popup_fixed_width(False)
     for cell in combo.get_cells():
-        cell.set_property("xalign", 1.0)
+        cell.set_property("xalign", 0.0 if compact else 1.0)
         cell.set_property("ellipsize", Pango.EllipsizeMode.END)
     # Reserve space only in the closed view, leaving the popup full width.
-    caption.connect("size-allocate", lambda _, rect: combo.get_child().set_margin_start(rect.width + 10))
+    if compact:
+        caption.set_valign(Gtk.Align.START)
+        caption.set_margin_top(2)
+        caption.set_margin_end(8)
+        caption.set_ellipsize(Pango.EllipsizeMode.END)
+        caption.get_style_context().add_class("dim-label")
+        caption.set_markup(f"<small>{name}</small>")
+        caption.connect("size-allocate", lambda _, rect: combo.get_child().set_margin_top(rect.height))
+    else:
+        caption.connect("size-allocate", lambda _, rect: combo.get_child().set_margin_start(rect.width + 10))
     return field, combo
 
 
@@ -13567,25 +13580,26 @@ def _segmented_choice(Gtk, name, choices, selected, ui):
 
 def _appearance_controls(Gtk, values, seed, seed_label, *, title=None, ui=None):
     ui = ui or Bindings()
-    materials = Gtk.Grid(column_spacing=8, row_spacing=6)
     selectors = {}
 
     seed_field = _seed_field(Gtk, seed, seed_label, ui)
     if title is not None:
+        materials = Gtk.Box(spacing=6)
         title.set_width_chars(14)
-        materials.attach(_entry_field(Gtk, title, tr("Название плана", "Plan name")), 0, 0, 1, 1)
-        materials.attach(seed_field, 1, 0, 1, 1)
+        materials.add(_entry_field(Gtk, title, tr("Название плана", "Plan name")))
+        materials.add(seed_field)
     else:
+        materials = Gtk.Grid(column_spacing=8, row_spacing=6)
         first = Gtk.Box(spacing=8)
         first.add(seed_field)
         materials.attach(first, 0, 0, 1, 1)
     for index, (option, (label, choices)) in enumerate(APPEARANCE_FIELDS.items()):
-        field, combo = _labeled_combo(Gtk, label, ui)
+        field, combo = _labeled_combo(Gtk, label, ui, compact=title is not None)
         for key, caption in choices.items():
             combo.append(key, caption)
         combo.set_active_id(values[option] if values else next(iter(choices)))
         if title is not None:
-            materials.attach(field, (index + 2) % 4, (index + 2) // 4, 1, 1)
+            materials.add(field)
         elif option == "structure":
             first.pack_end(field, True, True, 0)
         else:
@@ -13595,6 +13609,16 @@ def _appearance_controls(Gtk, values, seed, seed_label, *, title=None, ui=None):
     ui.tooltip(selectors["stairs"], Text(
         "Внутри по умолчанию используется дуб. На крыше ступени всегда из материала стен.",
         "Indoor stairs use oak by default. Roof stairs always match the wall material."))
+
+    if title is not None:
+        def show_choice(combo, hint):
+            value = combo.get_active_text()
+            combo.set_tooltip_text(f"{value}\n{hint}" if hint else value)
+
+        for combo in selectors.values():
+            hint = combo.get_tooltip_text()
+            combo.connect("changed", show_choice, hint)
+            show_choice(combo, hint)
 
     def translate():
         for option, combo in selectors.items():
@@ -14676,6 +14700,26 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     return pane, validate
 
 
+def _plan_toolbar(Gtk, dialog, title, seed, appearance):
+    toolbar = Gtk.Box(spacing=6)
+    toolbar.get_style_context().add_class(Gtk.STYLE_CLASS_TOOLBAR)
+    for label, icon, response in (
+        (tr("Сохранить", "Save"), "document-save-symbolic", Gtk.ResponseType.ACCEPT),
+        (tr("Отмена", "Cancel"), "object-rotate-left-symbolic", Gtk.ResponseType.CANCEL),
+    ):
+        button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        if response == Gtk.ResponseType.ACCEPT:
+            button.get_style_context().add_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION)
+        button.set_tooltip_text(label)
+        button.get_accessible().set_name(label)
+        button.connect("clicked", lambda _, code: dialog.response(code), response)
+        toolbar.add(button)
+    toolbar.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+    controls, selectors = _appearance_controls(Gtk, appearance, seed, tr("Сид", "Seed"), title=title)
+    toolbar.add(controls)
+    return toolbar, selectors
+
+
 def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_settings=None):
     from gi.repository import Gdk
 
@@ -14706,16 +14750,14 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
     update_toggle()
     header.pack_end(toggle)
     dialog.set_titlebar(header)
-    button_icon(dialog.add_button(tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL), "window-close")
-    button_icon(dialog.add_button(tr("Сохранить", "Save"), Gtk.ResponseType.ACCEPT), "document-save")
     body = dialog.get_content_area()
     body.set_border_width(12)
     body.set_spacing(6)
     title = Gtk.Entry(text=name)
     plan_seed = Gtk.Entry(text=seed_text)
-    controls, selectors = _appearance_controls(
-        Gtk, appearance, plan_seed, tr("Сид плана", "Plan seed"), title=title)
-    body.add(controls)
+    toolbar, selectors = _plan_toolbar(Gtk, dialog, title, plan_seed, appearance)
+    body.add(toolbar)
+    dialog.set_focus(title)
     body.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
     status = Gtk.Label(xalign=0, wrap=True)
     columns, read_plan = _plan_columns(Gtk, plan, plan_seed, selectors, status, preview_settings)

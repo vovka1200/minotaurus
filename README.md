@@ -120,7 +120,9 @@ In **Random** mode, the **Minimum rooms** slider shows your chosen minimum on th
 
 To set floors, minimum rooms or fill depth, drag the slider or type a number on the right and press **Enter**. Leave the seed blank for a fresh result.
 
-In **Plan** mode, click **+** to create a plan, the pencil to edit it or the trash icon to delete it. Give the plan a unique name. For example, to build a two-floor castle with a kitchen and a library, follow these steps.
+In **Plan** mode, click **+** to create a plan, the pencil to edit it or the trash icon to delete it. The editor’s top toolbar starts with **Save** and **Cancel**. Use the fields to their right to give the plan a unique name and choose its seed, structure and materials.
+
+To build a two-floor castle with a kitchen and a library, follow these steps.
 
 1. Select the first floor in the tree. Click **+ Room** and choose **Kitchen** from the menu. The room type is fixed once added. Add a pantry on the same floor. Each pantry needs its own kitchen.
 2. Click **+ Floor** and add a library there. Select the room to set its dimensions or leave the size random.

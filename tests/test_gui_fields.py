@@ -53,6 +53,33 @@ class GuiFieldTests(unittest.TestCase):
                     self.assertGreater(seed.get_text_area().x,
                                        caption.get_margin_start() + caption.get_allocated_width())
 
+    def test_plan_toolbar_starts_with_save_and_cancel_then_all_fields_in_one_row(self):
+        Gtk = self.Gtk
+        dialog = Gtk.Dialog()
+        self.addCleanup(dialog.destroy)
+        responses = []
+        dialog.connect("response", lambda _, code: responses.append(code))
+        title, seed = Gtk.Entry(), Gtk.Entry()
+        toolbar, selectors = maze._plan_toolbar(Gtk, dialog, title, seed, None)
+        dialog.get_content_area().add(toolbar)
+        self.assertEqual(toolbar.get_orientation(), Gtk.Orientation.HORIZONTAL)
+        save, cancel, _, fields = toolbar.get_children()
+        self.assertTrue(save.get_style_context().has_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION))
+        self.assertFalse(cancel.get_style_context().has_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION))
+        for button, label in ((save, maze.tr("Сохранить", "Save")), (cancel, maze.tr("Отмена", "Cancel"))):
+            self.assertIsNotNone(button.get_image())
+            self.assertFalse(button.get_label())
+            self.assertEqual(button.get_tooltip_text(), label)
+            self.assertEqual(button.get_accessible().get_name(), label)
+            button.clicked()
+        self.assertEqual(responses, [Gtk.ResponseType.ACCEPT, Gtk.ResponseType.CANCEL])
+        self.assertEqual(fields.get_orientation(), Gtk.Orientation.HORIZONTAL)
+        self.assertEqual([field.get_child() for field in fields.get_children()],
+                         [title, seed, *(selectors[key] for key in maze.APPEARANCE_FIELDS)])
+        for combo in selectors.values():
+            combo.set_active(1)
+            self.assertIn(combo.get_active_text(), combo.get_tooltip_text())
+
     def test_slider_and_entry_share_limits_and_value(self):
         Gtk = self.Gtk
         row, slider, _ = maze._integer_slider(Gtk, Gtk.CssProvider(), "Rooms", 9, 60, 12)
