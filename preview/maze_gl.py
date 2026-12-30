@@ -161,8 +161,8 @@ class Renderer:
         gl.glBindTexture(0x0DE1, 0)
         self.vao = ct.c_uint()
         # Exterior, focused floor, selection, translucent foundations, editor background,
-        # all outlined objects and the selected mob.
-        self.buffers = (ct.c_uint * 7)()
+        # visible mobs, occluded mobs and objects, selected mob.
+        self.buffers = (ct.c_uint * 8)()
         gl.glGenVertexArrays(1, ct.byref(self.vao))
         gl.glGenBuffers(len(self.buffers), self.buffers)
         self.uploaded = [None] * len(self.buffers)
@@ -239,9 +239,11 @@ class Renderer:
                 gl.glColorMask(0, 0, 0, 0)
                 self.layer(index, blocks, 1)
                 gl.glColorMask(1, 1, 1, 1)
-                rings = (((4, 2, (1, 1, 1, 1)), (5, 4, (0, 0, 0, .32))) if index == 6 else
+                rings = (((4, 2, (1, 1, 1, 1)), (5, 4, (0, 0, 0, .32))) if index == 7 else
                          ((2, 1, (1, .97, .80, .96)), (4, 3, (0, 0, 0, .45))))
                 for r, d, color in rings:
+                    if index == 5:
+                        color = (*color[:3], color[3]*.45)
                     gl.glUniform4f(stroke, *map(ct.c_float, color))
                     for dx, dy in ((r, 0), (0, r), (-r, 0), (0, -r),
                                    (d, d), (-d, d), (-d, -d), (d, -d)):

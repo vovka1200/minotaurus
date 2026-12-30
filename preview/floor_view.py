@@ -160,8 +160,8 @@ class FloorView(MazeView):
         free = sorted(ordered[1:-1], key=lambda point: screen(point)[1])
         return dict(left=ordered[0], right=ordered[-1], top=free[0], bottom=free[-1])
 
-    def set_active(self, key, *, resizable=False):
-        self.selected_mob = None
+    def set_active(self, key, *, resizable=False, mob=None):
+        self.selected_mob = mob
         self.active = key
         self.resize_start = self.resize_options = self.resize_preview = None
         self.corners = self.outer_corners(self.footprints[key]) if key in self.anchors else ()
@@ -497,6 +497,8 @@ class FloorView(MazeView):
                 self.selected_mob = target if ":mob:" in target[1] else None
                 if self.selected_mob:
                     self.pressed_monster = None
+                    room, key, _ = target
+                    self.select((*room["design_key"], int(key.split(":")[2])))
             super().release(area, event)
             if any(delta):
                 self.move_object(target, *delta)

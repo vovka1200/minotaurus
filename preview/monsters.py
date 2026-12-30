@@ -223,7 +223,7 @@ def silhouette(cr, blocks, pivot, angles, scale, width, height):
     return depth
 
 
-def outline(cr, silhouettes, *, selected=False):
+def outline(cr, silhouettes, *, selected=False, dim=False):
     """Оставляем только внешнюю часть штрихов вокруг общего силуэта."""
     import cairo
 
@@ -262,5 +262,5 @@ def outline(cr, silhouettes, *, selected=False):
     cr.set_source_rgba(1, 1, 1, 1)
     cr.mask(mask)
     cr.pop_group_to_source()
-    cr.paint()
+    cr.paint_with_alpha(.45 if dim else 1)
     cr.restore()

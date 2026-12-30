@@ -195,7 +195,8 @@ class PreviewMonsterTests(unittest.TestCase):
         view.set_monsters(True)
         view.monster_tooltip = maze._monster_tooltip
         view.pivot = (0, 0, 0)
-        blocks, selected = view.outline_blocks()
+        blocks, bright, selected = view.outline_blocks()
+        self.assertFalse(bright)
         self.assertEqual(blocks, [block])
         self.assertFalse(selected)
         with patch.object(view, "project_targets", wraps=view.project_targets) as project:
@@ -228,6 +229,7 @@ class PreviewMonsterTests(unittest.TestCase):
         view.selected = []
         view.floors = {0: {MONSTER_LAYER: Section(blocks, {}, [], (("forge", 0, 2, "spider", ""),))}}
         cr.translate(4, 0)
+        view.blocks = []
         view.draw_monsters(cr, (1, 0, 1, 0), 20, 80, 80)
         pixels = surface.get_data().cast("I")
         def red(x):
@@ -235,6 +237,18 @@ class PreviewMonsterTests(unittest.TestCase):
         self.assertEqual(red(40), red(0))
         self.assertGreater(red(19), red(0))
         self.assertLess(red(17), red(0))
+        visible = red(19)
+        view.blocks = [(0, 0, 2, 63, (1, 1, 1), 0)]
+        view.diameter = 6
+        view.outline_walls = None
+        cr.set_source_rgb(.5, .5, .5)
+        cr.paint()
+        view.draw_monsters(cr, (1, 0, 1, 0), 20, 80, 80)
+        self.assertGreater(red(19), visible)
+        view.yaw = view.pitch = 0
+        self.assertEqual(view.outline_blocks(), ([], blocks, []))
+        view.yaw = 1.57
+        self.assertEqual(view.outline_blocks(), (blocks, [], []))
         self.assertEqual(view.monster_at(40, 40), maze._monster_tooltip("spider", ""))
         self.assertIsNone(view.monster_at(10, 40))
 
@@ -273,6 +287,7 @@ class PreviewMonsterTests(unittest.TestCase):
         view.selected_mob = {}, "library:mob:0:skeleton:0", (-1, 0)
         view.object_targets = {points[0]: view.selected_mob}
         surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 100, 80)
+        view.blocks = []
         view.draw_monsters(cairo.Context(surface), (1, 0, 1, 0), 20, 100, 80)
         pixels = surface.get_data().cast("I")
         self.assertEqual(pixels[40*100+17], 0xffffffff)

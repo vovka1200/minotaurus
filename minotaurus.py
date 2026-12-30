@@ -741,10 +741,14 @@ def roll_warehouse_chest_loot(rng: random.Random) -> list[tuple[str, int]]:
 BUTTON_WALL = '"minecraft:can_place_on":{blocks:"minecraft:stone_bricks"}'
 
 
-def light_placement(wall="stone_bricks", floor="oak_planks", planks="birch_planks") -> str:
-    allowed = dict.fromkeys((wall, floor, planks, "barrel"))
+def _can_place_on(*materials):
+    allowed = dict.fromkeys(materials)
     blocks = ",".join(f'"minecraft:{block}"' for block in allowed)
     return f'"minecraft:can_place_on":{{blocks:[{blocks}]}}'
+
+
+def light_placement(wall="stone_bricks", floor="oak_planks", planks="birch_planks", *extra) -> str:
+    return _can_place_on(wall, floor, planks, "barrel", *extra)
 
 
 LIGHT_PLACEMENT = light_placement()
@@ -6040,8 +6044,14 @@ def _minotaur_damage(p, bounds, walls, rng, face, *, dungeon, interior, exit_cel
         commands.append(f"setblock {p(f, y, r)} minecraft:cracked_{brick}s")
     worn = set()
     if not dungeon:
-        moss = _minotaur_patches(bounds, masonry, damaged | cracked, copy.copy(rng),
+        moss_rng = copy.copy(rng)
+        moss = _minotaur_patches(bounds, masonry, damaged | cracked, moss_rng, surface=walls,
                                  count_per_side=8, heights=(0, 0, 1, 2))
+        # Наружную стену двора видно и с фасада замка.
+        ends = {(f, r) for f, r in perimeter
+                if min(abs(f-f0), abs(f-f1)) <= 1 and min(abs(r-r0), abs(r-r1)) <= 1}
+        moss.update(_minotaur_patches(bounds, masonry, damaged | cracked, moss_rng, surface=ends,
+                                      count_per_side=1, heights=(0, 0, 1)))
         commands.extend(f"setblock {p(f, y, r)} minecraft:mossy_stone_bricks" for f, y, r in sorted(moss))
         worn = _minotaur_worn_grass(bounds, masonry, gravel, crack_rng)
         commands.extend(f"setblock {p(f, -1, r)} minecraft:dirt_path" for f, r in sorted(worn))
@@ -8293,6 +8303,28 @@ ARMOR_LABELS = translated_table(lambda: {"leather": tr("Кожаная", "Leathe
                 "iron": tr("Железная", "Iron"), "diamond": tr("Алмазная", "Diamond")})
 
 
+ARMOR_SLOTS = translated_table(lambda: {
+    "head": tr("Шлем", "Helmet"), "chest": tr("Нагрудник", "Chestplate"),
+    "legs": tr("Поножи", "Leggings"), "feet": tr("Ботинки", "Boots"),
+})
+
+
+def _armor_material_label(key, slot):
+    label = ARMOR_LABELS[key]
+    if localization.ENGLISH:
+        return label
+    suffix = "ые" if slot in ("feet", "legs") else "ой" if key == "golden" else "ый"
+    return label[:-2] + suffix
+
+
+def _valid_armor(value, options):
+    if isinstance(value, str):
+        return value in options
+    return (isinstance(value, list) and len(value) == len(ARMOR_SLOTS)
+            and all(isinstance(part, str) and (part in options or (i > 0 and part == "none"))
+                    for i, part in enumerate(value)))
+
+
 def _gear_options(mob, courtyard):
     if mob in UNARMED_MONSTERS:
         return {}, {}
@@ -8372,7 +8404,7 @@ def _plan_row(row):
                     valid = True
                 else:
                     valid = isinstance(gear[0], str) and gear[0] in weapons
-                if len(gear) != 2 or not valid or not isinstance(gear[1], str) or gear[1] not in armor:
+                if len(gear) != 2 or not valid or not _valid_armor(gear[1], armor):
                     raise ValueError(tr("Недопустимое оружие или броня для монстра «{0}»", "Invalid weapon or armor for “{0}”").format(MONSTER_LABELS[mob]))
         extra = [monsters]
     if kind == MINOTAUR_YARD and size and tuple(size) == (33, 33):
@@ -11115,17 +11147,17 @@ def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=Fa
         if mob not in CASTER_ATTACKS and weapon != "none":
             gear["mainhand"] = weapon
         protect = courtyard and mob in SUN_SENSITIVE_MONSTERS
-        if armor_type == "random":
+        parts = armor_type if isinstance(armor_type, list) else [armor_type] * len(ARMOR_SLOTS)
+        if "random" in parts:
             armor, mask = roll_armor_loot(rng)
             if protect:
                 mask = 0b1111
-        elif armor_type == "none":
-            armor, mask = (), 0
-        else:
-            armor, mask = MONSTER_ARMOR[armor_type], 0b1111
-        for i, slot in enumerate(("head", "chest", "legs", "feet")):
-            if mask & (1 << i):
-                gear[slot] = armor[i]
+        for i, (slot, material) in enumerate(zip(ARMOR_SLOTS, parts)):
+            if material == "random":
+                if mask & (1 << i):
+                    gear[slot] = armor[i]
+            elif material != "none":
+                gear[slot] = MONSTER_ARMOR[material][i]
         enchanted = rng.sample(list(gear), rng.randint(2, 3)) if difficulty == "hard" else None
         items = [_monster_item(slot, item, rng, protect, None if enchanted is None else slot in enchanted)
                  for slot, item in gear.items()]
@@ -11194,7 +11226,6 @@ def _monster_tooltip(mob, data):
 
 
 def _equipment_lines(mob, data):
-    slots = {"head": tr("Шлем", "Helmet"), "chest": tr("Нагрудник", "Chestplate"), "legs": tr("Поножи", "Leggings"), "feet": tr("Ботинки", "Boots")}
     enchants = {"protection": tr("Защита", "Protection"), "sharpness": tr("Острота", "Sharpness"), "power": tr("Сила", "Power"), "quick_charge": tr("Быстрая зарядка", "Quick Charge")}
     gear = {}
     for slot, item, components in re.findall(
@@ -11202,12 +11233,7 @@ def _equipment_lines(mob, data):
         if slot == "mainhand":
             text = _gear_options(mob, False)[0][item]
         else:
-            material = ARMOR_LABELS[item.split("_")[0]]
-            if not localization.ENGLISH:
-                material = material[:-2]
-                suffix = "ые" if slot in ("feet", "legs") else "ой" if material == "Золот" else "ый"
-                material += suffix
-            text = material + " " + slots[slot].lower()
+            text = _armor_material_label(item.split("_")[0], slot) + " " + ARMOR_SLOTS[slot].lower()
         for key, level in re.findall(r'"minecraft:(\w+)":(\d+)', components):
             if key in enchants:
                 text += f" · {enchants[key]} {level}"
@@ -11586,6 +11612,74 @@ def _start_chest_commands(face, placements, mobs, *, traps=False):
     ]
 
 
+MOSSY_WALLS = {"stone_bricks": "mossy_stone_bricks", "cobblestone": "mossy_cobblestone"}
+
+
+def _facade_corners(cells):
+    """Выпуклые и вогнутые углы общего контура этажа."""
+    corners = set()
+    for x, z in cells:
+        for dx, dz in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+            side = (x+dx, z) in cells
+            front = (x, z+dz) in cells
+            if (not side and not front) or (side and front and (x+dx, z+dz) not in cells):
+                corners.add((x, z))
+                break
+    return corners
+
+
+def _castle_moss_commands(rooms, seed, wall):
+    moss = MOSSY_WALLS.get(wall)
+    if not moss:
+        return []
+    open_types = (*MAZE_BRIDGE_TYPES, BALCONY_TYPE1, STAIRCASE3_FUNCTION_NAME)
+    enclosed = [(i, room) for i, room in enumerate(rooms)
+                if not room.get("dungeon") and room["type"] not in open_types]
+    floors = defaultdict(set)
+    for _, room in enclosed:
+        floors[room.get("y", 0)].update(room["footprint"])
+    turns = {y: _facade_corners(cells) for y, cells in floors.items()}
+    commands = []
+    for index, room in enclosed:
+        kind = room["type"]
+        if kind == MINOTAUR_YARD:
+            continue
+        # Локальные координаты сохраняют рисунок при повороте замка.
+        walls = {_object_point(room, cell, local=True) for cell in room["footprint"] - room["interior"]}
+        y = room.get("y", 0)
+        corners = []
+        for x, z in sorted(walls):
+            u, v = _object_point(room, (x, z))
+            if (u, v) in turns[y]:
+                corners.append((x, z))
+            elif (all((u+dx, v+dz) in floors[y] for dx, dz in DIR_VECTORS.values())
+                  and ((x-1, z) in walls or (x+1, z) in walls)
+                  and ((x, z-1) in walls or (x, z+1) in walls)):
+                # Внутренний угол комнаты, скрытый от фасада.
+                corners.append((x, z))
+        rng = random.Random(f"moss:{room.get('room_seed', seed)}:{kind}:{index}")
+        heights = {}
+        # В трёх углах из четырёх мох поднимается выше и переходит на обе стены.
+        for x, z in rng.sample(corners, len(corners) - len(corners)//4):
+            heights[x, z] = rng.randint(2, 3)
+            for dx, dz in DIR_VECTORS.values():
+                cell = x+dx, z+dz
+                if cell in walls:
+                    heights.setdefault(cell, rng.choice((1, 1, 2)))
+        for x, z in sorted(walls):
+            if (x, z) not in heights and rng.random() < 0.005:
+                heights[x, z] = 1
+                for dx, dz in DIR_VECTORS.values():
+                    cell = x+dx, z+dz
+                    if cell in walls and rng.random() < 0.35:
+                        heights.setdefault(cell, 1)
+        for cell, height in heights.items():
+            x, z = _object_point(room, cell)
+            commands.append(f"fill ~{x} ~{y} ~{z} ~{x} ~{y+height-1} ~{z} "
+                            f"minecraft:{moss} replace minecraft:{wall}")
+    return commands
+
+
 def _maze_variant_commands(
     placements: list[dict],
     seed: int | None,
@@ -11595,6 +11689,7 @@ def _maze_variant_commands(
     interior: bool = True,
     monsters: bool = False,
     difficulty: str = "normal",
+    wall: str = "stone_bricks",
 ) -> list[str]:
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}_{target_face}, "
@@ -11614,6 +11709,7 @@ def _maze_variant_commands(
                                          covered=covered, deferred=deferred)
     commands += _maze_room_commands(placements, decor_rng, interior=interior)
     if not dungeon:
+        commands += _castle_moss_commands(placements, seed, wall)
         commands += _roof_commands(placements, covered=covered)
     elif interior:
         for room in placements:
@@ -11753,10 +11849,10 @@ def _optimize_functions(functions, stage=_ignore_stage, materials=None, *, dunge
             bodies[face] = _merge_blocks(_function_text(lines, materials, dungeon=dungeon).splitlines())
 
 
-def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, monsters=False, difficulty="normal"):
+def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, wall="stone_bricks", monsters=False, difficulty="normal"):
     build, remove = {}, {}
     maze, _ = _maze_commands(
-        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior, monsters=monsters, difficulty=difficulty,
+        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior, monsters=monsters, wall=wall, difficulty=difficulty,
     )
     demaze, _ = _demaze_commands(
         seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage, monsters=monsters,
@@ -12370,6 +12466,7 @@ def _maze_commands(
     interior: bool = True,
     monsters: bool = False,
     difficulty: str = "normal",
+    wall: str = "stone_bricks",
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
@@ -12463,7 +12560,7 @@ def _maze_commands(
     for i, direction in enumerate(DIR_ORDER):
         stage(73 + i, Text("Команды строительства · направление {0}/4", "Build commands · direction {0}/4").format(i + 1))
         variant_commands[direction] = _maze_variant_commands(
-            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters, difficulty=difficulty
+            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters, wall=wall, difficulty=difficulty
         )
     commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies)
     return commands, planned_rooms
@@ -12689,6 +12786,18 @@ def _function_text(commands, materials, *, dungeon=False):
         content = content.replace('blocks:"#minecraft:leaves"',
                                   'blocks:["minecraft:mushroom_stem","minecraft:red_mushroom_block",'
                                   '"minecraft:brown_mushroom_block"]')
+    materials = materials or {}
+    wall = materials.get("stone_bricks", "stone_bricks")
+    moss = MOSSY_WALLS.get(wall)
+    extra = (moss,) if moss and f"minecraft:{moss} replace minecraft:{wall}" in content else ()
+    if extra:
+        content = content.replace(BUTTON_WALL, _can_place_on(wall, moss))
+    elif "stone_bricks" in materials:
+        content = content.replace(BUTTON_WALL, BUTTON_WALL.replace("stone_bricks", wall))
+    if LIGHT_PLACEMENT in content:
+        content = content.replace(LIGHT_PLACEMENT, light_placement(
+            wall, materials.get("oak_planks", "oak_planks"), materials.get("birch_planks", "birch_planks"), *extra
+        ))
     if not materials:
         return content
 
@@ -12711,14 +12820,6 @@ def _function_text(commands, materials, *, dungeon=False):
             return match[0]
         return match[0][:-len(block)] + materials.get(block, block)
 
-    if "stone_bricks" in materials:
-        content = content.replace(BUTTON_WALL, BUTTON_WALL.replace("stone_bricks", materials["stone_bricks"]))
-    if LIGHT_PLACEMENT in content:
-        content = content.replace(LIGHT_PLACEMENT, light_placement(
-            materials.get("stone_bricks", "stone_bricks"),
-            materials.get("oak_planks", "oak_planks"),
-            materials.get("birch_planks", "birch_planks"),
-        ))
     # Люк со склада должен совпадать с люком у лаза. Остальную добычу не меняем.
     if "oak_trapdoor" in materials:
         content = content.replace('id:"minecraft:oak_trapdoor"',
@@ -12845,7 +12946,7 @@ def write_datapack(
         dungeon=dungeon, monsters=monsters,
     )
     functions = _generate_maze_functions(
-        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters, difficulty=difficulty,
+        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters, wall=wall, difficulty=difficulty,
     )
     # Одно зерно для всех поворотов. Для декора, который выбирает сама
     # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
@@ -13523,7 +13624,9 @@ def _window_header(root, ui):
                 "монстры с экипировкой получают полную железную или алмазную броню и 2–3 зачарованных "
                 "предмета. Разбойники сохраняют арбалеты, заклинатели — свои атаки.\nВ плане выберите этаж и помещение, нажмите «Добавить монстра» и выберите вид из меню. "
                 "После добавления вид изменить нельзя. Раскройте строку монстра и настройте "
-                "характер, экипировку и атаки. В режиме «Авто» характер зависит от помещения и типа монстра. "
+                "характер, экипировку и атаки. "
+                "В строке «Броня» выберите комплект или раскройте её и настройте шлем, нагрудник, поножи и ботинки по отдельности. "
+                "В режиме «Авто» характер зависит от помещения и типа монстра. "
                 "Выберите «Обычный», чтобы оставить стандартные параметры. Если список пуст, генератор подберёт "
                 "монстров по типу помещения. По умолчанию в кладовой появляется один зимогор с луком. В чаше "
                 "фонтана появляются 1–5 утопленников. На стрельбище при автоматическом подборе появляются 3–5 "
@@ -13537,7 +13640,9 @@ def _window_header(root, ui):
                 "On Easy all mobs are lazy and the Minotaur has one phase. Normal follows "
                 "the plan. On Hard the Minotaur has 400 HP and equipped mobs get full iron or diamond armor "
                 "with 2–3 enchanted items. Pillagers keep crossbows and casters keep their attacks.\nSelect a room in the plan editor, click Add mob and choose a type. The type is fixed once added. Edit gear, attacks "
-                "and traits. Bedrooms have no summoned mobs. Select Automatic for room-specific behavior. Witches"
+                "and traits. "
+                "Use the Armor menu to equip a full set, or expand the Armor row to customize the helmet, chestplate, leggings and boots individually. "
+                "Bedrooms have no summoned mobs. Select Automatic for room-specific behavior. Witches"
                 " can use several potion effects. Evokers can attack with fangs or summon vexes. Placement "
                 "depends on free space.")),
             (tr("Добыча", "Loot"), tr(
@@ -13576,6 +13681,7 @@ def _window_header(root, ui):
                 "В режиме «Внутри» включите «Освещение», чтобы увидеть свет от факелов и фонарей. Включите «Монстры, "
                 "ловушки и сундуки», чтобы найти ловушки и осмотреть добычу. Наведите указатель на сундук, стойку для брони или "
                 "монстра для подробностей. В редакторе перетащите объект, чтобы переместить его. "
+                "Щелчок по монстру из плана выделяет его в дереве, а выбор в дереве подсвечивает монстра на превью. "
                 "Щёлкните по монстру и нажмите круглую стрелку, чтобы повернуть его на 90°. "
                 "Повторный щелчок по монстру закрепляет подсказку, Esc закрывает её. "
                 "На вкладке «Статистика» "
@@ -13590,7 +13696,9 @@ def _window_header(root, ui):
                 "chest. A warning appears if you cannot reach a trapdoor before the tunnel. Inside hides nearby "
                 "walls. From directly above, the cutaway shows windows and doorways two blocks above the floor. "
                 "Turn on Inside to enable Lighting and Mobs, traps and chests. Hover over a chest, armor stand "
-                "or mob to see details. In the editor, drag an object to move it. Click a mob and use the curved "
+                "or mob to see details. In the editor, drag an object to move it. "
+                "Click a planned mob to select its tree row, or select the row to highlight the mob in the preview. "
+                "Click a mob and use the curved "
                 "arrow to rotate it 90°. Click the mob again to pin the tooltip and press Esc to close it. "
                 "Click a column heading in Statistics to sort.")),
             (tr("Установка", "Installation"), tr(
@@ -14227,8 +14335,21 @@ def _fit_window(window, width, height):
 class _PlanMonster:
     kind: str
     weapon: str | list[str] = "random"
-    armor: str = "random"
+    armor: str | list[str] = "random"
     trait: str = "auto"
+
+    def armor_parts(self):
+        return self.armor.copy() if isinstance(self.armor, list) else [self.armor] * len(ARMOR_SLOTS)
+
+    def set_field(self, slot, value):
+        if slot in ARMOR_SLOTS:
+            parts = self.armor_parts()
+            parts[list(ARMOR_SLOTS).index(slot)] = value
+            self.armor = parts[0] if len(set(parts)) == 1 else parts
+        elif slot == "attacks":
+            self.weapon = list(value) if value and value != "none" else "none"
+        else:
+            setattr(self, slot, value)
 
     def adapt(self, room):
         weapons, armors = _gear_options(self.kind, room in MAZE_COURTYARD_TYPES)
@@ -14236,7 +14357,7 @@ class _PlanMonster:
             self.weapon = [key for key in self.weapon if key in weapons] or "none"
         elif not isinstance(self.weapon, str) or self.weapon not in weapons:
             self.weapon = next(iter(weapons), "random")
-        if self.armor not in armors:
+        if not _valid_armor(self.armor, armors):
             self.armor = "random"
 
     def entry(self):
@@ -14279,6 +14400,10 @@ def _editable_floor(rows):
     return rooms
 
 
+def _mob_field_node(node, slot):
+    return (*node[:3], "armor", slot) if slot in ARMOR_SLOTS else (*node[:3], slot)
+
+
 def _mob_fields(room, mob):
     weapons, armor = _gear_options(mob.kind, room.kind in MAZE_COURTYARD_TYPES)
     fields = {}
@@ -14289,6 +14414,12 @@ def _mob_fields(room, mob):
         fields["weapon"] = (tr("Оружие", "Weapon"), weapons, mob.weapon)
     if armor:
         fields["armor"] = (tr("Броня", "Armor"), armor, mob.armor)
+        for (slot, title), value in zip(ARMOR_SLOTS.items(), mob.armor_parts()):
+            options = {"random": tr("Случайно", "Random")}
+            if slot != "head" or "none" in armor:
+                options["none"] = tr("Нет", "None")
+            options.update((key, _armor_material_label(key, slot)) for key in ARMOR_LABELS)
+            fields[slot] = (title, options, value)
     traits = dict(TRAITS, auto=tr("Авто · ", "Auto · ") + TRAITS[_default_trait(room.kind, mob.kind)])
     fields["trait"] = (tr("Характер", "Trait"), traits, mob.trait)
     return fields
@@ -14496,7 +14627,16 @@ def _plan_notifications(Gtk, overlay):
     from gi.repository import GLib, Pango
 
     banner = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=16, no_show_all=True)
-    banner.get_style_context().add_class("osd")
+    style = banner.get_style_context()
+    style.add_class(Gtk.STYLE_CLASS_BACKGROUND)
+    style.add_class(Gtk.STYLE_CLASS_FRAME)
+    icon = Gtk.Image(margin_start=12, pixel_size=24)
+    colors = Gtk.CssProvider()
+    colors.load_from_data(b"image { color: #ed8500; } image.success { color: #20b358; }")
+    icon_style = icon.get_style_context()
+    icon_style.add_provider(colors, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    banner.add(icon)
+    icon.show()
     label = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=70, margin=12)
     banner.add(label)
     label.show()
@@ -14516,10 +14656,16 @@ def _plan_notifications(Gtk, overlay):
             GLib.source_remove(timer)
             timer = None
 
-    def notify(message):
+    def notify(message, *, success=False):
         nonlocal timer
         cancel()
         if message:
+            if success:
+                icon_style.add_class("success")
+                icon.set_from_icon_name("emblem-ok-symbolic", Gtk.IconSize.LARGE_TOOLBAR)
+            else:
+                icon_style.remove_class("success")
+                icon.set_from_icon_name("dialog-warning-symbolic", Gtk.IconSize.LARGE_TOOLBAR)
             label.set_text(message)
             banner.show()
             timer = GLib.timeout_add(4000, hide)
@@ -14736,6 +14882,10 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         if key is None:
             reveal((shown,))
             return
+        if len(key) == 3:
+            if key in paths:
+                reveal(key)
+            return
         owner, item = key
         if item.startswith("stairs") and current[0] != owner:
             display = current[0], item.replace("stairs", "back", 1)
@@ -14789,12 +14939,12 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
     name_cell = Gtk.CellRendererText(ypad=5, ellipsize=Pango.EllipsizeMode.END)
     column.pack_start(name_cell, True)
     column.add_attribute(name_cell, "text", 0)
-    size_arrow = Gtk.CellRendererText(text="▾", ypad=5, xpad=4)
-    column.pack_end(size_arrow, False)
-    column.set_attributes(size_arrow, visible=4, sensitive=6)
-    size_cell = Gtk.CellRendererText(ypad=5, xpad=4, xalign=1)
-    column.pack_end(size_cell, False)
-    column.set_attributes(size_cell, text=2, visible=4)
+    menu_arrow = Gtk.CellRendererText(text="▾", ypad=5, xpad=4)
+    column.pack_end(menu_arrow, False)
+    column.set_attributes(menu_arrow, visible=4, sensitive=6)
+    value_cell = Gtk.CellRendererText(ypad=5, xpad=4, xalign=1)
+    column.pack_end(value_cell, False)
+    column.set_attributes(value_cell, text=2, visible=4)
     tree.append_column(column)
     tree.set_tooltip_column(3)
     scroll = Gtk.ScrolledWindow(vexpand=True, min_content_width=320, shadow_type=Gtk.ShadowType.IN)
@@ -14847,19 +14997,16 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                 number += 1
             keys.append(f"stairs:{number}")
             target = level, keys[-1]
-        elif action == "paste" or len(current) == 4:
+        elif action == "paste" or len(current) >= 4:
             mob = room.monsters[current[2]]
             fields = _mob_fields(room, mob)
             if action == "copy":
-                clipboard = (current[3], fields[current[3]][2])
+                clipboard = (current[-1], fields[current[-1]][2])
                 selected(selection)
                 return
-            slot, value = clipboard if action == "paste" else (current[3], "none")
-            if slot == "attacks":
-                mob.weapon = list(value) if value and value != "none" else "none"
-            else:
-                setattr(mob, slot, value)
-            target = *current[:3], slot
+            slot, value = clipboard if action == "paste" else (current[-1], "none")
+            mob.set_field(slot, value)
+            target = _mob_field_node(current, slot)
         elif len(current) == 1:
             if action == "copy":
                 duplicate = copy.deepcopy(rooms)
@@ -15064,24 +15211,35 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             room.saved_position = None
         rebuild(node, calculate=False, fit=fit)
 
-    def open_sizes(tree, path, column, button=None):
+    def open_choices(tree, path, column, button=None):
         if not store[path][6]:
             return False
         node = store[path][1]
         room = floors[node[0]][int(node[1])]
-        sizes = ROOM_SIZES[room.kind]
+        if len(node) >= 4:
+            mob = room.monsters[node[2]]
+            slot = node[-1]
+            _, options, value = _mob_fields(room, mob)[slot]
 
-        def choose(_, size):
-            change_size(node, size, fit=button is None)
+            def choose(_, key):
+                if key != value:
+                    mob.set_field(slot, key)
+                    rebuild(node, fit=False)
+        else:
+            options = {size: size_label(size) for size in [None, *ROOM_SIZES[room.kind]]}
+            value = room.size
+
+            def choose(_, size):
+                change_size(node, size, fit=button is None)
 
         if button is None:
             tree.set_cursor(path)
         menu = Gtk.Menu()
         menu.attach_to_widget(button or tree)
         menu.connect("selection-done", lambda widget: widget.destroy())
-        for size in [None, *sizes]:
-            item = Gtk.CheckMenuItem(label=size_label(size), draw_as_radio=True, active=size == room.size)
-            item.connect("activate", choose, size)
+        for key, label in options.items():
+            item = Gtk.CheckMenuItem(label=label, draw_as_radio=True, active=key == value)
+            item.connect("activate", choose, key)
             menu.append(item)
         menu.show_all()
         if button is None:
@@ -15092,7 +15250,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         return True
 
     def resize_room(button):
-        open_sizes(tree, paths[current[:2]], column, button)
+        open_choices(tree, paths[current[:2]], column, button)
 
     def apply_resize(size, cells):
         change_size(view.active, size, cells)
@@ -15124,36 +15282,30 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         if not hit:
             return False
         path, column, _, _ = hit
-        if store[path][5] is None:
+        room_row = store[path][5] is not None
+        if not room_row and not store[path][6]:
             return False
-        if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+        if room_row and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
             view.center_room(anchor_key(store[path][1]))
             return True
         column.cell_set_cell_data(store, store.get_iter(path), False, False)
         area = tree.get_cell_area(path, column)
-        x = area.x
-        for manual, cell in position_cells.items():
-            width = cell.get_preferred_width(tree).natural_size
-            if x <= event.x < x + width:
-                tree.set_cursor(path)
-                choose_position(store[path][1], manual)
-                return True
-            x += width
+        if room_row:
+            x = area.x
+            for manual, cell in position_cells.items():
+                width = cell.get_preferred_width(tree).natural_size
+                if x <= event.x < x + width:
+                    tree.set_cursor(path)
+                    choose_position(store[path][1], manual)
+                    return True
+                x += width
         if not store[path][6]:
             return False
-        width = sum(cell.get_preferred_width(tree).natural_size for cell in (size_cell, size_arrow))
-        return event.x >= area.x + area.width - width and open_sizes(tree, path, column)
+        width = sum(cell.get_preferred_width(tree).natural_size for cell in (value_cell, menu_arrow))
+        return event.x >= area.x + area.width - width and open_choices(tree, path, column)
 
     tree.connect("button-press-event", click_item)
-    tree.connect("row-activated", open_sizes)
-
-    def picker(label, options, value, callback):
-        field, combo = _labeled_combo(Gtk, label)
-        for name in options.values():
-            combo.append_text(name)
-        combo.set_active(list(options).index(value))
-        combo.connect("changed", lambda widget: callback(list(options)[widget.get_active()]))
-        details.add(field)
+    tree.connect("row-activated", open_choices)
 
     def restore_yards():
         nonlocal auto_yards
@@ -15253,21 +15405,20 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                 restore_button(tr("Вернуть сокровищницу", "Restore treasury"), restore_treasury)
             details.show_all()
             return
-        if len(current) == 4:
+        if len(current) >= 4:
             mob = room.monsters[current[2]]
             fields = _mob_fields(room, mob)
             if clipboard:
                 key, value = clipboard
                 values = value if key == "attacks" else (value,)
-                paste.set_sensitive(key in fields and all(k in fields[key][1] for k in values))
+                if key == "armor":
+                    paste.set_sensitive(key in fields and _valid_armor(value, fields[key][1]))
+                else:
+                    paste.set_sensitive(key in fields and all(k in fields[key][1] for k in values))
 
-            slot = current[3]
-            title, options, value = fields[slot]
+            slot = current[-1]
+            _, options, value = fields[slot]
             remove.set_sensitive(slot == "attacks" or "none" in options)
-
-            def change_field(key):
-                setattr(mob, slot, key)
-                rebuild(current, fit=False)
 
             def toggle_attack(widget, key):
                 attacks = set(value)
@@ -15281,8 +15432,6 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                         check = Gtk.CheckButton(label=name, active=key in value)
                         check.connect("toggled", toggle_attack, key)
                         details.add(check)
-            else:
-                picker(title, options, value, change_field)
         details.show_all()
 
     def make_report(level, plans, value):
@@ -15316,6 +15465,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         commands = _maze_room_commands(rooms, random.Random(value), targets=targets)
         commands += _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False,
                                       targets=targets)
+        commands += _castle_moss_commands(rooms, value, settings["wall"])
         materials = _material_map(settings["wall"], settings["floor_block"], settings["wood"], settings["stairs"])
         lines = _function_text(commands, materials, dungeon=dungeon).splitlines()
         regions = [(r["type"], *_vertical_bounds(r), r["footprint"]) for r in rooms]
@@ -15448,7 +15598,17 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         display = len(floors)-1 if room and room.kind == MINOTAUR_YARD else level
         if refresh or shown != display:
             render(display, fit)
-        view.set_active(key, resizable=model[row][6])
+        target = None
+        if len(current) >= 3 and floor_report:
+            index = current[2]
+            mob_key = f"{room.kind}:mob:{index}:{room.monsters[index].kind}:0"
+            target = next((item for item in view.object_targets.values()
+                           if item[0]["design_key"] == current[:2] and item[1] == mob_key), None)
+            if target and len(current) == 3:
+                panel_3d.inside.set_active(True)
+                panel_3d.monsters_button.set_active(True)
+        view.set_active(key if len(current) == 2 else None,
+                        resizable=len(current) == 2 and model[row][6], mob=target)
 
     selection = tree.get_selection()
     handler = selection.connect("changed", selected)
@@ -15480,9 +15640,9 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
 
         history.record(context=(current, fit))
 
-        def append(node, name, size="", resizable=False):
+        def append(node, name, value="", editable=False):
             parent = store.get_iter(paths[node[:-1]]) if len(node) > 1 else None
-            tooltip = f"{name}  ·  {size}" if size else name
+            tooltip = f"{name}  ·  {value}" if value else name
             manual = None
             if len(node) == 2:
                 key = anchor_key(node)
@@ -15500,7 +15660,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                         tooltip += tr("\nПрицел закрепит текущее место", "\nClick the crosshair to pin this position")
                 if pin is not None:
                     tooltip += f"  ·  X {pin[0]}  Z {pin[1]}"
-            row = store.append(parent, [name, node, size, tooltip, bool(size), manual, resizable])
+            row = store.append(parent, [name, node, value, tooltip, bool(value), manual, editable])
             paths[node] = store.get_path(row)
 
         def item(level, key, label, room=None):
@@ -15510,7 +15670,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                 return
             sizes = ROOM_SIZES[room.kind]
             size = size_label(sizes[0] if len(sizes) == 1 else room.size)
-            append(node, label, size, resizable=len(sizes) > 1)
+            append(node, label, size, editable=len(sizes) > 1)
 
         def stairs(level, owner):
             keys = stair_keys[owner]
@@ -15539,9 +15699,10 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                         for slot, (title, choices, value) in _mob_fields(room, mob).items():
                             if slot == "attacks":
                                 name = ", ".join(choices[k] for k in value) or choices["none"]
+                                append((*node, slot), f"{title}  ·  {name}")
                             else:
-                                name = choices[value]
-                            append((*node, slot), f"{title}  ·  {name}")
+                                name = tr("По частям", "Custom") if isinstance(value, list) else choices[value]
+                                append(_mob_field_node(node, slot), title, name, editable=True)
                 if layout:
                     for room in layout[level]:
                         _, key = room.get("design_key", (None, ""))
@@ -15747,7 +15908,7 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
                 notify(str(error))
             else:
                 name, plan, seed_text, appearance = new_name, result, saved.seed_text, values
-                notify(tr("План сохранён", "Plan saved"))
+                notify(tr("План сохранён", "Plan saved"), success=True)
     finally:
         dialog.destroy()
 

@@ -244,7 +244,7 @@ class PreviewPanel:
             ui, "display-brightness-symbolic", Text("Освещение", "Lighting"),
             Text("Показать свет от окон, фонарей, факелов и других источников внутри помещений",
                "Show light from windows, lanterns, torches and other sources"))
-        monsters_button = _preview_toggle(
+        self.monsters_button = monsters_button = _preview_toggle(
             ui, "face-devilish-symbolic", Text("Монстры, ловушки и сундуки", "Mobs, traps and chests"),
             Text("Выделить монстров, ловушки, сундуки и стойки для брони. Без сида показаны возможные места плит",
                "Highlight mobs, traps, chests and armor stands. Without a seed, trap locations are approximate."))
@@ -1811,6 +1811,7 @@ class MazeView:
     outline_timer = None
     hit_projection = None
     outline_layers = None
+    outline_walls = None
     selected_mob = None
     pressed_monster = None
     monster_popover = None
@@ -1974,7 +1975,7 @@ class MazeView:
                 if focused or self.floor_y is None:
                     for kind, faces in groups.items():
                         self.groups[kind].extend(faces)
-        self.outline_layers = None
+        self.outline_layers = self.outline_walls = None
         self.selected = [block for kind in self.highlighted for block in self.groups[kind]]
 
     def render_layers(self):
@@ -2060,7 +2061,7 @@ class MazeView:
         if kinds != self.highlighted:
             self.highlighted = kinds
             self.recenter()
-        self.outline_layers = None
+        self.outline_layers = self.outline_walls = None
         self.selected = [block for kind in self.highlighted for block in self.groups[kind]]
         self.redraw()
 
@@ -2587,32 +2588,66 @@ class MazeView:
                     if self.selected and kind not in self.highlighted:
                         continue
                     point = section.target_points[i] if section.target_points else None
-                    yield section.blocks[start:end], mob, data, point
+                    yield section.blocks[start:end], mob, data, point, mask == MONSTER_LAYER
+
+    def unobstructed(self, center, angles):
+        # Trace from the figure towards the camera through the current wall cut.
+        if self.outline_walls is None:
+            scene = self.selected or (self.focus if self.floor_y is not None else self.blocks)
+            walls = {(x, y, z) for x, y, z, mask, *_ in scene if not mask & BOX}
+            self.outline_walls = walls, max((y for _, y, _ in walls), default=-math.inf)
+        walls, top = self.outline_walls
+        if not walls:
+            return True
+        x, y, z = center
+        c, s, cp, sp = angles
+        dx, dy, dz = s*cp/2, sp/2, c*cp/2
+        for _ in range(math.ceil(self.diameter*2)):
+            x, y, z = x+dx, y+dy, z+dz
+            if y > top+.5:
+                break
+            if (round(x), round(y), round(z)) in walls:
+                return False
+        return True
 
     def outline_blocks(self):
-        # Срез стен и выбор комнат сбрасывают кэш. При вращении в пределах
-        # одного среза на видеокарте остаются те же два буфера.
+        angles = math.cos(self.yaw), math.sin(self.yaw), math.cos(self.pitch), math.sin(self.pitch)
         if self.outline_layers is None or self.outline_layers[0] is not self.selected_mob:
-            normal, selected = [], []
-            for blocks, _, _, point in self.visible_targets():
-                normal.extend(blocks)
+            targets = [(blocks, model_center(blocks) if monster else None, point)
+                       for blocks, _, _, point, monster in self.visible_targets() if blocks]
+            self.outline_layers = self.selected_mob, targets, None, None
+        _, targets, previous, layers = self.outline_layers
+        # Keep GPU buffers while rotating until a figure passes behind a wall.
+        visible = [center is not None and self.unobstructed(center, angles) for _, center, _ in targets]
+        if visible != previous:
+            dim, bright, selected = [], [], []
+            for (blocks, _, point), clear in zip(targets, visible):
+                (dim if clear else bright).extend(blocks)
                 if self.selected_mob and self.object_targets.get(point) is self.selected_mob:
                     selected.extend(blocks)
-            self.outline_layers = self.selected_mob, normal, selected
-        return self.outline_layers[1:]
+            layers = dim, bright, selected
+            self.outline_layers = self.selected_mob, targets, visible, layers
+        return layers
 
-    def project_targets(self, cr, angles, scale, width, height):
+    def project_targets(self, cr, angles, scale, width, height, *, draw=False):
         hits = []
-        for blocks, mob, data, point in self.visible_targets():
+        dim, bright = [], []
+        for blocks, mob, data, point, monster in self.visible_targets():
             depth = silhouette(cr, blocks, self.pivot, angles, scale, width, height)
             if depth != -math.inf:
-                hits.append((depth, cr.path_extents(), cr.copy_path(), mob, data, point))
+                bounds, path = cr.path_extents(), cr.copy_path()
+                hits.append((depth, bounds, path, mob, data, point))
+                if draw:
+                    clear = monster and self.unobstructed(model_center(blocks), angles)
+                    (dim if clear else bright).append((bounds, path))
         self.monster_hits = sorted(hits, key=lambda entry: entry[0], reverse=True)
+        if dim:
+            outline(cr, dim, dim=True)
+        if bright:
+            outline(cr, bright)
 
     def draw_monsters(self, cr, angles, scale, width, height):
-        self.project_targets(cr, angles, scale, width, height)
-        if self.monster_hits:
-            outline(cr, [(bounds, path) for _, bounds, path, *_ in self.monster_hits])
+        self.project_targets(cr, angles, scale, width, height, draw=True)
 
     def plane_projection(self, width, height, scale):
         """Project the room outline and its doorway symbols in the same X/Z plane."""

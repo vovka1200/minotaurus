@@ -1454,13 +1454,22 @@ class FloorEditorTests(unittest.TestCase):
         banner = next(child for child in overlay.get_children() if isinstance(child, Gtk.Box))
         self.assertFalse(banner.get_visible())
         self.assertTrue(overlay.get_overlay_pass_through(banner))
+        style = banner.get_style_context()
+        self.assertTrue(style.has_class(Gtk.STYLE_CLASS_BACKGROUND))
+        self.assertFalse(style.has_class(Gtk.STYLE_CLASS_OSD))
         with patch.object(GLib, "timeout_add", side_effect=[10, 11, 12]) as schedule, \
                 patch.object(GLib, "source_remove") as remove:
-            notify("First")
+            icon, label = banner.get_children()
+            notify("First", success=True)
+            self.assertTrue(icon.get_visible())
+            self.assertEqual(icon.get_icon_name()[0], "emblem-ok-symbolic")
+            self.assertTrue(icon.get_style_context().has_class("success"))
             notify("Second")
             remove.assert_called_once_with(10)
             self.assertTrue(banner.get_visible())
-            self.assertEqual(banner.get_children()[0].get_text(), "Second")
+            self.assertEqual(icon.get_icon_name()[0], "dialog-warning-symbolic")
+            self.assertFalse(icon.get_style_context().has_class("success"))
+            self.assertEqual(label.get_text(), "Second")
             schedule.call_args.args[1]()
             self.assertFalse(banner.get_visible())
             notify("Third")
@@ -1488,6 +1497,93 @@ class FloorEditorTests(unittest.TestCase):
             if Gtk.IconTheme.get_default().lookup_icon(icon, 16, 0):
                 self.assertEqual(button(title).get_image().get_icon_name()[0], icon)
             self.assertEqual(fallback(title).get_image().get_icon_name()[0], standard + "-symbolic")
+
+    def test_individual_armor_and_full_set(self):
+        tree, _, read, _ = self.editor(self.plan())
+        from gi.repository import Gtk
+        self.show_tree(tree)
+        tree.expand_all()
+        armor = (0, 0, 0, 1)
+
+        def pieces():
+            return [row[2] for row in tree.get_model()[armor].iterchildren()]
+
+        def choose(path, label):
+            with patch.object(Gtk.Menu, "popup_at_rect"):
+                tree.row_activated(Gtk.TreePath(path), tree.get_column(0))
+                menu, = Gtk.Menu.get_for_attach_widget(tree)
+                next(c for c in menu.get_children() if c.get_label() == label).activate()
+                menu.emit("selection-done")
+
+        self.assertEqual(pieces(), [maze._armor_material_label("iron", slot) for slot in maze.ARMOR_SLOTS])
+        choose((*armor, 0), maze._armor_material_label("diamond", "head"))
+        choose((*armor, 2), maze.tr("Нет", "None"))
+        parts = ["diamond", "iron", "none", "iron"]
+        plan = read()
+        self.assertEqual(plan[0][0][3][0][3], parts)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plans.json"
+            maze.save_room_plans(path, {"A": maze.SavedRoomPlan(plan)}, "A")
+            plans, name = maze.load_room_plans(path)
+            room = maze._editable_floor(plans[name].floors[0])[0]
+            self.assertEqual(room.monsters[0].armor, parts)
+        data = maze._monster_nbt("skeleton", random.Random(7), "bow", parts)
+        for item in ("diamond_helmet", "iron_chestplate", "iron_boots"):
+            self.assertIn(item, data)
+        self.assertNotIn("leggings", data)
+        choose(armor, maze.ARMOR_LABELS["golden"])
+        self.assertEqual(read()[0][0][3][0][3], "golden")
+        self.assertEqual(pieces(), [maze._armor_material_label("golden", slot) for slot in maze.ARMOR_SLOTS])
+
+    def test_courtyard_armor_requires_only_helmet(self):
+        def room(parts):
+            return maze._plan_row((maze.COURTYARD_FUNCTION_NAME, None, 1,
+                                   [("skeleton", 1, "bow", parts)]))
+
+        room(["iron", "none", "none", "none"])
+        for parts in (["none", "iron", "iron", "iron"], ["iron"], ["iron"] * 3 + ["bow"]):
+            with self.assertRaises(ValueError):
+                room(parts)
+
+    def test_mob_choices_in_tree_clear_room_selection(self):
+        tree, view, read, _ = self.editor(self.plan())
+        from gi.repository import Gdk, Gtk
+        self.show_tree(tree)
+        tree.expand_all()
+        tree.set_cursor((0, 0))
+        self.assertEqual(view.active, (0, "0"))
+        tree.set_cursor((0, 0, 0))
+        self.assertIsNone(view.active)
+        column = tree.get_column(0)
+        with patch.object(Gtk.Menu, "popup_at_rect"):
+            for i, value in enumerate(("none", "none", "normal")):
+                path = Gtk.TreePath((0, 0, 0, i))
+                if i == 0:
+                    while Gtk.events_pending():
+                        Gtk.main_iteration()
+                    area = tree.get_cell_area(path, column)
+                    event = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+                    event.button = 1
+                    event.x, event.y = area.x + 10, area.y + area.height / 2
+                    tree.emit("button-press-event", event)
+                    self.assertFalse(Gtk.Menu.get_for_attach_widget(tree))
+                    event.x = area.x + area.width - 7
+                    tree.emit("button-press-event", event)
+                else:
+                    tree.row_activated(path, column)
+                menu, = Gtk.Menu.get_for_attach_widget(tree)
+                choices = menu.get_children()
+                active, = [item for item in choices if item.get_active()]
+                self.assertEqual(active.get_label(), tree.get_model()[path][2])
+                room, = maze._editable_floor([read()[0][0]])
+                slot = tree.get_model()[path][1][3]
+                title, options, _ = maze._mob_fields(room, room.monsters[0])[slot]
+                self.assertEqual(tree.get_model()[path][0], title)
+                choices[list(options).index(value)].activate()
+                menu.emit("selection-done")
+                self.assertEqual(read()[0][0][3][0][i+2], value)
+                self.assertEqual(tree.get_model()[path][2], options[value])
+                self.assertIsNone(view.active)
 
     def test_plan_toolbar_copy_delete_and_paste_weapon(self):
         tree, _, read, button = self.editor(self.plan())
@@ -1599,9 +1695,21 @@ class FloorEditorTests(unittest.TestCase):
                 self.assertAlmostEqual(rect.x, max(u for u, _ in corners)+2, delta=.5)
                 self.assertAlmostEqual(rect.y, max(v for _, v in corners)+2, delta=.5)
 
+    def test_tree_selects_same_kind_mobs_by_row(self):
+        plan = maze.DesignedPlan([[("library", (7, 9), 1, [("skeleton", 2)])]], [{}], [], False)
+        tree, view, _, _ = self.editor(plan, preview_settings={"inside": False, "monsters": False})
+        tree.expand_all()
+        for i in (1, 0):
+            tree.set_cursor((0, 0, i))
+            self.assertEqual(view.selected_mob[1], f"library:mob:{i}:skeleton:0")
+            tree.set_cursor((0, 0, i, 1, 0))
+            self.assertEqual(view.selected_mob[1], f"library:mob:{i}:skeleton:0")
+        tree.set_cursor((0, 0))
+        self.assertIsNone(view.selected_mob)
+
     def test_click_mob_rotate_and_move(self):
         plan = maze.DesignedPlan([[("library", (7, 9), 1, [("skeleton", 1)])]], [{}], [], False)
-        _, view, read, button = self.editor(plan)
+        tree, view, read, button = self.editor(plan)
         control = button(maze.tr("Повернуть монстра на 90°", "Rotate mob 90°"))
         self.assertFalse(control.get_visible())
         area = Mock()
@@ -1614,6 +1722,8 @@ class FloorEditorTests(unittest.TestCase):
         with patch.object(view, "object_at", return_value=hit):
             view.press(area, event)
             view.release(area, event)
+        model, row = tree.get_selection().get_selected()
+        self.assertEqual(model[row][1], (0, "0", 0))
         self.assertTrue(control.get_visible())
         self.assertTrue(view.position_room_button(area, control, SimpleNamespace()))
         for yaw in (90, 180):
@@ -1626,7 +1736,8 @@ class FloorEditorTests(unittest.TestCase):
         target = view.selected_mob
         for dx, dz in maze.DIR_VECTORS.values():
             view.move_object(target, dx, dz)
-            if view.selected_mob is None:
+            if view.selected_mob is not target:
+                self.assertEqual(view.selected_mob[1], key)
                 point = point[0]+dx, point[1]+dz
                 break
         else:
@@ -2084,7 +2195,7 @@ class FloorEditorTests(unittest.TestCase):
     def test_tree_drag_and_reset(self):
         tree, view, read, _ = self.editor(self.plan())
         model = tree.get_model()
-        self.assertIn(maze.TRAITS["guard"], model[0, 0, 0, 2][0])
+        self.assertEqual(maze.TRAITS["guard"], model[0, 0, 0, 2][2])
         view.yaw, view.pitch = 0, math.pi/2
         view.pivot = 32, 0, -25
         view.scale = lambda *_: 5
