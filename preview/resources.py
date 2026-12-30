@@ -114,10 +114,10 @@ def material_textures(woods):
     """Map generated blocks to the base texture sampled by their faces."""
     result = {name: name for name in (
         "mossy_stone_bricks", "mossy_cobblestone",
-        "cracked_stone_bricks", "cracked_deepslate_bricks", "cracked_nether_bricks",
+        "cracked_stone_bricks", "cracked_deepslate_bricks", "cracked_nether_bricks", "chiseled_nether_bricks",
         "stone", "smooth_stone", "chiseled_stone_bricks", "gravel", "sand", "moss_block", "glass",
-        "dripstone_block", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem",
-        "glow_lichen", "shroomlight", "sea_lantern", "soul_sand", "packed_ice", "gold_block", "iron_block",
+        "nether_wart_block", "warped_wart_block", "dripstone_block", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem",
+        "glow_lichen", "shroomlight", "sea_lantern", "soul_sand", "netherrack", "packed_ice", "gold_block", "iron_block",
         "diamond_block", "redstone_block", "crafting_table_top", "cartography_table_top",
         "smoker_top", "smoker_side", "smithing_table_top", "smithing_table_bottom",
         "furnace_top", "blast_furnace_top", "furnace_side", "blast_furnace_side",
@@ -133,7 +133,7 @@ def material_textures(woods):
                   hay_block="hay_block_side", target="target_side",
                   barrel="barrel_side", jukebox="jukebox_side", mycelium="mycelium_side",
                   dirt_path="dirt_path_side", sticky_piston="piston_side", piston_head="piston_top_sticky",
-                  stone_pressure_plate="stone", lava="lava_still", snow_block="snow")
+                  stone_pressure_plate="stone", magma_block="magma", lava="lava_still", snow_block="snow")
     for base in ("stone", "cobblestone", "stone_brick", "brick", "deepslate_brick",
                  "nether_brick", "sandstone", "smooth_sandstone"):
         name = base+"s" if base.endswith("brick") else base

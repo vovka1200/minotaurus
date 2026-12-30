@@ -1749,7 +1749,10 @@ class CorridorLightTests(unittest.TestCase):
         rng.randint.side_effect = range(1, 101)
         counts = Counter(len(maze.corridor_torch_commands(rng, "a", "b"))
                          for _ in range(100))
-        self.assertEqual(counts, {0: 85, 1: 13, 2: 2})
+        self.assertEqual(counts, {0: 70, 1: 26, 2: 4})
+        runtime = maze.corridor_torch_commands(None, "a", "b")
+        rolls = Counter(int(n) for line in runtime for n in re.findall(r"\{roll:(\d+)\}", line))
+        self.assertEqual(Counter(rolls[i] for i in range(1, 101)), counts)
 
     def test_all_corridor_types(self):
         for generate in (

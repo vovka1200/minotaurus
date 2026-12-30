@@ -551,7 +551,9 @@ def block_parts(material, state):
         for sign in (-1, 1):
             yield box(7*sign, 10, 0, 2, 12, 16)
             yield box(0, 10, 7*sign, 12, 12, 2)
-        if material != "cauldron":
+        if material == "lava_cauldron":
+            yield box(0, 14, 0, 12, 1, 12, (255, 94, 12), emissive=True)
+        elif material != "cauldron":
             yield box(0, 12, 0, 12, 1, 12, (48, 113, 205))
     elif material.endswith("_bed"):
         yield part(0, 5, 0, 16, 5, 16)

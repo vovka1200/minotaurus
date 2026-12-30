@@ -449,7 +449,8 @@ class FloorEditorTests(unittest.TestCase):
     def test_other_floors_are_plain_shells_at_their_actual_heights(self):
         from preview.maze_preview import PLAIN
 
-        for structure, step in (("castle", maze.FLOOR_HEIGHT), ("dungeon", -maze.FLOOR_HEIGHT)):
+        for structure, step in (("castle", maze.FLOOR_HEIGHT), ("dungeon", -maze.FLOOR_HEIGHT),
+                                ("dark_fortress", -maze.FLOOR_HEIGHT)):
             tree, view, _, _ = self.editor(self.overgrown_plan(), "3", structure=structure)
             with self.subTest(structure=structure):
                 blocks = {(x, y, z) for x, y, z, *_ in view.other_floors}

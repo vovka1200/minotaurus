@@ -14,7 +14,7 @@
 
 # Minotaurus 0.15
 
-**Generate a multi-floor castle, desert palace or dungeon for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
+**Generate a multi-floor castle, desert palace, dungeon or dark fortress for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
 
 **[Download the generator (ZIP)](https://github.com/vovka1200/minotaurus/archive/refs/heads/main.zip)** · [Windows](#windows-x64) · [Linux](#linux) · [First maze](#build-your-first-maze) · [Command line](#command-line)
 
@@ -186,7 +186,9 @@ With **Interior** enabled, include a warehouse before the first **Overgrown** co
 
 - **Desert Palace** (`--structure palace`) uses the castle layout with smooth sandstone walls framed by regular sandstone. Rooms have jungle plank floors. Passage arches and corridor floors use cut sandstone. Sand replaces gravel in the courtyards. The Minotaur’s maze uses chiseled sandstone wherever the castle has cracked stone bricks. Each exposed roof corner has a block flanked by two stairs. Free roofs at least 9×9 blocks across have round domes up to two blocks high. Sandstone stairs and slabs smooth the outer slope, and upside-down stairs round the ceiling inside. The treasury keeps its beacon mechanism under the dome.
 - **Castle** builds upwards. Stone brick and cobblestone walls grow patches of moss, mostly in corners and along the bottom of each floor. **Fill** sets the depth of masonry below the anchor. Set it to zero to keep only supports. The **to ground** setting after 32 (`--fill-under ground`) extends each foundation column down to terrain or the seabed, replacing grass and snow. In the preview, the foundation fades out over five blocks below the entrance anchor. Minecraft builds the foundation down to and including the entrance anchor level using `fill`, then extends each active column below the anchor by up to two blocks per tick. At odd depths the last pair may extend one block into the ground. `demaze` does not restore displaced soil. After `demaze`, wait for the foundation to disappear before replacing the datapack. **Roof exit** adds stairs where space permits.
+- **Dark Fortress** (`--structure dark_fortress`) follows the Dungeon layout, including the beacon shaft. Walls, floors, ceilings and the Minotaur’s maze use Nether bricks. Indoor stairs and the steps into the treasury always match the walls, regardless of `--stairs`. Fountains flow with lava. With automatic mob selection, 1–5 magma cubes spawn around the basin. Basins 3–4 blocks across have small cubes, 5–8 have medium cubes and 9–11 have large cubes. Blazes replace skeletons, piglin brutes replace zombie villagers, and each zombie is replaced by either a hoglin or a zoglin with equal probability. Both need a clear 2×2 space. Hoglins and piglin brutes stay in their original form in the Overworld. Fences use crimson wood. Dark through corridors have magma blocks in the floor instead of arrow traps. Lit corridors have lava cauldrons set flush with the floor in the corners. Courtyards have Nether wart at all growth stages on soul sand. Exposed ground without plants is netherrack with about 3% bare soul sand. Tree crowns use Nether wart blocks, and mazes mix them with warped wart blocks.
 - **Dungeon** places the first floor at the entrance and each subsequent floor seven blocks lower. Leave five blocks below the lowest floor. **The beacon clears a one-block shaft up to Y=319.** Choose a site without buildings above it.
+- **Corridor lighting** uses one torch in 26% of corridors and two in 4%. The remaining 70% have no light source of their own. The Dark Fortress uses the same odds for lava cauldrons.
 - With **Add mobs** enabled, select **Easy**, **Normal** or **Hard** under **Difficulty** for the whole build, or use `--difficulty easy|normal|hard`. **Easy** makes every summoned mob lazy and gives the Minotaur one phase. **Normal** (default) keeps the usual traits and equipment. **Hard** doubles the Minotaur’s health to 400 HP. Equipped mobs get full iron or diamond armor and 2–3 enchanted items. Weapons are iron or diamond swords or axes. Pillagers keep crossbows and casters keep their attacks.
 - **Interior** controls furniture, loot, corridor details and courtyard plants. Turn it off to leave doorways open and keep the paths.
 - **Walls**, **Floor**, **Decor wood**, **Stair material** and **Decor color** customize building materials and furnishings. Plans retain their own appearance settings.
@@ -209,7 +211,7 @@ python3 minotaurus.py --wall spruce_planks --floor-block birch_planks --wood che
 python3 minotaurus.py --world "$HOME/.minecraft/saves/Test World" --seed 42
 ```
 
-Use `--no-interior` to omit furnishings, `--stairs` to set the indoor stair material and `--fill-under N` to fill gaps below a castle or palace. Run `python3 minotaurus.py --help` for the full option list. Console help is in Russian.
+Use `--no-interior` to omit furnishings, `--stairs` to set the indoor stair material outside the Dark Fortress and `--fill-under N` to fill gaps below a castle or palace. Run `python3 minotaurus.py --help` for the full option list. Console help is in Russian.
 
 ## Datapack functions
 

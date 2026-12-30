@@ -374,11 +374,13 @@ def block_map(commands, prefix="", *, shapes=None, models=None, entities=None, m
         if command.startswith("execute positioned ~ ~"):
             position, _, command = command.partition(" run ")
             height = int(position.split()[3][1:] or 0)
-        if monsters is not None and command.startswith("execute if block ") and command.rstrip().endswith("_pressure_plate"):
-            # Без сида игра выбирает ловушки при постройке. Отмечаем возможные плиты.
+        if (monsters is not None and command.startswith(("execute if block ", "execute unless block "))
+                and command.rstrip().endswith(("_pressure_plate", " minecraft:magma_block"))):
+            # Без сида игра выбирает места ловушек при постройке.
+            magma = command.rstrip().endswith(" minecraft:magma_block")
             coords = command.rsplit(" run setblock ", 1)[1].split()[:3]
             x, y, z = (int(token[1:] or 0) for token in coords)
-            cell, entry = trap_model((x, y + height, z), None)
+            cell, entry = trap_model((x, y + height + int(magma), z), None, magma=magma)
             monsters[cell].append(entry)
         if monsters is not None and '"minotaurus_monster"' in command:
             if model := monster_model(command, height):
@@ -408,6 +410,9 @@ def block_map(commands, prefix="", *, shapes=None, models=None, entities=None, m
                 cell, entry = trap_model((x, y + height, z), trap_target)
                 monsters[cell].append(entry)
                 trap_target = None
+        if models is not None and material == "nether_wart":
+            age = int(state.partition("age=")[2][:1] or 0)
+            material = f"nether_wart_stage{(0, 1, 1, 2)[age]}"
         if models is not None and material == "pointed_dripstone":
             direction = "down" if "vertical_direction=down" in state else "up"
             if "thickness=base" in state or "thickness=frustum" in state:
@@ -477,7 +482,8 @@ FLOWERS = {
 }
 DUNGEON_SPRITES = {
     "red_mushroom", "brown_mushroom", "warped_fungus", "crimson_fungus",
-    "warped_roots", "crimson_roots", "nether_sprouts", "firefly_bush", "cave_vines",
+    "warped_roots", "crimson_roots", "nether_sprouts", "nether_wart", "firefly_bush", "cave_vines",
+    "nether_wart_stage0", "nether_wart_stage1", "nether_wart_stage2",
     "pointed_dripstone", "pointed_dripstone_down",
     "pointed_dripstone_down_base", "pointed_dripstone_down_frustum", "pointed_dripstone_up_frustum",
 }
@@ -491,7 +497,7 @@ def plant_pixels(name):
     def dot(x, y, color):
         pixels[y*16+x] = (*color, 255)
 
-    path = {"pointed_dripstone": "pointed_dripstone_up_tip",
+    path = {"nether_wart": "nether_wart_stage2", "pointed_dripstone": "pointed_dripstone_up_tip",
             "pointed_dripstone_down": "pointed_dripstone_down_tip",
             "cave_vines": "cave_vines_lit", "tall_grass": "tall_grass_bottom"}.get(name, name)
     image = resources.pixels("block/" + path)
@@ -506,6 +512,8 @@ def plant_pixels(name):
         cap = name.endswith(("mushroom", "fungus"))
         stem = name.endswith(("_base", "_frustum"))
         height = 16 if stem else 8 if cap else 14
+        if name.startswith("nether_wart_stage"):
+            height = (5, 9, 14)[int(name[-1])]
         for y in range(height):
             width = (4 if y >= 4 else 1) if cap else max(1, (15-y)//4)
             if stem:
@@ -1185,7 +1193,7 @@ def check_route(blocks, regions, markers, inventories, *, route_info=None):
                 # Overgrown yards have one-block crawl tunnels under the hedge.
                 overhead = blocks.get((x, y + 1, z))
                 crawl = (overgrown and y == floor
-                         and (overhead == "mushroom_stem" or (overhead or "").endswith("_leaves")))
+                         and (overhead in ("mushroom_stem", "nether_wart_block") or (overhead or "").endswith("_leaves")))
                 if not crawl and not _route_clear(overhead):
                     continue
                 support = blocks.get((x, y - 1, z))
@@ -1286,7 +1294,7 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
                 # Для отдельных дворов без плана определяем подземелье по грунту и потолку.
                 underground = dungeon
                 if underground is None:
-                    underground = any(blocks[pos] in ("mycelium", "dripstone_block") for pos in occupied)
+                    underground = any(blocks[pos] in ("mycelium", "soul_sand", "netherrack", "dripstone_block") for pos in occupied)
                 outdoors = not underground
                 if inside is not None and outdoors:
                     covered = {(x, z) for x, z in cells
@@ -1416,12 +1424,13 @@ def block_color(material):
         if material.endswith(suffix) and material[:-len(suffix)] in DYE_COLORS:
             return DYE_COLORS[material[:-len(suffix)]]
     for name, rgb in (
-        ("lava", (255, 94, 12)), ("anvil", (66, 66, 68)), ("blast_furnace", (92, 91, 89)),
+        ("magma_block", (175, 67, 25)), ("lava_cauldron", (69, 71, 74)), ("lava", (255, 94, 12)), ("anvil", (66, 66, 68)), ("blast_furnace", (92, 91, 89)),
         ("packed_ice", (142, 181, 249)), ("snow_block", (246, 252, 255)),
         ("soul_lantern", (90, 234, 239)), ("cauldron", (69, 71, 74)),
         ("water", (49, 139, 224)), ("sea_lantern", (178, 232, 223)),
         ("crimson_fungus", (177, 52, 75)), ("warped_fungus", (35, 166, 157)),
         ("crimson_roots", (136, 34, 68)), ("warped_roots", (25, 117, 125)),
+        ("netherrack", (113, 54, 53)), ("nether_wart", (127, 18, 28)), ("warped_wart_block", (22, 118, 109)), ("soul_sand", (81, 62, 51)),
         ("nether_sprouts", (33, 146, 136)), ("firefly_bush", (149, 179, 68)),
         ("shroomlight", (246, 147, 75)), ("cave_vines", (168, 155, 51)),
         ("red_mushroom", (192, 55, 48)), ("brown_mushroom", (157, 118, 91)),

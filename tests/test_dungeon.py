@@ -9,6 +9,194 @@ from preview.maze_preview import block_map
 
 
 class DungeonTests(unittest.TestCase):
+    def test_dark_fortress(self):
+        plan = [[("library", (7, 7), 1)], [("bedroom", None, 1)]]
+        stats = {}
+        with TemporaryDirectory() as folder, patch.object(maze, "_passes_per_floor", return_value=32), \
+                patch.object(maze, "_maze_worker_count", return_value=1):
+            maze.write_datapack(Path(folder), seed=42, structure="dark_fortress", room_plan=plan, stairs="spruce",
+                                floors=2, stats=stats)
+            self.assertEqual(set(stats["maze"]["floor_ys"]), {0, -maze.FLOOR_HEIGHT})
+            root = Path(folder) / "data" / maze.NAMESPACE / "function"
+            build = (root / "maze_east.mcfunction").read_text()
+            self.assertIn("minecraft:nether_bricks", build)
+            self.assertIn("minecraft:nether_brick_stairs[facing=", build)
+            self.assertNotIn("minecraft:spruce_stairs[facing=", build)
+            self.assertNotIn("minecraft:stone_bricks", build)
+            self.assertNotIn("minecraft:oak_planks", build)
+            self.assertNotIn("minotaurus_trap", build)
+            self.assertFalse((root / "trap_arrows.mcfunction").exists())
+
+    def test_dark_fortress_yard_and_fixed_stairs(self):
+        materials = maze._material_map("stone_bricks", "oak_planks", "default", "spruce",
+                                       structure="dark_fortress")
+        for generate in (maze.generate_staircase_type1_commands, maze.generate_staircase_type2_commands,
+                         maze.generate_staircase_type3_commands):
+            text = maze._function_text(generate("east"), materials, dungeon=True)
+            self.assertIn("minecraft:nether_brick_stairs[facing=", text)
+            self.assertNotIn("minecraft:spruce_stairs", text)
+        self.assertEqual(materials["waxed_cut_copper_stairs"], "nether_brick_stairs")
+        yard = maze.generate_courtyard_commands(42, "east", maze.MINOTAUR_YARD, dungeon=True)
+        text = maze._function_text(yard, materials, dungeon=True)
+        self.assertIn("minecraft:crimson_fence", text)
+        self.assertNotIn("deepslate_brick", text)
+        self.assertIn("minecraft:cracked_nether_bricks", text)
+        self.assertIn("minecraft:nether_brick_slab", text)
+
+    def test_fortress_corridor_lights(self):
+        for generate in (maze.generate_corridor_commands, maze.generate_corridor_type2_commands,
+                         maze.generate_corridor_type3_commands, maze.generate_corridor_type4_commands,
+                         maze.generate_corridor_type5_commands):
+            commands = generate(None, lava=True)
+            lights = [c for c in commands if c.endswith(" minecraft:lava_cauldron")]
+            self.assertTrue(lights)
+            self.assertTrue(all(c.split()[-3] == "~-1" for c in lights))
+            guards = [c for c in commands if "unless block" in c and "minecraft:lava_cauldron" in c]
+            self.assertTrue(guards)
+            self.assertTrue(all(" ~-1 " in c.split(" minecraft:lava_cauldron")[0] for c in guards))
+            self.assertFalse(any("wall_torch" in c for c in commands))
+        rng = random.Random(1)
+        with patch.object(rng, "randint", return_value=1):
+            commands = maze.corridor_type2_structure_commands(size=4, rng=rng, lava=True)
+        sources = {}
+        blocks = block_map(commands, sources=sources)
+        self.assertEqual({pos for pos, block in blocks.items() if block == "lava_cauldron"},
+                         {(2, -1, -2), (5, -1, 1)})
+        self.assertEqual(sources[2, -1, -2], 15)
+        self.assertNotIn((2, 0, -2), blocks)
+        self.assertNotIn((5, 0, 1), blocks)
+        self.assertNotIn("dispenser", blocks.values())
+
+    def test_fortress_magma_floor(self):
+        from collections import defaultdict
+
+        room = maze._room_geometry("corridor_type1", "east", (0, 0), 6)
+        room.update(dungeon=True, y=-7)
+        for door in room["doors"]:
+            door["used"] = True
+        for seed in (42, None):
+            def generate(interior=True):
+                rng = random.Random(seed) if seed is not None else None
+                return maze._maze_room_commands([room], rng, lava=True, interior=interior)
+
+            commands = generate()
+            self.assertFalse(any("dispenser" in c or "pressure_plate" in c or maze.TRAP_COVER in c
+                                 for c in commands))
+            traps = defaultdict(list)
+            sources = {}
+            blocks = block_map(commands, monsters=traps, sources=sources)
+            if seed is None:
+                self.assertEqual(len(traps), 5)
+                self.assertEqual(traps[4, 0][0][1], -7)
+                self.assertEqual(traps[4, 0][0][5], "possible_magma")
+            else:
+                self.assertEqual(blocks[4, -8, 0], "magma_block")
+                self.assertEqual(sources[4, -8, 0], 3)
+                self.assertNotIn((4, -7, 0), blocks)
+            self.assertFalse(any("magma_block" in c for c in generate(interior=False)))
+            room["doors"][1]["used"] = False
+            self.assertFalse(any("magma_block" in c for c in generate()))
+            room["doors"][1]["used"] = True
+
+    def test_fortress_monsters(self):
+        room = maze._room_geometry("corridor_type1", "east", (0, 0), 5)
+        room["doors"][0]["used"] = True
+        lines = maze._maze_room_commands([room], random.Random(1), lava=True)
+        for seed, mob in ((0, "zoglin"), (1, "hoglin")):
+            summon, speed = maze._monster_commands([room], lines, seed, "east", interior=True, dark_fortress=True)
+            self.assertIn(f"summon minecraft:{mob} ", summon)
+            self.assertEqual("IsImmuneToZombification:1b" in summon, mob == "hoglin")
+            self.assertIn(f"type=minecraft:{mob}", speed)
+        self.assertIn("IsImmuneToZombification:1b", maze._monster_nbt("piglin_brute", random.Random(1)))
+        for kind, minimum in ((maze.SHOOTING_RANGE, 3), (maze.TRAINING_HALL, 2)):
+            commands = maze.generate_courtyard_commands(42, "east", kind, dungeon=True,
+                                                         dark_fortress=True, monsters=True)
+            blazes = [c for c in commands if c.startswith("summon minecraft:blaze ")]
+            self.assertTrue(minimum <= len(blazes) <= 5)
+            self.assertFalse(any("equipment:" in line for line in blazes))
+            self.assertFalse(any("summon minecraft:skeleton " in line for line in commands))
+        for kind in ("barracks", "living_room", "forge"):
+            self.assertEqual(maze._default_monster(kind, random.Random(1), dark_fortress=True), "piglin_brute")
+            self.assertEqual(maze._default_monster(kind, random.Random(1)), "zombie_villager")
+        kitchen = dict(type="kitchen", interior={(0, 0), (1, 0), (0, 1), (1, 1)})
+        floor = ["fill ~ ~-1 ~ ~1 ~-1 ~1 minecraft:stone"]
+        for custom, mob in ((None, "hoglin"), ([("zombie", 1)], "zombie"), ([("skeleton", 1)], "skeleton"),
+                            ([("zombie_villager", 1)], "zombie_villager")):
+            kitchen["monsters"] = custom
+            line, = maze._monster_commands([kitchen], floor, 1, "east", interior=False, dark_fortress=True)
+            self.assertIn(f"summon minecraft:{mob} ", line)
+
+    def test_lava_fountains(self):
+        for size in range(7, 16):
+            options = (size, size, ("far", "left", "right"))
+            with self.subTest(size=size), patch.object(maze, "courtyard_options", return_value=[options]):
+                lines = maze.generate_courtyard_commands(42, "east", maze.COURTYARD5_FUNCTION_NAME,
+                                                         dungeon=True, dark_fortress=True, monsters=True)
+                blocks = block_map(lines)
+                self.assertNotIn("water", blocks.values())
+                sources = [(x, y, z) for (x, y, z), block in blocks.items() if block == "lava"]
+                self.assertEqual(len(sources), 1 if size % 2 else 4)
+                height = 0 if size <= 8 else min(4, 2 + (size-9)//2)
+                self.assertEqual({y for x, y, z in sources}, {height})
+                self.assertFalse(any("minecraft:drowned" in line for line in lines))
+                mobs = [line for line in lines if line.startswith("summon minecraft:magma_cube ")]
+                self.assertEqual(len(mobs), (size-5)//2)
+                cube_size = (0, 0, 1, 1, 1, 1, 2, 2, 2)[size-7]
+                occupied = set()
+                for line in mobs:
+                    self.assertIn(f"Size:{cube_size}", line)
+                    x, _, z = (float(v[1:]) for v in line.split()[2:5])
+                    offsets = (-1, 0) if cube_size else (-.5,)
+                    for dx in offsets:
+                        for dz in offsets:
+                            cell = (x+dx, -1, z+dz)
+                            self.assertNotIn(cell, occupied)
+                            occupied.add(cell)
+                            self.assertIn(blocks[cell], ("gravel", "netherrack", "soul_sand"))
+
+    def test_dark_fortress_plants(self):
+        materials = maze._material_map("nether_bricks", "nether_bricks", "default", structure="dark_fortress")
+        bare = open_ground = 0
+        for kind in maze.MAZE_COURTYARD_TYPES:
+            with self.subTest(kind=kind):
+                commands = maze.generate_courtyard_commands(42, "east", kind, dungeon=True, dark_fortress=True)
+                text = maze._function_text(commands, materials, dungeon=True)
+                self.assertNotIn("_leaves", text)
+                self.assertNotIn("mycelium", text)
+                self.assertNotIn("mushroom_block", text)
+                if kind in maze.HEDGE_MAZES or kind == maze.COURTYARD3_FUNCTION_NAME:
+                    self.assertIn("minecraft:nether_wart_block", text)
+                self.assertIn("minecraft:netherrack", text)
+                blocks = block_map(text.splitlines())
+                supports = {blocks.get((x, y-1, z)) for (x, y, z), block in blocks.items()
+                            if block == "nether_wart"}
+                self.assertEqual(supports, {"soul_sand"})
+                for (x, y, z), block in blocks.items():
+                    if block in ("netherrack", "soul_sand") and (x, y+1, z) not in blocks:
+                        open_ground += 1
+                        bare += block == "soul_sand"
+        self.assertGreater(bare, 0)
+        self.assertLess(bare, open_ground * 0.06)
+        trapdoor = maze.chest_item_snbt("oak_trapdoor", 1, 0)
+        self.assertIn('blocks:["minecraft:nether_wart_block","minecraft:warped_wart_block"]',
+                      maze._function_text([trapdoor], materials, dungeon=True))
+
+    def test_fortress_wart_growth_and_rotation(self):
+        reference = None
+        for face in maze.DIR_ORDER:
+            lines = maze.generate_courtyard_commands(42, face, maze.MINOTAUR_YARD,
+                                                      dungeon=True, dark_fortress=True)
+            for age in range(4):
+                self.assertTrue(any(line.endswith(f"minecraft:nether_wart[age={age}]") for line in lines))
+            blocks = block_map(lines, models={})
+            terrain = {maze._rotate_cell((x, z), -maze.DIR_INDEX[face]): block
+                       for (x, y, z), block in blocks.items()
+                       if block.startswith("nether_wart_stage") or block == "soul_sand"}
+            self.assertTrue({f"nether_wart_stage{i}" for i in range(3)} <= set(terrain.values()))
+            if reference is not None:
+                self.assertEqual(terrain, reference)
+            reference = terrain
+
     def test_no_balcony_below_entrance(self):
         floor = maze.FloorRooms(("living_room",), level=1, dungeon=True)
         rooms = maze._try_plan_maze(1, "east", random.Random(0), floor_types=floor)

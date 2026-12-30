@@ -16,6 +16,19 @@ class GuiFieldTests(unittest.TestCase):
             raise unittest.SkipTest("Display unavailable")
         cls.Gtk = Gtk
 
+    def test_fortress_stairs_follow_walls_and_restore_choice(self):
+        panel, controls = maze._appearance_controls(self.Gtk, None, self.Gtk.Entry(), "Seed")
+        self.addCleanup(panel.destroy)
+        stairs = controls["stairs"]
+        stairs.set_active_id("spruce")
+        controls["structure"].set_active_id("dark_fortress")
+        self.assertFalse(stairs.get_sensitive())
+        self.assertEqual(stairs.get_active_text(), maze.STONE_BLOCKS["nether_bricks"])
+        for structure in ("palace", "castle", "dungeon"):
+            controls["structure"].set_active_id(structure)
+            self.assertTrue(stairs.get_sensitive())
+            self.assertEqual(stairs.get_active_text(), maze.WOOD_TYPES["spruce"])
+
     def test_caption_follows_text_even_after_show_all(self):
         Gtk = self.Gtk
         for entry in (Gtk.Entry(text="A"), Gtk.SearchEntry(text="A")):

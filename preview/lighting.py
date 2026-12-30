@@ -8,9 +8,9 @@ from functools import lru_cache
 WARM, COOL, DAY = 0, 4, 8
 OUTDOORS = 15 << DAY
 SOURCES = {
-    "torch": 14, "wall_torch": 14, "lantern": 15, "lava": 15, "shroomlight": 15,
+    "torch": 14, "wall_torch": 14, "lantern": 15, "lava": 15, "lava_cauldron": 15, "shroomlight": 15,
     "soul_lantern": 10 << COOL, "sea_lantern": 15 << COOL, "beacon": 15 << COOL,
-    "firefly_bush": 3, "glow_lichen": 7 << COOL, "iron_bars": 12 << DAY,
+    "magma_block": 3, "firefly_bush": 3, "glow_lichen": 7 << COOL, "iron_bars": 12 << DAY,
 }
 
 
@@ -38,11 +38,11 @@ def room_light(blocks, occupied, sources, cells, bottom, top, *, daylight=()):
     queue = deque(levels)
     # Chests and pots leave gaps exposing the floor and wall behind them.
     opaque = {p for p in occupied if p not in levels and blocks[p] not in
-              ("glass", "water", "cobweb", "ladder", "iron_chain", "brewing_stand", "nether_sprouts")
+              ("glass", "water", "cobweb", "ladder", "iron_chain", "brewing_stand", "nether_sprouts", "nether_wart")
               and not blocks[p].endswith(("_button", "_pressure_plate", "_wall_banner",
                                           "_shelf", "_fence", "candle", "_pot", "chest",
                                           "_roots", "_fungus", "_mushroom"))
-              and not blocks[p].startswith("potted_")}
+              and not blocks[p].startswith(("potted_", "nether_wart_stage"))}
     while queue:
         x, y, z = queue.popleft()
         light = levels[x, y, z]

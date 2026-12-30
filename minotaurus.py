@@ -152,13 +152,18 @@ HEDGE_MAZES = {
     MAZE_YARD4_FUNCTION_NAME: (3, 2, 4),
     MAZE_YARD5_FUNCTION_NAME: (3, 2, 4),
 }
+DUNGEON_STRUCTURES = ("dungeon", "dark_fortress")
+STRUCTURE_MATERIALS = {
+    "palace": ("sandstone", "cut_sandstone"),
+    "dark_fortress": ("nether_bricks", "nether_bricks"),
+}
 DUNGEON_MAZE_CEILING = 4
 ROUTE_MAZES = (*HEDGE_MAZES, MINOTAUR_YARD)
 LEAF_TYPES = ("oak", "birch", "spruce", "jungle", "acacia", "dark_oak")
 DUNGEON_MUSHROOMS = ("red_mushroom", "brown_mushroom", "crimson_fungus", "warped_fungus")
 DUNGEON_ROOTS = ("crimson_roots", "warped_roots")
 DUNGEON_PLANTS = (*DUNGEON_MUSHROOMS, *DUNGEON_ROOTS, "nether_sprouts")
-PASSABLE_GROUND_COVER = frozenset((None, "short_grass", "tall_grass", "firefly_bush", *DUNGEON_PLANTS))
+PASSABLE_GROUND_COVER = frozenset((None, "short_grass", "tall_grass", "firefly_bush", "nether_wart", *DUNGEON_PLANTS))
 FOUR_WAY_COURTYARDS = (COURTYARD3_FUNCTION_NAME, COURTYARD5_FUNCTION_NAME)
 COURTYARD_EXITS = ("far", "left", "right")
 CORRIDOR5_FUNCTION_NAME = "corridor_type5"  # /function minotaurus:corridor_type5
@@ -1599,11 +1604,11 @@ def corridor_door_forward(length: int) -> int:
 def corridor_torch_commands(
     rng: random.Random | None, entrance: str, exit_: str,
 ) -> list[str]:
-    """Один бросок на коридор. Без факелов 85%, один 13%, оба 2%."""
+    """Один бросок на коридор. Без света 70%, один источник 26%, оба 4%."""
     def torches(roll: int) -> list[str]:
-        if roll <= 2:
+        if roll <= 4:
             return [entrance, exit_]
-        if roll <= 15:
+        if roll <= 30:
             return [entrance if roll % 2 else exit_]
         return []
 
@@ -1684,7 +1689,7 @@ def corridor_shell_commands(
     length: int,
     origin: tuple[int, int] = (0, 0),
     half_width: int = 1,
-    rng: random.Random | None = None,
+    rng: random.Random | None = None, lava=False,
 ) -> list[str]:
     """Строит оболочку коридора: подпол, пол, стены, потолок, проёмы и факелы.
 
@@ -1709,7 +1714,7 @@ def corridor_shell_commands(
         f"setblock {p(1, 1, 0)} minecraft:air",
         f"setblock {p(outer_far, 0, 0)} minecraft:air",
         f"setblock {p(outer_far, 1, 0)} minecraft:air",
-    ] + (straight_corridor_lighting_and_trap(rng, face, origin, end) if half_width else [])
+    ] + (straight_corridor_lighting_and_trap(rng, face, origin, end, (-half_width, half_width), lava) if half_width else [])
 
 
 def corridor_trap_positions(length):
@@ -1722,6 +1727,7 @@ def corridor_trap_positions(length):
 
 
 TRAP_COVER = "minotaurus_trap_cover"
+TRAP_BLOCKS = (" minecraft:oak_pressure_plate", " minecraft:magma_block")
 
 
 def trap_targets(length, plates, plate):
@@ -1746,13 +1752,15 @@ def trap_cover(position):
     )
 
 
-def corridor_lighting_and_trap(rng, face, origin, length, exit_pos, exit_facing):
+def corridor_lighting_and_trap(rng, face, origin, length, exit_pos, exit_facing, *, corners=None):
     entrance = rel(face, 2, 2, 0, origin)
-    commands = corridor_torch_commands(
-        rng,
-        f"setblock {entrance} minecraft:wall_torch[facing={face}]",
-        f"setblock {exit_pos} minecraft:wall_torch[facing={exit_facing}]",
-    )
+    if corners:
+        entrance, exit_pos = (rel(face, f, -1, r, origin) for f, r in corners)
+        first = last = "minecraft:lava_cauldron"
+    else:
+        first = f"minecraft:wall_torch[facing={face}]"
+        last = f"minecraft:wall_torch[facing={exit_facing}]"
+    commands = corridor_torch_commands(rng, f"setblock {entrance} {first}", f"setblock {exit_pos} {last}")
     if rng is not None and commands:
         return commands
 
@@ -1762,11 +1770,23 @@ def corridor_lighting_and_trap(rng, face, origin, length, exit_pos, exit_facing)
         positions = positions[:rng.randint(1, len(positions))]
     else:
         storage = f"{NAMESPACE}:corridor_traps"
-        condition = f"execute if block {entrance} minecraft:air if block {exit_pos} minecraft:air"
+        if corners:
+            condition = (f"execute unless block {entrance} minecraft:lava_cauldron "
+                         f"unless block {exit_pos} minecraft:lava_cauldron")
+        else:
+            condition = f"execute if block {entrance} minecraft:air if block {exit_pos} minecraft:air"
         commands.append(
             f"{condition} run execute store result storage {storage} count int 1 "
             f"run random value 1..{len(positions)} {storage}"
         )
+
+    if corners:
+        for index, (f, r) in enumerate(positions):
+            if rng is None and index:
+                condition += f" unless data storage {storage} {{count:{index}}}"
+            prefix = f"{condition} run " if condition else ""
+            commands.append(f"{prefix}setblock {rel(face, f, -1, r, origin)} minecraft:magma_block")
+        return commands
 
     # Раздатчик равновероятно выбирает один из непустых слотов.
     trap_items = (
@@ -1811,9 +1831,10 @@ def corridor_lighting_and_trap(rng, face, origin, length, exit_pos, exit_facing)
     return commands
 
 
-def straight_corridor_lighting_and_trap(rng, face, origin, end):
+def straight_corridor_lighting_and_trap(rng, face, origin, end, sides=(-1, 1), lava=False):
     return corridor_lighting_and_trap(
         rng, face, origin, end - 1, rel(face, end, 2, 0, origin), OPPOSITE_DIRECTIONS[face],
+        corners=((2, sides[0]), (end, sides[1])) if lava else None,
     )
 
 
@@ -1822,7 +1843,7 @@ def corridor_structure_commands(
     length: int,
     origin: tuple[int, int] = (0, 0),
     door_side: str | None = None,
-    rng: random.Random | None = None,
+    rng: random.Random | None = None, lava=False,
 ) -> list[str]:
     """Строит коридор типа 1 (или типа 3 при заданной door_side).
 
@@ -1837,7 +1858,7 @@ def corridor_structure_commands(
     шириной, 2 высотой) — коридор типа 3.
     """
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
-    commands = corridor_shell_commands(face, length, origin, half_width=1, rng=rng)
+    commands = corridor_shell_commands(face, length, origin, half_width=1, rng=rng, lava=lava)
     for side, wall_r in (("left", -2), ("right", 2)):
         if side != door_side:
             commands += wall_openings(face, origin, 2, wall_r, length)
@@ -1883,7 +1904,7 @@ def corridor_type4_structure_commands(
     length: int,
     origin: tuple[int, int] = (0, 0),
     door_side: str = "right",
-    rng: random.Random | None = None,
+    rng: random.Random | None = None, lava=False,
 ) -> list[str]:
     """Строит коридор типа 4: ширина 5, высота 4, двойная дверь.
 
@@ -1896,7 +1917,7 @@ def corridor_type4_structure_commands(
     hinge1, hinge2 = corridor_type4_door_hinges(face, door_side)
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
     commands = corridor_shell_commands(
-        face, length, origin, half_width=half_width, rng=rng
+        face, length, origin, half_width=half_width, rng=rng, lava=lava
     )
     commands += [
         f"# Двойная дверь посередине "
@@ -2035,7 +2056,7 @@ def corridor_vase_commands(
 
 
 def corridor5_vase_candidates(
-    width: int, length: int, turn_side: str
+    width: int, length: int, turn_side: str, lava=False
 ) -> list[tuple[int, int]]:
     """Клетки пола под стенами Г-образного коридора типа 5.
 
@@ -2062,6 +2083,8 @@ def corridor5_vase_candidates(
         (exit_f, g["b_far_r"]),
         g["long_walls_corner"],
     }
+    if lava:
+        excluded.add((2, g["rmin"]))
     # Резервируем все пять возможных ловушек, в том числе при выборе в игре.
     plates = corridor_trap_positions(length)
     for i, plate in enumerate(plates, 1):
@@ -2079,7 +2102,7 @@ def corridor5_vase_candidates(
 
 
 def generate_corridor_commands(
-    seed: int | None = None, face: str = "east"
+    seed: int | None = None, face: str = "east", lava=False
 ) -> list[str]:
     """Возвращает строки функции minotaurus:corridor_type1.
 
@@ -2096,7 +2119,7 @@ def generate_corridor_commands(
         commands.append(f"# Seed: {seed}")
         length = rng.randint(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH)
         commands.append(f"# Длина внутри: {length}")
-        commands += corridor_structure_commands(face, length, rng=rng)
+        commands += corridor_structure_commands(face, length, rng=rng, lava=lava)
         commands += corridor_cobweb_commands(face, length, rng)
         return commands
     storage = f"{NAMESPACE}:{CORRIDOR_FUNCTION_NAME}"
@@ -2108,7 +2131,7 @@ def generate_corridor_commands(
     ]
     for length in range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH + 1):
         commands.append(f"# Длина {length}")
-        for cmd in corridor_structure_commands(face, length):
+        for cmd in corridor_structure_commands(face, length, lava=lava):
             if not cmd.startswith("#"):
                 commands.append(
                     f"execute if data storage {storage} {{length:{length}}} run {cmd}"
@@ -2126,7 +2149,7 @@ CORRIDOR2_SIZES = range(3, 8)
 
 def corridor_type2_structure_commands(
     face: str = "east", origin: tuple[int, int] = (0, 0), size: int = 3,
-    rng: random.Random | None = None,
+    rng: random.Random | None = None, lava=False,
 ) -> list[str]:
     """Квадратный перекрёсток с четырьмя проёмами 1×2."""
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
@@ -2142,7 +2165,7 @@ def corridor_type2_structure_commands(
     for f, r in ((1, 0), (far, 0), (mid, lo-1), (mid, hi+1)):
         for y in (0, 1):
             commands.append(f"setblock {p(f, y, r)} minecraft:air")
-    return commands + straight_corridor_lighting_and_trap(rng, face, origin, far - 1)
+    return commands + straight_corridor_lighting_and_trap(rng, face, origin, far - 1, (lo, hi), lava)
 
 
 def corridor_type2_cobweb_commands(
@@ -2199,7 +2222,7 @@ def corridor_type2_cobweb_commands(
 
 
 def generate_corridor_type3_commands(
-    seed: int | None = None, face: str = "east"
+    seed: int | None = None, face: str = "east", lava=False
 ) -> list[str]:
     """Возвращает строки функции minotaurus:corridor_type3.
 
@@ -2222,7 +2245,7 @@ def generate_corridor_type3_commands(
             f"# Длина внутри: {length}, боковой проход: {door_side}"
         )
         commands += corridor_structure_commands(
-            face, length, door_side=door_side, rng=rng
+            face, length, door_side=door_side, rng=rng, lava=lava
         )
         commands += corridor_cobweb_commands(
             face,
@@ -2248,7 +2271,7 @@ def generate_corridor_type3_commands(
             condition = f"{{length:{length},door_side:{side_index}}}"
             commands.append(f"# Длина {length}, боковой проход: {door_side}")
             for cmd in corridor_structure_commands(
-                face, length, door_side=door_side
+                face, length, door_side=door_side, lava=lava
             ):
                 if not cmd.startswith("#"):
                     commands.append(
@@ -2269,7 +2292,7 @@ def generate_corridor_type3_commands(
 
 
 def generate_corridor_type4_commands(
-    seed: int | None = None, face: str = "east", *, build_seed: int | None = None
+    seed: int | None = None, face: str = "east", *, build_seed: int | None = None, lava=False
 ) -> list[str]:
     """Возвращает строки функции minotaurus:corridor_type4.
 
@@ -2295,7 +2318,7 @@ def generate_corridor_type4_commands(
             f"# Длина внутри: {length}, двойная дверь: {door_side}"
         )
         commands += corridor_type4_structure_commands(
-            face, length, door_side=door_side, rng=rng
+            face, length, door_side=door_side, rng=rng, lava=lava
         )
         commands += corridor_type4_painting_commands(
             face,
@@ -2320,7 +2343,7 @@ def generate_corridor_type4_commands(
             condition = f"{{length_index:{length_index},door_side:{side_index}}}"
             commands.append(f"# Длина {length}, двойная дверь: {door_side}")
             body = corridor_type4_structure_commands(
-                face, length, door_side=door_side
+                face, length, door_side=door_side, lava=lava
             ) + corridor_type4_painting_commands(
                 face,
                 door_side,
@@ -2408,7 +2431,7 @@ def corridor5_structure_commands(
     origin: tuple[int, int] = (0, 0),
     width: int = 3,
     turn_side: str = "right",
-    rng: random.Random | None = None,
+    rng: random.Random | None = None, lava=False,
 ) -> list[str]:
     """Строит оболочку Г-образного коридора типа 5.
 
@@ -2471,11 +2494,12 @@ def corridor5_structure_commands(
     )
     return commands + corridor_lighting_and_trap(
         rng, face, origin, length, p(exit_f, 2, g["b_far_r"]), exit_torch_facing,
+        corners=((2, g["rmin"]), g["long_walls_corner"]) if lava else None,
     )
 
 
 def generate_corridor_type5_commands(
-    seed: int | None = None, face: str = "east", *, build_seed: int | None = None
+    seed: int | None = None, face: str = "east", *, build_seed: int | None = None, lava=False
 ) -> list[str]:
     """Возвращает строки функции minotaurus:corridor_type5.
 
@@ -2503,13 +2527,13 @@ def generate_corridor_type5_commands(
             f"поворот: {turn_side}"
         )
         commands += corridor5_structure_commands(
-            face, length, width=width, turn_side=turn_side, rng=rng
+            face, length, width=width, turn_side=turn_side, rng=rng, lava=lava
         )
         commands += corridor_vase_commands(
             face,
             roll_corridor_vases(
                 layout_rng,
-                corridor5_vase_candidates(width, length, turn_side),
+                corridor5_vase_candidates(width, length, turn_side, lava=lava),
             ),
         )
         return commands
@@ -2541,12 +2565,12 @@ def generate_corridor_type5_commands(
                     f"# Ширина {width}, длина {length}, поворот: {turn_side}"
                 )
                 body = corridor5_structure_commands(
-                    face, length, width=width, turn_side=turn_side
+                    face, length, width=width, turn_side=turn_side, lava=lava
                 ) + corridor_vase_commands(
                     face,
                     roll_corridor_vases(
                         layout_rng,
-                        corridor5_vase_candidates(width, length, turn_side),
+                        corridor5_vase_candidates(width, length, turn_side, lava=lava),
                     ),
                 )
                 for cmd in body:
@@ -2559,7 +2583,7 @@ def generate_corridor_type5_commands(
 
 
 def generate_corridor_type2_commands(
-    seed: int | None = None, face: str = "east"
+    seed: int | None = None, face: str = "east", lava=False
 ) -> list[str]:
     """Возвращает строки функции minotaurus:corridor_type2."""
     rng = random.Random(seed) if seed is not None else None
@@ -2571,14 +2595,14 @@ def generate_corridor_type2_commands(
     if seed is not None:
         commands.append(f"# Seed: {seed}")
     if rng is not None:
-        return commands + _corridor2_commands(rng, face, (0, 0), rng.choice(CORRIDOR2_SIZES))
+        return commands + _corridor2_commands(rng, face, (0, 0), rng.choice(CORRIDOR2_SIZES), lava=lava)
     storage = f"{NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}"
     commands.append(
         f"execute store result storage {storage} size int 1 run random value "
         f"{min(CORRIDOR2_SIZES)}..{max(CORRIDOR2_SIZES)} {NAMESPACE}:corridor_type2_size"
     )
     for size in CORRIDOR2_SIZES:
-        for cmd in _corridor2_commands(None, face, (0, 0), size):
+        for cmd in _corridor2_commands(None, face, (0, 0), size, lava=lava):
             if not cmd.startswith("#"):
                 commands.append(f"execute if data storage {storage} {{size:{size}}} run {cmd}")
     return commands
@@ -5334,7 +5358,8 @@ def courtyard_structure_commands(
     return commands
 
 
-def fountain_commands(p, size, path, *, dungeon=False, clearance=None):
+def fountain_commands(p, size, path, *, dungeon=False, clearance=None, lava=False):
+    fluid = "lava" if lava else "water"
     # От стены до чаши остаются полоса газона и кольцевая дорожка.
     lo, hi = library_r_extents(size)
     a, b = 4, size - 1
@@ -5345,9 +5370,10 @@ def fountain_commands(p, size, path, *, dungeon=False, clearance=None):
     ]
     if size <= 8:
         # В узкой чаше струя над бортиком залила бы дорожку.
+        base = "netherrack" if lava else "soul_sand"
         commands.extend([
-            f"fill {p(a+1, -1, l+1)} {p(b-1, -1, r-1)} minecraft:soul_sand",
-            f"fill {p(a+1, 0, l+1)} {p(b-1, 0, r-1)} minecraft:water",
+            f"fill {p(a+1, -1, l+1)} {p(b-1, -1, r-1)} minecraft:{base}",
+            f"fill {p(a+1, 0, l+1)} {p(b-1, 0, r-1)} minecraft:{fluid}",
         ])
     else:
         height = 2 + (size - 9) // 2
@@ -5362,7 +5388,7 @@ def fountain_commands(p, size, path, *, dungeon=False, clearance=None):
             f"fill {p(a+1, -1, l+1)} {p(b-1, -1, r-1)} minecraft:sea_lantern",
             f"fill {p(a+1, 0, l+1)} {p(b-1, 0, r-1)} minecraft:air",
             f"fill {p(f0, 0, r0)} {p(f1, height-1, r1)} minecraft:chiseled_stone_bricks",
-            f"fill {p(f0, height, r0)} {p(f1, height, r1)} minecraft:water",
+            f"fill {p(f0, height, r0)} {p(f1, height, r1)} minecraft:{fluid}",
         ])
     return commands
 
@@ -6333,10 +6359,40 @@ def training_hall_commands(p, face, mid, rng, occupied, path, *, dungeon):
     return commands
 
 
+def _fortress_ground(commands, inner, face, origin, rng):
+    from preview.maze_preview import block_map
+
+    # Отдельный поток сохраняет планировку и декор следующих комнат.
+    decor = copy.copy(rng)
+    plants = {f"minecraft:{name}" for name in (*DUNGEON_PLANTS, "firefly_bush")}
+    result = []
+    for line in commands:
+        if line.startswith("setblock ") and line.rsplit(" ", 1)[-1] in plants:
+            _, x, y, z, _ = line.split()
+            result.append(f"setblock {x} ~{int(y[1:])-1} {z} minecraft:soul_sand")
+            result.append(f"setblock {x} {y} {z} minecraft:nether_wart[age={decor.randrange(4)}]")
+        else:
+            result.append(line.replace("minecraft:mycelium", "minecraft:netherrack"))
+
+    # Редкие пятна песка только на открытом грунте. Обходим в координатах двора,
+    # чтобы при повороте постройки они остались на тех же местах.
+    blocks = block_map(result)
+    fx, fz, rx, rz = FACE_VECTORS[face]
+    for f0, f1, r0, r1 in inner:
+        for f in range(f0, f1+1):
+            for r in range(r0, r1+1):
+                x = origin[0] + f*fx + r*rx
+                z = origin[1] + f*fz + r*rz
+                if (blocks.get((x, -1, z)) == "netherrack" and (x, 0, z) not in blocks
+                        and decor.random() < 0.03):
+                    result.append(f"setblock ~{x} ~-1 ~{z} minecraft:soul_sand")
+    return result
+
+
 def courtyard_ground_commands(
     face: str, origin: tuple[int, int], length: int, width: int,
     side: CourtyardSides, rng: random.Random, kind: str = COURTYARD_FUNCTION_NAME,
-    *, interior: bool = True, dungeon=False, closed=(), reverse=False, clearance=None,
+    *, interior: bool = True, dungeon=False, closed=(), reverse=False, clearance=None, dark_fortress=False,
 ) -> list[str]:
     def p(f, y, r):
         return rel(face, f, y, r, origin)
@@ -6344,9 +6400,12 @@ def courtyard_ground_commands(
     end = length + 2
     rmin, rmax = library_r_extents(width)
     _, inner, exits = courtyard_layout(length, width, side, kind)
+    def finish(commands):
+        return _fortress_ground(commands, inner, face, origin, rng) if dark_fortress else commands
+
     if kind == MINOTAUR_YARD:
-        return minotaur_yard_commands(p, inner[0], exits[0], rng, face, interior, dungeon,
-                                      dead_end=bool(closed), reverse=reverse)
+        return finish(minotaur_yard_commands(p, inner[0], exits[0], rng, face, interior, dungeon,
+                                      dead_end=bool(closed), reverse=reverse))
     mid = exits[0][0] if kind == COURTYARD4_FUNCTION_NAME else corridor_door_forward(length)
     ground = "mycelium" if dungeon else "grass_block"
     commands = [
@@ -6354,7 +6413,7 @@ def courtyard_ground_commands(
         for f0, f1, r0, r1 in inner
     ]
     if kind in HEDGE_MAZES:
-        return commands + hedge_maze_commands(p, inner[0], exits[0], rng, kind, face=face, interior=interior, dungeon=dungeon)
+        return finish(commands + hedge_maze_commands(p, inner[0], exits[0], rng, kind, face=face, interior=interior, dungeon=dungeon))
     # Сохраняем последовательность случайных чисел для декора и следующих дворов.
     path = rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
     if dungeon:
@@ -6374,7 +6433,7 @@ def courtyard_ground_commands(
     if kind == TRAINING_HALL and interior:
         commands.extend(training_hall_commands(p, face, mid, rng, occupied, path, dungeon=dungeon))
     if kind == COURTYARD5_FUNCTION_NAME:
-        commands.extend(fountain_commands(p, length, path, dungeon=dungeon, clearance=clearance))
+        commands.extend(fountain_commands(p, length, path, dungeon=dungeon, clearance=clearance, lava=dark_fortress))
     if kind == COURTYARD3_FUNCTION_NAME:
         for f in ((mid + 1) // 2, (mid + end) // 2):
             for r in ((rmin - 1) // 2, (rmax + 1) // 2):
@@ -6436,20 +6495,21 @@ def courtyard_ground_commands(
             continue
         if interior:
             commands.append(f"setblock {p(f, 0, r)} minecraft:{plant}")
-    return commands
+    return finish(commands)
 
 
-def generate_courtyard_commands(seed: int | None, face: str, kind: str, *, dungeon=False, monsters=False, difficulty="normal") -> list[str]:
+def generate_courtyard_commands(seed: int | None, face: str, kind: str, *, dungeon=False, monsters=False, difficulty="normal", dark_fortress=False) -> list[str]:
     rng = random.Random(seed)
     options = rng.choice(courtyard_options(kind))
     commands = courtyard_structure_commands(face, (0, 0), *options, kind, dungeon=dungeon)
-    commands += courtyard_ground_commands(face, (0, 0), *options, rng, kind, dungeon=dungeon)
+    commands += courtyard_ground_commands(face, (0, 0), *options, rng, kind, dungeon=dungeon, dark_fortress=dark_fortress)
     if kind == MINOTAUR_YARD and not monsters:
         torch = chest_item_snbt("redstone_torch", 1, 0)
         commands.append(f"setblock {rel(face, 1, 1, 2)} minecraft:barrel[facing={face}]{{Items:[{torch}]}}")
     if monsters:
         room = _room_geometry(kind, face, (0, 0), *options)
-        commands += _monster_commands([room], commands, seed, face, interior=True, difficulty=difficulty)
+        commands += _monster_commands([room], commands, seed, face, interior=True, difficulty=difficulty,
+                                      dark_fortress=dark_fortress)
     return commands
 
 
@@ -8043,15 +8103,15 @@ def _without_windows(commands, kind):
                      and " minecraft:stone_brick_stairs[half=top,facing=" in line)]
 
 
-def _room_build_commands(placement, rng, *, interior=True, palace=False) -> list[str]:
-    commands = _room_structure_commands(placement, rng, interior=interior, palace=palace)
+def _room_build_commands(placement, rng, *, interior=True, palace=False, lava=False) -> list[str]:
+    commands = _room_structure_commands(placement, rng, interior=interior, palace=palace, lava=lava)
     if placement.get("dungeon"):
         commands = _without_windows(commands, placement["type"])
     if interior:
         return commands
     result = []
     for command in commands:
-        if (" minecraft:dispenser[" in command or command.endswith(" minecraft:oak_pressure_plate")
+        if (" minecraft:dispenser[" in command or command.endswith(TRAP_BLOCKS)
                 or TRAP_COVER in command or f"{NAMESPACE}:corridor_traps" in command):
             continue
         if command.startswith("setblock "):
@@ -8066,7 +8126,7 @@ def _room_build_commands(placement, rng, *, interior=True, palace=False) -> list
 
 
 def _room_structure_commands(
-    placement: dict, rng: random.Random | None, *, interior: bool = True, palace=False
+    placement: dict, rng: random.Random | None, *, interior: bool = True, palace=False, lava=False
 ) -> list[str]:
     """Команды постройки одной комнаты лабиринта в её координатах."""
     room_type = placement["type"]
@@ -8152,7 +8212,7 @@ def _room_structure_commands(
     if room_type == "corridor_type1":
         length = placement["length"]
         if placement.get("width") == 1:
-            commands = corridor_shell_commands(face, length, origin, half_width=0)
+            commands = corridor_shell_commands(face, length, origin, half_width=0, lava=lava)
             if interior:
                 # Обрамление у кнопки продолжается вверх по обеим стенам и потолку.
                 end = length + 1
@@ -8161,12 +8221,12 @@ def _room_structure_commands(
                 commands.append(f"fill {rel(face, end, 4, -1, origin)} {rel(face, end, 4, 1, origin)} minecraft:iron_block")
             return commands
         return corridor_structure_commands(
-            face, length, origin, rng=rng
+            face, length, origin, rng=rng, lava=lava
         ) + decor(corridor_cobweb_commands(face, length, rng, origin))
     if room_type == "corridor_type3":
         length = placement["length"]
         return corridor_structure_commands(
-            face, length, origin, placement.get("door_side"), rng=rng
+            face, length, origin, placement.get("door_side"), rng=rng, lava=lava
         ) + decor(corridor_cobweb_commands(
             face,
             length,
@@ -8180,7 +8240,7 @@ def _room_structure_commands(
         door_side = placement.get("door_side") or "right"
         layout_rng = rng if rng is not None else random.Random()
         return corridor_type4_structure_commands(
-            face, length, origin, door_side, rng=rng
+            face, length, origin, door_side, rng=rng, lava=lava
         ) + decor(corridor_type4_painting_commands(
             face,
             door_side,
@@ -8193,11 +8253,11 @@ def _room_structure_commands(
         width = placement["width"]
         turn_side = placement.get("turn_side") or "right"
         layout_rng = rng if rng is not None else random.Random()
-        candidates = corridor5_vase_candidates(width, length, turn_side)
+        candidates = corridor5_vase_candidates(width, length, turn_side, lava=lava)
         if placement.get("roof_approach") in candidates:
             candidates.remove(placement["roof_approach"])
         return corridor5_structure_commands(
-            face, length, origin, width=width, turn_side=turn_side, rng=rng
+            face, length, origin, width=width, turn_side=turn_side, rng=rng, lava=lava
         ) + decor(corridor_vase_commands(
             face,
             roll_corridor_vases(
@@ -8205,11 +8265,11 @@ def _room_structure_commands(
             ),
             origin,
         ))
-    return _corridor2_commands(rng, face, origin, placement["length"], interior=interior)
+    return _corridor2_commands(rng, face, origin, placement["length"], interior=interior, lava=lava)
 
 
-def _corridor2_commands(rng, face, origin, size, *, interior=True):
-    commands = corridor_type2_structure_commands(face, origin, size, rng=rng)
+def _corridor2_commands(rng, face, origin, size, *, interior=True, lava=False):
+    commands = corridor_type2_structure_commands(face, origin, size, rng=rng, lava=lava)
     webs = corridor_type2_cobweb_commands(rng, face, origin, size)
     return commands + webs if interior else commands
 
@@ -8279,7 +8339,8 @@ RAIDER_LABELS = translated_table(lambda: {
     "pillager": tr("Разбойник", "Pillager"), "vindicator": tr("Поборник", "Vindicator"), "evoker": tr("Вызыватель", "Evoker"),
     "witch": tr("Ведьма", "Witch"), "ravager": tr("Разоритель", "Ravager"),
 })
-UNARMED_MONSTERS = {"spider", "cave_spider", "ravager"}
+WIDE_MONSTERS = {"spider", "ravager", "hoglin", "zoglin"}
+UNARMED_MONSTERS = WIDE_MONSTERS | {"magma_cube", "cave_spider", "blaze"}
 RAIDER_WEAPONS = {"pillager": "crossbow", "vindicator": "iron_axe",
                   "evoker": "none", "witch": "none"}
 
@@ -8294,6 +8355,8 @@ ATTACK_TAG = "minotaurus_attack_"
 MONSTER_LABELS = translated_table(lambda: {
     "zombie": tr("Зомби", "Zombie"), "zombie_villager": tr("Зомби-житель", "Zombie villager"), "husk": tr("Кадавр", "Husk"), "drowned": tr("Утопленник", "Drowned"),
     "spider": tr("Паук", "Spider"), "cave_spider": tr("Пещерный паук", "Cave spider"), "skeleton": tr("Скелет", "Skeleton"), "stray": tr("Зимогор", "Stray"),
+    "piglin_brute": tr("Брутальный пиглин", "Piglin Brute"), "magma_cube": tr("Магмовый куб", "Magma Cube"),
+    "blaze": tr("Ифрит", "Blaze"), "hoglin": tr("Хоглин", "Hoglin"), "zoglin": tr("Зоглин", "Zoglin"),
     **RAIDER_LABELS,
 })
 SKELETON_TYPES = {"skeleton", "stray"}
@@ -10006,8 +10069,8 @@ def _merge_blocks(commands: list[str]) -> list[str]:
     return [line for line in lines if line is not None]
 
 
-def _dark_traps(commands, traps, torches, dungeon):
-    """Проверяем свет у плит после заделки лишних проёмов."""
+def _dark_traps(commands, traps, torches, dungeon, lava=False):
+    """Проверяем свет у ловушек после заделки лишних проёмов."""
     from preview.maze_preview import block_map
 
     sources = {}
@@ -10016,6 +10079,8 @@ def _dark_traps(commands, traps, torches, dungeon):
     if not dungeon:
         for x, y, z in blocks:
             tops[x, z] = max(y, tops.get((x, z), y))
+
+    source, strength = ("lava_cauldron", 15) if lava else ("wall_torch", 14)
 
     def guards(cell, height, plate):
         # При пороге 7 даже источник уровня 15 не мешает дальше семи шагов.
@@ -10031,11 +10096,11 @@ def _dark_traps(commands, traps, torches, dungeon):
                     return None
                 if not dungeon and tops.get((x, z), y-1) < y:
                     return None
-                if pos in torches and 14 - distance > 7:
-                    # Собственные факелы уже проверяются при выборе числа ловушек.
+                if pos in torches and strength - distance > 7:
+                    # Собственные источники света уже проверяются при выборе числа ловушек.
                     point = f"~{x} ~{y-height} ~{z}"
-                    if f"if block {point} minecraft:air" not in plate:
-                        checks.append(f"unless block {point} minecraft:wall_torch")
+                    if f"if block {point} minecraft:air" not in plate and f"unless block {point} minecraft:{source}" not in plate:
+                        checks.append(f"unless block {point} minecraft:{source}")
                 block = blocks.get(pos)
                 if block and block not in ("glass", "iron_bars", "water", "cobweb", "ladder") and not (
                     block.endswith(("_door", "_button", "_fence", "_pressure_plate", "candle", "_pot"))
@@ -10054,15 +10119,18 @@ def _dark_traps(commands, traps, torches, dungeon):
                 roll.append(command)
                 continue
             pending.append(command)
-            if command.endswith(" minecraft:oak_pressure_plate"):
+            if command.endswith(TRAP_BLOCKS):
                 x, y, z = (int(v[1:] or 0) for v in command.split()[-4:-1])
-                guard = guards((x, y + height, z), height, command)
+                # Свет проверяем на уровне ног, на блок выше магмы.
+                foot_y = y + height + int(command.endswith(" minecraft:magma_block"))
+                guard = guards((x, foot_y, z), height, command)
                 if guard is not None:
                     yield from roll
                     roll.clear()
                     for line in pending:
                         if guard:
-                            line = line.replace("minecraft:air ", f"minecraft:air {guard} ", 1)
+                            marker = "minecraft:lava_cauldron " if lava else "minecraft:air "
+                            line = line.replace(marker, f"{marker}{guard} ", 1)
                         yield line
                 pending.clear()
 
@@ -10233,7 +10301,7 @@ def _palace_finish(kind, lines, room=None):
 
 
 def _maze_room_commands(
-    placements: list[dict], decor_rng: random.Random | None, *, interior: bool = True, targets=None, palace=False
+    placements: list[dict], decor_rng: random.Random | None, *, interior: bool = True, targets=None, palace=False, lava=False
 ) -> list[str]:
     commands: list[str] = []
     trim = []
@@ -10259,7 +10327,7 @@ def _maze_room_commands(
         y = placement.get("y", 0)
         corridor = placement["type"].startswith("corridor_type")
         group = []
-        lines = _room_build_commands(placement, decor_rng, interior=interior, palace=palace)
+        lines = _room_build_commands(placement, decor_rng, interior=interior, palace=palace, lava=lava)
         if placement["type"] == "bedroom" and "room_seed" in placement:
             lines = _room_build_commands(placement, random.Random(placement["room_seed"]), interior=interior)
         if interior and "object_moves" in placement and placement["type"] not in MAZE_COURTYARD_TYPES:
@@ -10274,7 +10342,7 @@ def _maze_room_commands(
             if y and not command.lstrip().startswith("#"):
                 command = f"execute positioned ~ ~{y} ~ run {command}"
             if corridor and (TRAP_COVER in command or "minotaurus_trap:1b" in command
-                             or ":corridor_traps" in command or command.endswith(" minecraft:oak_pressure_plate")):
+                             or ":corridor_traps" in command or command.endswith(TRAP_BLOCKS)):
                 group.append(command)
             else:
                 commands.append(command)
@@ -10292,7 +10360,7 @@ def _maze_room_commands(
             dungeon=room.get("dungeon", False),
             closed={i for i, door in enumerate(room["doors"]) if door.get("disabled")},
             reverse=bool(room.get("maze_entry")),
-            clearance=room.get("clearance"),
+            clearance=room.get("clearance"), dark_fortress=lava,
         )
         if interior and "object_moves" in room:
             ground = _furniture_commands(room, ground, targets)
@@ -10312,7 +10380,7 @@ def _maze_room_commands(
                         f"minecraft:{brick}"
                     )
     if traps:
-        commands.extend(_dark_traps(commands, traps, torches, placements[0].get("dungeon")))
+        commands.extend(_dark_traps(commands, traps, torches, placements[0].get("dungeon"), lava=lava))
     # Отделка общих проёмов выполняется после стен и полов соседних помещений.
     commands.sort(key=lambda line: line.endswith((DOOR_FRAME, DEEPSLATE_FRAME, YARD_APPROACH)))
     commands.extend(trim)
@@ -11279,7 +11347,7 @@ def _boss_functions(dungeon, difficulty="normal"):
 
 
 def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=False, minotaur=False,
-                 trait="normal", difficulty="normal", yaw=None):
+                 trait="normal", difficulty="normal", yaw=None, cube_size=0):
     tags = [MAZE_ENTITY_TAG, MONSTER_TAG]
     if trait != "normal":
         tags.append(TRAIT_TAG + trait)
@@ -11290,6 +11358,10 @@ def _monster_nbt(mob, rng, weapon="random", armor_type="random", *, courtyard=Fa
         if attacks:
             tags.append(ATTACK_TAG + "_".join(attacks))
     fields = ["Tags:" + json.dumps(tags, separators=(",", ":")), "PersistenceRequired:1b"]
+    if mob in ("piglin_brute", "hoglin"):
+        fields.append("IsImmuneToZombification:1b")
+    elif mob == "magma_cube":
+        fields.append(f"Size:{cube_size}")
     if yaw is not None:
         fields.append(f"Rotation:[{yaw}f,0f]")
     table = "skeleton" if mob in SKELETON_TYPES else "monster"
@@ -11385,6 +11457,9 @@ def _monster_tooltip(mob, data):
     if mob.endswith("chest"):
         return _chest_tooltip(data)
     if mob == "trap":
+        if data == "possible_magma":
+            return tr("Возможный магмовый блок\nИгра выберет места при постройке.",
+                      "Possible magma block\nMinecraft chooses the locations during construction.")
         if data == "possible":
             return tr("Возможная ловушка\nИгра выберет плиты и места выстрела при постройке.", "Possible trap\nMinecraft chooses the pressure plates and firing positions during construction.")
         shot = (tr("Выстрел из соседнего блока", "Shot from an adjacent block") if data == "adjacent"
@@ -11396,7 +11471,8 @@ def _monster_tooltip(mob, data):
     match = re.search(TRAIT_TAG + r"(\w+)", data)
     name += tr("\nХарактер — ", "\nTrait — ") + TRAITS[match[1] if match else "normal"]
     if mob in UNARMED_MONSTERS:
-        size = "1×1" if mob == "cave_spider" else "2×2"
+        large_cube = mob == "magma_cube" and re.search(r"\bSize:[1-9]", data)
+        size = "2×2" if mob in WIDE_MONSTERS or large_cube else "1×1"
         return tr("{0}\nПлощадка для призыва — {1}", "{0}\nSpawn area — {1}").format(name, size)
     lines = [name]
     if mob in CASTER_ATTACKS:
@@ -11440,16 +11516,18 @@ def _has_minotaur(room):
     )
 
 
-def _default_monster(kind, rng):
+def _default_monster(kind, rng, *, dark_fortress=False):
     if kind == "bedroom":
         return None
-    if kind in (SHOOTING_RANGE, TRAINING_HALL):
-        return "skeleton"
-    if kind == COURTYARD5_FUNCTION_NAME:
-        return "drowned"
-    if kind == MINOTAUR_YARD:
-        return "ravager"
-    if kind in HEDGE_MAZES:
+    if kind.startswith("corridor_type"):
+        mob = "zombie"
+    elif kind in (SHOOTING_RANGE, TRAINING_HALL):
+        mob = "skeleton"
+    elif kind == COURTYARD5_FUNCTION_NAME:
+        mob = "drowned"
+    elif kind == MINOTAUR_YARD:
+        mob = "ravager"
+    elif kind in HEDGE_MAZES:
         passage_width, _, _ = HEDGE_MAZES[kind]
         mob = "cave_spider" if passage_width == 1 else "spider"
     elif kind in MAZE_COURTYARD_TYPES:
@@ -11468,12 +11546,20 @@ def _default_monster(kind, rng):
         mob = rng.choice(("zombie", "skeleton"))
     else:
         return None
+    if dark_fortress:
+        if mob == "zombie":
+            return rng.choice(("hoglin", "zoglin"))
+        return {"zombie_villager": "piglin_brute", "skeleton": "blaze", "drowned": "magma_cube"}.get(mob, mob)
     return mob
 
 
-def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=(), center=None):
+def _wide_monster(mob, cube_size):
+    return mob in WIDE_MONSTERS or (mob == "magma_cube" and cube_size > 0)
+
+
+def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=(), center=None, cube_size=0):
     """Резервируем занятые клетки сразу, в том числе для следующих строк плана."""
-    wide = mob in ("spider", "ravager")
+    wide = _wide_monster(mob, cube_size)
     cells = _wide_cells(free.difference(overhead)) if wide else free
     offset = 1 if wide else 0.5
     choices = [(x + offset, z + offset) for x, z in cells]
@@ -11499,7 +11585,7 @@ def _monster_positions(mob, free, amount, face, rng, *, supports=None, overhead=
 
 
 def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs=None, difficulty="normal",
-                      include_roof=True, targets=None):
+                      include_roof=True, targets=None, dark_fortress=False):
     """Ищем свободные места после установки мебели и постройки верхних этажей."""
     from preview.maze_preview import block_map
 
@@ -11522,9 +11608,9 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
         if kind.startswith("corridor_type"):
             if sum(bool(d["used"] or d["role"]) for d in room["doors"]) != 1:
                 continue
-            groups = [("zombie", 1)]
+            groups = [(_default_monster(kind, rng, dark_fortress=dark_fortress), 1)]
         elif custom is None:
-            mob = _default_monster(kind, rng)
+            mob = _default_monster(kind, rng, dark_fortress=dark_fortress)
             if mob is None:
                 continue
             if kind == "barracks":
@@ -11536,7 +11622,11 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                 groups = []
             elif kind == "living_room":
                 groups = [(mob, rng.randint(1, 3), "diamond_sword", "golden")]
-            elif kind in ("forge", "armory"):
+            elif mob == "blaze":
+                minimum = 3 if kind == SHOOTING_RANGE else 2
+                count = rng.randint(minimum, 5) if kind in (SHOOTING_RANGE, TRAINING_HALL) else 1
+                groups = [(mob, count)]
+            elif kind in ("forge", "armory") and mob not in UNARMED_MONSTERS:
                 material = rng.choice(("iron", "diamond"))
                 weapon = "axe" if kind == "forge" else "sword"
                 groups = [(mob, 1, f"{material}_{weapon}", material)]
@@ -11558,6 +11648,11 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
         else:
             groups = custom
 
+        cube_size = 0
+        if dark_fortress and kind == COURTYARD5_FUNCTION_NAME:
+            # При Size=3 куб уже шире двух блоков между чашей и стеной.
+            side = room["length"] - 4
+            cube_size = 0 if side <= 4 else 1 if side <= 8 else 2
         boss = _has_minotaur(room)
         cells = room["interior"]
         floor = room.get("y", 0)
@@ -11569,20 +11664,25 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                 groups = [("spider", 1)]
             # Обычному пауку и разорителю нужен участок 2×2.
             free = {(x, z) for x, z in cells
-                    if (x, y - 1, z) in blocks
+                    if blocks.get((x, y - 1, z)) not in (None, "lava_cauldron")
                     and blocks.get((x, y, z)) in PASSABLE_GROUND_COVER
                     and blocks.get((x, y + 1, z)) in (None, "tall_grass")
                     and (y != roof or tops[x, z] == y - 1)}
             if interior and y == floor:
                 free -= stands.get(y, set())
             basin = None
-            if kind == COURTYARD5_FUNCTION_NAME and any(mob == "drowned" for mob, *_ in groups):
+            if kind == COURTYARD5_FUNCTION_NAME:
                 # В больших чашах вода растекается уже после выполнения команд.
                 basin = {(x, z) for x, z in cells
                          if blocks.get((x, y - 1, z)) in ("soul_sand", "sea_lantern")
                          and blocks.get((x, y, z)) in (None, "water")
                          and (x, y + 1, z) not in blocks}
-                free -= basin
+                # Лава стекает с колонны после постройки. Оставляем всю чашу свободной.
+                if dark_fortress:
+                    free -= basin
+                    basin = None
+                elif any(mob == "drowned" for mob, *_ in groups):
+                    free -= basin
             hedge_space = None
             moves = room.get("object_moves", {}) if y == floor else {}
             # Process the boss first without changing the row numbers saved by the editor.
@@ -11603,7 +11703,7 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                     if key not in moves:
                         continue
                     a, b = _object_point(room, moves[key][:2])
-                    wide = species in ("spider", "ravager")
+                    wide = _wide_monster(species, cube_size)
                     offsets = (-.5, .5) if wide else (0,)
                     cells_needed = {(a+i, b+j) for i in offsets for j in offsets}
                     moving_boss = boss and row == rows[0][0] and n == 0
@@ -11631,12 +11731,12 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                 center = _arena_center(room) if boss and (row, 0) not in reserved else None
                 manual = {n: reserved[row, n] for n in range(amount) if (row, n) in reserved}
                 # Keep the gear roll in step with automatic placement for single-cell mobs.
-                if manual and mob not in ("spider", "ravager"):
+                if manual and not _wide_monster(mob, cube_size):
                     for i in range(len(manual)):
                         rng.randrange(len(positions) + len(manual) - i)
                 amount -= len(manual)
                 spots = [(x, y, z, occupied) for x, z, occupied in _monster_positions(
-                    mob, positions, amount, face, rng, overhead=overhead, center=center)]
+                    mob, positions, amount, face, rng, overhead=overhead, center=center, cube_size=cube_size)]
                 remaining = amount - len(spots)
                 if remaining and mob == "spider" and kind in HEDGE_MAZES:
                     height = floor + HEDGE_MAZES[kind][2]
@@ -11664,7 +11764,7 @@ def _monster_commands(placements, commands, seed, face, *, interior, placed_mobs
                     move = moves.get(key, ())
                     yaw = (move[2] + DIR_INDEX[room["face"]]) % 4 * 90 if len(move) == 3 else None
                     nbt = _monster_nbt(mob, rng, *equipment, courtyard=kind in MAZE_COURTYARD_TYPES,
-                                       minotaur=is_boss, trait=actual, difficulty=difficulty, yaw=yaw)
+                                       minotaur=is_boss, trait=actual, difficulty=difficulty, yaw=yaw, cube_size=cube_size)
                     boss = False
                     summon = f"summon minecraft:{mob} ~{x} ~{height} ~{z} {nbt}"
                     if y == roof:
@@ -11874,7 +11974,7 @@ def _maze_variant_commands(
     monsters: bool = False,
     difficulty: str = "normal",
     wall: str = "stone_bricks",
-    palace: bool = False,
+    palace: bool = False, dark_fortress=False,
 ) -> list[str]:
     commands = [
         f"# Лабиринт {NAMESPACE}:{FUNCTION_NAME}_{target_face}, "
@@ -11892,7 +11992,7 @@ def _maze_variant_commands(
         covered = set()
         commands += _fill_under_commands(placements, "minecraft:stone_bricks", fill_under=fill_under,
                                          covered=covered, deferred=deferred)
-    commands += _maze_room_commands(placements, decor_rng, interior=interior, palace=palace)
+    commands += _maze_room_commands(placements, decor_rng, interior=interior, palace=palace, lava=dark_fortress)
     if not dungeon:
         commands += _castle_moss_commands(placements, seed, wall)
         fixtures = ()
@@ -11910,7 +12010,7 @@ def _maze_variant_commands(
     mobs = {}
     if monsters:
         commands += _monster_commands(placements, commands, seed, target_face,
-                                      interior=interior, placed_mobs=mobs, difficulty=difficulty)
+                                      interior=interior, placed_mobs=mobs, difficulty=difficulty, dark_fortress=dark_fortress)
     if interior and any(d["role"] == "entrance" for room in placements for d in room["doors"]):
         traps = any(" minecraft:dispenser[facing=up]" in command for command in commands)
         commands += _start_chest_commands(target_face, placements, mobs, traps=traps)
@@ -11964,7 +12064,7 @@ def estimate_operations(
             structure += 3_500 + 3_300 // floors + (50 * additional + 400 * yards) // floors
     decor = 850 + 95 * upper + 55 * additional + 30 * yards
     if not seeded:
-        # Игра выбирает факелы в коридорах независимо от интерьера.
+        # Игра выбирает освещение в коридорах независимо от интерьера.
         structure += 740 + 250 * upper + 55 * additional
         decor += 2_260 + 950 * upper + 155 * additional
     if monsters:
@@ -12039,10 +12139,10 @@ def _optimize_functions(functions, stage=_ignore_stage, materials=None, *, dunge
             bodies[face] = _merge_blocks(_function_text(lines, materials, dungeon=dungeon).splitlines())
 
 
-def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, palace=False, wall="stone_bricks", monsters=False, difficulty="normal"):
+def _generate_maze_functions(seed, rooms, built, fill_under, stats, stage, *, interior, palace=False, wall="stone_bricks", monsters=False, difficulty="normal", dark_fortress=False):
     build, remove = {}, {}
     maze, _ = _maze_commands(
-        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior, monsters=monsters, wall=wall, palace=palace, difficulty=difficulty,
+        seed, "east", rooms, stats, built=built, fill_under=fill_under, bodies=build, stage=stage, interior=interior, monsters=monsters, wall=wall, palace=palace, difficulty=difficulty, dark_fortress=dark_fortress,
     )
     demaze, _ = _demaze_commands(
         seed, "east", rooms, built=built, fill_under=fill_under, bodies=remove, stage=stage, monsters=monsters, palace=palace,
@@ -12657,7 +12757,7 @@ def _maze_commands(
     monsters: bool = False,
     difficulty: str = "normal",
     wall: str = "stone_bricks",
-    palace: bool = False,
+    palace: bool = False, dark_fortress=False,
 ) -> tuple[list[str], int]:
     """Возвращает (команды maze.mcfunction, N)."""
     if built is None:
@@ -12751,7 +12851,7 @@ def _maze_commands(
     for i, direction in enumerate(DIR_ORDER):
         stage(73 + i, Text("Команды строительства · направление {0}/4", "Build commands · direction {0}/4").format(i + 1))
         variant_commands[direction] = _maze_variant_commands(
-            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters, wall=wall, palace=palace, difficulty=difficulty
+            variants[direction], seed, direction, planned_rooms, fill_under, interior=interior, monsters=monsters, wall=wall, palace=palace, difficulty=difficulty, dark_fortress=dark_fortress
         )
     commands += _direction_commands(FUNCTION_NAME, variant_commands, bodies)
     return commands, planned_rooms
@@ -12945,7 +13045,8 @@ _PLACED_BLOCK = re.compile(
 )
 
 
-def _material_map(wall, floor, wood, stairs="default"):
+def _material_map(wall, floor, wood, stairs="default", *, structure="castle"):
+    wall, floor = STRUCTURE_MATERIALS.get(structure, (wall, floor))
     blocks = {}
     if wall != "stone_bricks":
         blocks["stone_bricks"] = wall
@@ -12960,6 +13061,15 @@ def _material_map(wall, floor, wood, stairs="default"):
             blocks["stone_brick_wall"] = f"{railing}_wall"
         for part in ("stairs", "slab"):
             blocks[f"stone_brick_{part}"] = f"{stem}_{part}"
+    if structure == "dark_fortress":
+        stairs = wall
+        blocks["waxed_cut_copper_stairs"] = blocks["stone_brick_stairs"]
+        blocks.update(mushroom_stem="nether_wart_block",
+                      red_mushroom_block="nether_wart_block", brown_mushroom_block="warped_wart_block")
+        blocks["chiseled_stone_bricks"] = "chiseled_nether_bricks"
+        for suffix in ("s", "_stairs", "_slab"):
+            blocks["deepslate_brick" + suffix] = "nether_brick" + suffix
+        blocks["cracked_deepslate_bricks"] = "cracked_nether_bricks"
     if floor == "cut_sandstone":
         blocks["gravel"] = "sand"
         blocks["chiseled_stone_bricks"] = "chiseled_sandstone"
@@ -12971,6 +13081,8 @@ def _material_map(wall, floor, wood, stairs="default"):
                 if original == "oak" and part in ("planks", "stairs"):
                     continue
                 blocks[f"{original}_{part}"] = f"{wood}_{part}"
+    if structure == "dark_fortress":
+        blocks["oak_fence"] = "crimson_fence"
     if stairs != "default":
         blocks["oak_stairs"] = stairs.removesuffix("s") + "_stairs"
     if floor not in ("planks", "oak_planks"):
@@ -12980,11 +13092,15 @@ def _material_map(wall, floor, wood, stairs="default"):
 
 def _function_text(commands, materials, *, dungeon=False):
     content = "\n".join(commands) + "\n"
-    if dungeon:
-        content = content.replace('blocks:"#minecraft:leaves"',
-                                  'blocks:["minecraft:mushroom_stem","minecraft:red_mushroom_block",'
-                                  '"minecraft:brown_mushroom_block"]')
     materials = materials or {}
+    if dungeon:
+        hedge = ("mushroom_stem", "red_mushroom_block", "brown_mushroom_block")
+        supports = dict.fromkeys(materials.get(block, block) for block in hedge)
+        ids = ",".join(f'"minecraft:{block}"' for block in supports)
+        content = content.replace('blocks:"#minecraft:leaves"', f'blocks:[{ids}]')
+        if "red_mushroom_block" in materials:
+            content = re.sub(r"minecraft:[a-z_]+_leaves\[persistent=true\]",
+                             "minecraft:" + materials["red_mushroom_block"], content)
     wall = materials.get("stone_bricks", "stone_bricks")
     moss = MOSSY_WALLS.get(wall)
     extra = (moss,) if moss and f"minecraft:{moss} replace minecraft:{wall}" in content else ()
@@ -13015,7 +13131,7 @@ def _function_text(commands, materials, *, dungeon=False):
             stem = floor.removesuffix("_planks") if floor in PLANKS else "stone"
             return match[0][:-len(block)] + f"{stem}_pressure_plate"
         # Защита стен и пола у двери учитывает материал стен коридора.
-        if (yard and materials.get("oak_planks") != "cut_sandstone"
+        if (yard and "chiseled_stone_bricks" not in materials
                 and block in ("stone_bricks", "stone_brick_stairs", "stone_brick_slab",
                               "cracked_stone_bricks", "mossy_stone_bricks")
                 and not match[0].endswith((DOOR_FRAME, YARD_APPROACH))):
@@ -13139,10 +13255,10 @@ def write_datapack(
     )
     if flag_color is None:
         flag_color = random.Random(seed).choice(BANNER_COLORS)
-    dungeon = structure == "dungeon"
+    dungeon = structure in DUNGEON_STRUCTURES
     palace = structure == "palace"
-    if palace:
-        wall, floor = "sandstone", "cut_sandstone"
+    dark_fortress = structure == "dark_fortress"
+    wall, floor = STRUCTURE_MATERIALS.get(structure, (wall, floor))
     # План строится один раз и используется и для maze, и для demaze.
     canonical_face = "east"
     built_variants = _build_maze_variants(
@@ -13151,7 +13267,7 @@ def write_datapack(
         dungeon=dungeon, monsters=monsters,
     )
     functions = _generate_maze_functions(
-        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters, wall=wall, palace=palace, difficulty=difficulty,
+        seed, rooms_count, built_variants, fill_under, stats, stage, interior=interior, monsters=monsters, wall=wall, palace=palace, difficulty=difficulty, dark_fortress=dark_fortress,
     )
     # Одно зерно для всех поворотов. Для декора, который выбирает сама
     # игра, сохраняем seed=None. Статистику собираем только на первом повороте.
@@ -13176,17 +13292,17 @@ def write_datapack(
             BEDROOM_FUNCTION_NAME: generate_bedroom_commands(
                 seed, face, counts, build_seed=build_seed, color=flag_color
             ),
-            CORRIDOR_FUNCTION_NAME: generate_corridor_commands(seed, face),
-            CORRIDOR2_FUNCTION_NAME: generate_corridor_type2_commands(seed, face),
-            CORRIDOR3_FUNCTION_NAME: generate_corridor_type3_commands(seed, face),
+            CORRIDOR_FUNCTION_NAME: generate_corridor_commands(seed, face, lava=dark_fortress),
+            CORRIDOR2_FUNCTION_NAME: generate_corridor_type2_commands(seed, face, lava=dark_fortress),
+            CORRIDOR3_FUNCTION_NAME: generate_corridor_type3_commands(seed, face, lava=dark_fortress),
             CORRIDOR4_FUNCTION_NAME: generate_corridor_type4_commands(
-                seed, face, build_seed=build_seed
+                seed, face, build_seed=build_seed, lava=dark_fortress
             ),
             CORRIDOR5_FUNCTION_NAME: generate_corridor_type5_commands(
-                seed, face, build_seed=build_seed
+                seed, face, build_seed=build_seed, lava=dark_fortress
             ),
             **{kind: generate_courtyard_commands(yard_seeds.get(kind, build_seed), face, kind,
-                                                  dungeon=dungeon, monsters=monsters, difficulty=difficulty)
+                                                  dungeon=dungeon, monsters=monsters, difficulty=difficulty, dark_fortress=dark_fortress)
                for kind in MAZE_COURTYARD_TYPES},
             STAIRCASE_FUNCTION_NAME: generate_staircase_type1_commands(face),
             STAIRCASE2_FUNCTION_NAME: generate_staircase_type2_commands(face),
@@ -13246,25 +13362,26 @@ def write_datapack(
             f"damage @s 0 minecraft:generic by {players}",
         ], {})
         tick_functions.append(f"{NAMESPACE}:spiders")
-    # Стрела появляется внутри стоящего над раздатчиком игрока. В 26.4.1
-    # игра проверяет только вход в хитбокс. Для попадания в упор направляем
-    # ту же стрелу сверху вниз, сохраняя ванильные эффекты, броню и урон.
-    # Смена pickup исключает повторную обработку.
-    trap_player = "@p[gamemode=!creative,gamemode=!spectator,dx=0,dy=0,dz=0]"
-    standalone["trap_arrows"] = ([
-        'execute as @e[type=minecraft:arrow,nbt={pickup:1b,item:{components:'
-        '{"minecraft:custom_data":{minotaurus_trap:1b}}}}] at @s '
-        f'positioned ~-0.5 ~-0.5 ~-0.5 run function {NAMESPACE}:trap_arrow'
-    ], {})
-    standalone["trap_arrow"] = ([
-        "data merge entity @s {pickup:0b}",
-        'execute if data entity @s item.components."minecraft:custom_data"{flaming:1b} '
-        'run data merge entity @s {Fire:100s}',
-        f"execute unless entity {trap_player} run return 0",
-        f"execute at {trap_player} run tp @s ~ ~2 ~",
-        "data merge entity @s {Motion:[0.0d,-1.1d,0.0d]}",
-    ], {})
-    tick_functions.append(f"{NAMESPACE}:trap_arrows")
+    if not dark_fortress:
+        # Стрела появляется внутри стоящего над раздатчиком игрока. В 26.4.1
+        # игра проверяет только вход в хитбокс. Для попадания в упор направляем
+        # ту же стрелу сверху вниз, сохраняя ванильные эффекты, броню и урон.
+        # Смена pickup исключает повторную обработку.
+        trap_player = "@p[gamemode=!creative,gamemode=!spectator,dx=0,dy=0,dz=0]"
+        standalone["trap_arrows"] = ([
+            'execute as @e[type=minecraft:arrow,nbt={pickup:1b,item:{components:'
+            '{"minecraft:custom_data":{minotaurus_trap:1b}}}}] at @s '
+            f'positioned ~-0.5 ~-0.5 ~-0.5 run function {NAMESPACE}:trap_arrow'
+        ], {})
+        standalone["trap_arrow"] = ([
+            "data merge entity @s {pickup:0b}",
+            'execute if data entity @s item.components."minecraft:custom_data"{flaming:1b} '
+            'run data merge entity @s {Fire:100s}',
+            f"execute unless entity {trap_player} run return 0",
+            f"execute at {trap_player} run tp @s ~ ~2 ~",
+            "data merge entity @s {Motion:[0.0d,-1.1d,0.0d]}",
+        ], {})
+        tick_functions.append(f"{NAMESPACE}:trap_arrows")
     if attacks:
         tick_functions.append(f"{NAMESPACE}:attacks")
     if interior and any(r["type"] == "treasury" for r in built_variants[1][canonical_face]):
@@ -13283,7 +13400,7 @@ def write_datapack(
             header.append(f"# Seed: {seed}")
         standalone[name] = (header + _inline_yaw_commands(directions), {})
 
-    materials = _material_map(wall, floor, wood, stairs)
+    materials = _material_map(wall, floor, wood, stairs, structure=structure)
     _optimize_functions(functions, stage, materials, dungeon=dungeon)
     stage(90, Text("Оптимизация команд комнат и служебных функций", "Optimizing room and utility commands"))
     _optimize_functions(standalone, materials=materials, dungeon=dungeon)
@@ -13796,11 +13913,11 @@ def _window_header(root, ui):
                 "warehouse beyond the courtyard. If none is reachable, check the treasury chest. "
                 "If you remove the treasury, include a warehouse for the return trip.")),
             (tr("Тип лабиринта", "Maze type"), tr(
-                "Справа от сида выберите «Замок» (по умолчанию), «Дворец в пустыне» или «Подземелье». У дворца гладкие песчаниковые стены с рёбрами из песчаника. Пол комнат — из досок тропического дерева, арки и пол коридоров — из пиленого песчаника. На больших крышах — круглые купола из ступеней и плит. В подземелье"
+                "Справа от сида выберите «Замок» (по умолчанию), «Дворец в пустыне», «Подземелье» или «Тёмная крепость». Тёмная крепость — подземелье из незерских кирпичей. Заборы сделаны из багровой древесины, в углах коридоров в пол встроены котлы с лавой, из фонтанов течёт лава. Вместо ловушек со стрелами в полу встречаются магмовые блоки. Во дворах на незераке встречаются пятна песка душ с адскими наростами разного размера. У дворца гладкие песчаниковые стены с рёбрами из песчаника. Пол комнат — из досок тропического дерева, арки и пол коридоров — из пиленого песчаника. На больших крышах — круглые купола из ступеней и плит. В подземелье"
                 " этажи идут вниз от входа с шагом 7 блоков. Окон нет, во дворах-лабиринтах растут грибы и "
                 "капельники. Над маяком до высоты Y=319 расчищается шахта шириной в один блок. Выберите место без"
                 " построек над подземельем.",
-                "Choose Castle (default), Desert Palace or Dungeon next to the seed. The palace has smooth sandstone walls with sandstone edges, jungle plank room floors, cut sandstone arches and corridor floors, and round domes built with stairs and slabs on large roofs. Dungeon floors descend 7 "
+                "Choose Castle (default), Desert Palace, Dungeon or Dark Fortress next to the seed. The Dark Fortress is a dungeon built of Nether bricks. It has crimson fences, lava fountains and occasional lava cauldrons set flush with the floor in corridor corners. Magma blocks replace arrow traps in corridor floors. Nether wart at different growth stages grows on patches of soul sand among the netherrack. The palace has smooth sandstone walls with sandstone edges, jungle plank room floors, cut sandstone arches and corridor floors, and round domes built with stairs and slabs on large roofs. Dungeon floors descend 7 "
                 "blocks at a time from the entrance. They have no windows and feature mushrooms and dripstone in "
                 "maze courtyards. The beacon clears a one-block shaft up to Y=319. Keep the area above it clear "
                 "of buildings.")),
@@ -13836,7 +13953,7 @@ def _window_header(root, ui):
                 "В режиме «Авто» характер зависит от помещения и типа монстра. "
                 "Выберите «Обычный», чтобы оставить стандартные параметры. Если список пуст, генератор подберёт "
                 "монстров по типу помещения. По умолчанию в кладовой появляется один зимогор с луком. В чаше "
-                "фонтана появляются 1–5 утопленников. На стрельбище при автоматическом подборе появляются 3–5 "
+                "фонтана появляются 1–5 утопленников. В Тёмной крепости вместо них вокруг фонтана прыгают магмовые кубы. Чем больше чаша, тем крупнее кубы. Зомби заменяют хоглины и зоглины, зомби-жителей — брутальные пиглины, скелетов — ифриты. На стрельбище при автоматическом подборе появляются 3–5 "
                 "скелетов с луками, а в тренировочном зале — 2–5 скелетов с мечами. При автоматическом подборе в "
                 "каждой лаборатории появляется одна ведьма, а в лабиринте Минотавра — разоритель. Остальных "
                 "участников рейда добавляют вручную.\nУ ведьмы и вызывателя можно добавить несколько атак. Для "
@@ -13849,7 +13966,7 @@ def _window_header(root, ui):
                 "with 2–3 enchanted items. Pillagers keep crossbows and casters keep their attacks.\nSelect a room in the plan editor, click Add mob and choose a type. The type is fixed once added. Edit gear, attacks "
                 "and traits. "
                 "Use the Armor menu to equip a full set, or expand the Armor row to customize the helmet, chestplate, leggings and boots individually. "
-                "Bedrooms have no summoned mobs. Select Automatic for room-specific behavior. Witches"
+                "Bedrooms have no summoned mobs. Select Automatic for room-specific behavior. In the Dark Fortress, hoglins and zoglins replace zombies, piglin brutes replace zombie villagers, blazes replace skeletons and magma cubes replace drowned around fountains. Larger basins have larger cubes. Witches"
                 " can use several potion effects. Evokers can attack with fangs or summon vexes. Placement "
                 "depends on free space.")),
             (tr("Добыча", "Loot"), tr(
@@ -14105,7 +14222,8 @@ DEFAULT_GUI_SEED = 42
 
 
 APPEARANCE_FIELDS = translated_table(lambda: {
-    "structure": (Text("Тип", "Type"), {"castle": tr("Замок", "Castle"), "palace": tr("Дворец в пустыне", "Desert Palace"), "dungeon": tr("Подземелье", "Dungeon")}),
+    "structure": (Text("Тип", "Type"), {"castle": tr("Замок", "Castle"), "palace": tr("Дворец в пустыне", "Desert Palace"), "dungeon": tr("Подземелье", "Dungeon"),
+                                         "dark_fortress": tr("Тёмная крепость", "Dark Fortress")}),
     "color": (Text("Цвет декора", "Decor color"), {"random": tr("Случайный", "Random"), **BANNER_COLOR_NAMES}),
     "wall": (Text("Стены", "Walls"), WALL_BLOCKS),
     "floor_block": (Text("Пол", "Floor"), FLOOR_BLOCKS),
@@ -14314,20 +14432,25 @@ def _appearance_controls(Gtk, values, seed, seed_label, *, title=None, ui=None):
         selectors[option] = combo
 
     def update_materials(combo):
-        palace = combo.get_active_id() == "palace"
-        for key, label in (("wall", tr("Гладкий песчаник", "Smooth sandstone")),
-                           ("floor_block", tr("Доски / песчаник", "Planks / sandstone"))):
+        structure = combo.get_active_id()
+        fixed = {}
+        if structure == "palace":
+            fixed = {"wall": tr("Гладкий песчаник", "Smooth sandstone"),
+                     "floor_block": tr("Доски / песчаник", "Planks / sandstone")}
+        elif structure == "dark_fortress":
+            fixed = dict.fromkeys(("wall", "floor_block", "stairs"), STONE_BLOCKS["nether_bricks"])
+        for key in ("wall", "floor_block", "stairs"):
             control = selectors[key]
-            control.set_sensitive(not palace)
+            control.set_sensitive(key not in fixed)
             for row in control.get_model():
-                row[0] = label if palace else APPEARANCE_FIELDS[key][1][row[1]]
+                row[0] = fixed.get(key, APPEARANCE_FIELDS[key][1][row[1]])
 
     selectors["structure"].connect("changed", update_materials)
     update_materials(selectors["structure"])
     ui.tooltip(selectors["wood"], Text("Порода дерева для дверей, мебели и других деталей декора", "Wood for doors, furniture and decorations"))
     ui.tooltip(selectors["stairs"], Text(
-        "Внутри по умолчанию используется дуб. На крыше ступени всегда из материала стен.",
-        "Indoor stairs use oak by default. Roof stairs always match the wall material."))
+        "В Тёмной крепости ступени всегда из незерских кирпичей. В остальных постройках по умолчанию используется дуб. На крыше ступени всегда из материала стен.",
+        "Indoor stairs always match the walls in the Dark Fortress and default to oak elsewhere. Roof stairs always match the wall material."))
 
     if title is not None:
         def show_choice(combo, hint):
@@ -14949,7 +15072,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         rng = random.Random(value)
         default = rng.choice(BANNER_COLORS)
         color = default if color == "random" else color
-        dungeon = selectors["structure"].get_active_id() == "dungeon"
+        dungeon = selectors["structure"].get_active_id() in DUNGEON_STRUCTURES
         plans = _design_layout(result, value, color, dungeon)
         _finish_maze_plan(plans, [], rng, color, value, result, _ignore_stage, dungeon=dungeon)
         # A shared shaft has different local heights in the two floor previews.
@@ -15006,7 +15129,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             facings[level][key] = face
 
     def floor_offset(index, level):
-        direction = -1 if selectors["structure"].get_active_id() == "dungeon" else 1
+        direction = -1 if selectors["structure"].get_active_id() in DUNGEON_STRUCTURES else 1
         return (index-level)*direction*FLOOR_HEIGHT
 
     def shell_bounds(room, offset):
@@ -15657,7 +15780,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
     def make_report(level, plans, value):
         rooms = plans[level]
         settings = _appearance_values(selectors)
-        dungeon = settings["structure"] == "dungeon"
+        dungeon = settings["structure"] in DUNGEON_STRUCTURES
         markers = {}
         route = {}
         marker_keys = {}
@@ -15682,19 +15805,18 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                     markers[role] = route[role] = (x, 0.5, z)
                     marker_keys[role] = (level, role)
         targets = {}
-        commands = _maze_room_commands(rooms, random.Random(value), targets=targets, palace=settings["structure"] == "palace")
+        commands = _maze_room_commands(rooms, random.Random(value), targets=targets, palace=settings["structure"] == "palace", lava=settings["structure"] == "dark_fortress")
         commands += _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False,
-                                      targets=targets)
-        if settings["structure"] == "palace":
-            settings = dict(settings, wall="sandstone", floor_block="cut_sandstone")
-        commands += _castle_moss_commands(rooms, value, settings["wall"])
-        materials = _material_map(settings["wall"], settings["floor_block"], settings["wood"], settings["stairs"])
+                                      targets=targets, dark_fortress=settings["structure"] == "dark_fortress")
+        wall, floor = STRUCTURE_MATERIALS.get(settings["structure"], (settings["wall"], settings["floor_block"]))
+        commands += _castle_moss_commands(rooms, value, wall)
+        materials = _material_map(wall, floor, settings["wood"], settings["stairs"], structure=settings["structure"])
         lines = _function_text(commands, materials, dungeon=dungeon).splitlines()
         regions = [(r["type"], *_vertical_bounds(r), r["footprint"]) for r in rooms]
         overhead = set()
         if not dungeon and any(r["type"] in MAZE_COURTYARD_TYPES for r in rooms):
             overhead = {cell for floor in plans[level+1:] for r in floor for cell in r["footprint"]}
-        report = preview_data(lines, regions, [0] * len(rooms), route, settings["wall"], dungeon,
+        report = preview_data(lines, regions, [0] * len(rooms), route, wall, dungeon,
                               overhead=overhead)
         if route_data := _editor_trapdoor_route(plans, level, value, dungeon):
             report.update(route_data)
@@ -15780,8 +15902,10 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         except ValueError as error:
             notify(str(error))
             return
-        commands = _maze_room_commands(rooms, random.Random(value), targets=targets)
-        _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False, targets=targets)
+        dark_fortress = selectors["structure"].get_active_id() == "dark_fortress"
+        commands = _maze_room_commands(rooms, random.Random(value), targets=targets, lava=dark_fortress)
+        _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False, targets=targets,
+                          dark_fortress=dark_fortress)
         if not any(r is trial and k == key and pos == point for r, k, pos in targets.values()):
             notify(warning)
             return
@@ -16419,7 +16543,7 @@ def run_gui() -> None:
              "Summon mobs during construction. Natural spawning is unaffected."))
 
     def update_structure(combo):
-        castle = combo.get_active_id() != "dungeon"
+        castle = combo.get_active_id() not in DUNGEON_STRUCTURES
         fill_row.set_sensitive(castle)
         roof_row.set_sensitive(castle)
 
@@ -17026,7 +17150,7 @@ def main() -> None:
     )
     parser.add_argument("--wall", choices=WALL_BLOCKS, default="stone_bricks", help="материал стен")
     parser.add_argument("--floor-block", choices=(*FLOOR_BLOCKS, "planks"), default="oak_planks", help="материал пола")
-    parser.add_argument("--stairs", choices=STAIR_MATERIALS, default="default", help="материал ступеней внутренних лестниц")
+    parser.add_argument("--stairs", choices=STAIR_MATERIALS, default="default", help="материал ступеней внутренних лестниц (в Тёмной крепости всегда из незерских кирпичей)")
     parser.add_argument("--wood", choices=WOOD_TYPES, default="default", help="порода дерева для декора")
     parser.add_argument(
         "--color",
@@ -17047,8 +17171,8 @@ def main() -> None:
         "--no-interior", dest="interior", action="store_false",
         help="построить лабиринт с открытыми дверными проёмами, без мебели, добычи, декора коридоров, мелких растений и грибов во дворах",
     )
-    parser.add_argument("--structure", choices=("castle", "palace", "dungeon"), default="castle",
-                        help="тип лабиринта — замок (по умолчанию), дворец в пустыне с полом из тропического дерева в комнатах и пиленого песчаника в коридорах или подземелье. "
+    parser.add_argument("--structure", choices=("castle", "palace", *DUNGEON_STRUCTURES), default="castle",
+                        help="тип лабиринта — замок (по умолчанию), дворец в пустыне с полом из тропического дерева в комнатах и пиленого песчаника в коридорах, подземелье или Тёмная крепость (подземелье из незерских кирпичей). "
                              "В подземелье шахта над маяком расчищается до Y=319. "
                              "Параметры --roof-exit и --fill-under действуют в замке и дворце")
     parser.add_argument(
@@ -17088,7 +17212,7 @@ def main() -> None:
             args.floors = len(args.room_plan)
         except (ValueError, TypeError) as error:
             parser.error(str(error))
-    if args.structure == "dungeon":
+    if args.structure in DUNGEON_STRUCTURES:
         args.fill_under = 0
         args.roof_exit = False
     if args.floors < 1:
@@ -17186,7 +17310,8 @@ def main() -> None:
         report_stage(93, Text("Предпросмотр · расстановка блоков", "Preview · placing blocks"))
         with east.open(encoding="utf-8") as commands:
             report.update(preview_data(commands, regions, stats["maze"]["floor_ys"], report["markers"],
-                                       ("sandstone" if args.structure == "palace" else args.wall), args.structure == "dungeon", stage=report_stage))
+                                       STRUCTURE_MATERIALS.get(args.structure, (args.wall, args.floor_block))[0],
+                                       args.structure in DUNGEON_STRUCTURES, stage=report_stage))
         if report["solution_warning"]:
             report["solution_warning"] = report["solution_warning"].translations
         print("MINOTAURUS_RESULT", json.dumps(report))
