@@ -2217,14 +2217,175 @@ class PreviewTests(unittest.TestCase):
         self.assertIn((2, 4, 2), below)
         self.assertEqual(min(round(y) for x, y, z in below), 0)
         overhead = positions(math.pi/4, math.pi/2)
-        self.assertIn((4, 2, 2), overhead)
-        self.assertIn((2, 2, 4), overhead)
+        self.assertNotIn((4, 2, 2), overhead)
+        self.assertNotIn((2, 2, 4), overhead)
+        self.assertTrue(overhead[4, 1, 2] & 16)
+        self.assertTrue(overhead[2, 1, 4] & 16)
+        self.assertIn((2, 0, 3), overhead)
+        self.assertEqual(positions(0, math.pi/4), above)
         view.set_inside(False)
         self.assertEqual((view.blocks, view.selected), original)
 
+    def test_top_inside_slice_opens_door_and_preserves_threshold(self):
+        from preview.floor_view import FloorView
+        from preview.maze_preview import surface_blocks
+
+        cells = list(product(range(5), repeat=2))
+        commands = ["fill ~ ~-9 ~ ~4 ~-3 ~4 stone_bricks",
+                    "fill ~1 ~-7 ~1 ~3 ~-4 ~3 air",
+                    "fill ~2 ~-7 ~ ~2 ~-6 ~ air",
+                    "fill ~1 ~-7 ~4 ~2 ~-6 ~4 air",
+                    "setblock ~2 ~-7 ~2 chest",
+                    "fill ~4 ~-6 ~2 ~4 ~-5 ~2 iron_bars"]
+        inside = {}
+        blocks = surface_blocks(commands, "", [("warehouse", -9, -3, cells)], inside=inside)
+        view = FloorView.__new__(FloorView)
+        view.area = Mock()
+        view.turn_buttons = {}
+        passages = {"warehouse": [(0, (2, -6.5, 0), (0, -1), "entrance"),
+                                  (0, (1.5, -6.5, 4), (0, 1), "exit")]}
+        view.set_prepared(view.prepare_blocks(blocks), sections=view.prepare_sections(inside), passages=passages)
+        view.set_floor(0)
+        view.set_inside(True)
+        view.highlight(["warehouse"])
+        view.top_view()
+        for lit in (False, True):
+            view.set_lighting(lit)
+            self.assertEqual(view.focus, view.selected)
+            floor = view.floors[0][32]
+            original = {b[:3]: b[4] for b in (floor.lit[0] if lit else floor.blocks)}
+            colors = {b[:3]: b[4] for b in view.focus}
+            for pos in ((2, -8, 0), (1, -8, 4), (2, -8, 4)):
+                self.assertTrue(all(c > base for c, base in zip(colors[pos], original[pos])))
+            self.assertEqual(colors[1, -8, 1], original[1, -8, 1])
+            faces = {b[:3]: b[3] for b in view.focus}
+            self.assertEqual([y for x, y, z in faces if (x, z) == (2, 0) and faces[x, y, z] & 16], [-8])
+            self.assertTrue(faces[1, -6, 0] & 16)
+            self.assertNotIn((1, -5, 0), faces)
+            window = [y for x, y, z in faces if round(x) == 4 and round(z) == 2 and y > -6.5]
+            self.assertTrue(window)
+            self.assertLess(max(window), -5.5)
+            self.assertIn((2, -7, 2), faces)
+        view.pitch -= 0.1
+        view.redraw()
+        self.assertEqual(next(b[4] for b in view.focus if b[:3] == (2, -8, 0)), original[2, -8, 0])
+        self.assertIn((2, -5, 0), [b[:3] for b in view.focus])
+        view.top_view()
+        view.set_inside(False)
+        self.assertIn((2, -3, 0), [b[:3] for b in view.focus])
+
+    def test_fixed_marker_corner_with_screen_space_arrow(self):
+        import math
+        from preview.maze_preview import MazeView, project_marker, room_boxes
+
+        cells = list(product(range(-5, 6), repeat=2))
+        boxes = list(room_boxes([("warehouse", -2, 4, cells)], [0]))
+        view = MazeView.__new__(MazeView)
+        view.pivot = 1, 3, 0
+        for view.yaw, view.pitch in ((0, math.pi/2), (0.6, 0.35), (-0.4, -0.5), (2.9, 0.08)):
+            project = view.plane_projection(800, 600, 22)
+            mid, _ = project(0, 0, 0.5)
+            px, py, angle = project_marker("trapdoor:2", 3, 0.5, -4, boxes, project)
+            self.assertEqual((px, py), project(3.5, -4.5, 0.5))
+            _, _, cx, cy, joint = view.marker_geometry("trapdoor:2", px, py, 800, 600, 55, 42,
+                                                       angle, [], [])
+            self.assertTrue(55 <= cx <= 745 and 18 <= cy <= 582)
+            self.assertLess(cy, py)
+            self.assertAlmostEqual(abs(joint-px), py-cy)
+            self.assertGreater((joint-px)*(px-mid), 0)
+
+    def test_left_chest_and_entrance_mirror_right_stair_label(self):
+        import math
+        from preview.maze_preview import MazeView, project_marker, room_boxes
+
+        view = MazeView.__new__(MazeView)
+        view.yaw, view.pitch = 0, math.pi/2
+        view.pivot = 0, 0, 0
+        project = view.plane_projection(600, 400, 10)
+        cells = list(product(range(-5, 6), repeat=2))
+        for role, kind, x, z, side in (("trapdoor", "warehouse", -4, -2, -1),
+                                      ("entrance", "corridor_type1", -5, 0, -1),
+                                      ("stair_entrance", "corridor_type4", 5, 0, 1)):
+            with self.subTest(role=role):
+                boxes = list(room_boxes([(kind, -2, 4, cells)], [0]))
+                px, py, angle = project_marker(role, x, 0.5, z, boxes, project)
+                self.assertEqual((px, py), project(x+side/2, z-0.5, 0.5))
+                _, _, cx, cy, joint = view.marker_geometry(role, px, py, 600, 400, 55, 42,
+                                                           angle, [], [])
+                self.assertLess(cy, py)
+                self.assertGreater(side*(cx-px), 0)
+                self.assertAlmostEqual(side*(joint-px), py-cy)
+
+    def test_marker_shared_border(self):
+        import cairo
+        import math
+        from preview.maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 500, 300)
+        cr = cairo.Context(surface)
+        x, y, _ = view.draw_marker(cr, "entrance", 250, 220, 500, 300, angle=-math.pi/2)
+        # The former white separator would cut across the green shaft at
+        # the bottom of the label. Compare both sides and the join itself.
+        pixels = surface.get_data()
+        def pixel(row):
+            offset = row*surface.get_stride() + round(x)*4
+            return bytes(pixels[offset:offset+4])
+        shaft = pixel(round(y)+18)
+        self.assertNotEqual(shaft, bytes(4))
+        for row in range(round(y)+10, round(y)+17):
+            self.assertEqual(pixel(row), shaft)
+
+    def test_marker_near_edge_can_join_the_end_of_the_label(self):
+        import math
+        from preview.floor_view import FloorView
+
+        view = FloorView.__new__(FloorView)
+        view.marker_hits = {}
+        view.dragging = None
+        view.marker_keys = {"entrance": (0, "entrance")}
+        x, y, cx, cy, joint = view.marker_geometry("entrance", 465, 200, 500, 300, 75, 59, -math.pi/2, [], [])
+        self.assertLessEqual(cx + 75, 500)
+        self.assertAlmostEqual(joint, x)
+        self.assertEqual(view.marker_at(joint, (y+cy)/2), (0, "entrance"))
+        self.assertEqual(view.marker_at(cx, cy), (0, "entrance"))
+
+    def test_marker_labels_avoid_rooms_on_the_selected_floor(self):
+        import math
+        from preview.maze_preview import MazeView, room_boxes
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = 600
+        view.area.get_allocated_height.return_value = 400
+        view.scale = lambda *_: 20
+        cells = list(product(range(-5, 6), repeat=2))
+        regions = [("warehouse", -2, 4, cells),
+                   ("library", 5, 11, list(product(range(-16, 17), range(-12, 13))))]
+        model = view.prepare_blocks([(0, 0, 0, 31, "stone")])
+        view.set_prepared(model, {"entrance": (0, 0.5, 5)}, floors={0: {}, 7: {}},
+                          room_boxes=list(room_boxes(regions, [0, 7])), solution_chests=[(0, 0, -4)])
+        view.show_solution = True
+        view.floor_y = 0
+        view.pitch = math.pi/2
+        cr = Mock()
+        cr.text_extents.return_value = (0, 0, 90, 14, 90, 0)
+        for view.yaw in (0, math.pi/2):
+            labels = []
+            def record(*args):
+                labels.append(MazeView.draw_marker(view, *args))
+                return labels[-1]
+            view.draw_marker = record
+            view.draw_labels(view.area, cr)
+            self.assertEqual(len(labels), 2)
+            for x, y, margin in labels:
+                self.assertTrue(margin <= x <= 600-margin and 18 <= y <= 382)
+                self.assertTrue(abs(x-300) >= 110+margin or abs(y-200) >= 110+18)
+                self.assertLess(math.hypot(x-300, y-200), 200)
+
     def test_interior_entities_and_highlights(self):
         from preview.interior import BOX, PAINTING_SIZES
-        from preview.maze_preview import MazeView, surface_blocks
+        from preview.maze_preview import ABOVE_PLAN, MazeView, surface_blocks
 
         for variant, width, height in maze.BIG_PAINTINGS:
             self.assertEqual(PAINTING_SIZES[variant], (width, height))
@@ -2257,7 +2418,7 @@ class PreviewTests(unittest.TestCase):
         self.assertCountEqual([b for b in model if b[3] & BOX],
                               [b for section in sections.values() for b in section.blocks if b[3] & BOX])
         painting = [block for block in blocks if block[-1] == "painting"]
-        self.assertCountEqual(sections[8].blocks, MazeView.prepare_blocks(painting)[0])
+        self.assertCountEqual(sections[8 | ABOVE_PLAN].blocks, MazeView.prepare_blocks(painting)[0])
 
     def test_painting_miniatures(self):
         from preview.interior import entity_parts
@@ -2282,7 +2443,7 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(sum(1+((p[3] >> 6) & 31) for p in parts), 16*w*4*h)
 
     def test_wall_decor_follows_support_and_table_frame_stays(self):
-        from preview.maze_preview import surface_blocks
+        from preview.maze_preview import ABOVE_PLAN, surface_blocks
 
         commands = [
             'execute align xyz positioned ~1.03125 ~2.5 ~2.5 run summon minecraft:item_frame '
@@ -2299,13 +2460,13 @@ class PreviewTests(unittest.TestCase):
         region = ("bedroom", -2, 4, list(product(range(5), repeat=2)))
         surface_blocks(commands, "", [region], inside=inside)
         names = {mask: sorted(b[-1] for b in layer["bedroom"]) for mask, layer in inside.items()}
-        self.assertEqual(names, {0: ["item_frame", "stone"], 1: ["wall_torch"],
-                                 2: ["item_frame", "oak_shelf", "red_wall_banner"]})
-        frame = next(b[3] for b in inside[2]["bedroom"] if b[-1] == "item_frame")
+        self.assertEqual(names, {0: ["item_frame"], ABOVE_PLAN: ["stone"], 1: ["wall_torch"],
+                                 2: ["oak_shelf", "red_wall_banner"], ABOVE_PLAN | 2: ["item_frame"]})
+        frame = next(b[3] for b in inside[ABOVE_PLAN | 2]["bedroom"] if b[-1] == "item_frame")
         self.assertGreater(len({p[-1] for p in frame}), 5)
 
     def test_inside_barracks_hides_ceiling_stairs(self):
-        from preview.maze_preview import surface_blocks
+        from preview.maze_preview import ABOVE_PLAN, surface_blocks
 
         inside = {}
         room = maze._room_geometry("barracks", "east", (0, 0), 13, 8)
@@ -2314,17 +2475,17 @@ class PreviewTests(unittest.TestCase):
         surface_blocks(commands, "", [("barracks", -2, 5, room["footprint"])], inside=inside)
         self.assertEqual(sum(b[-1] == "stone_brick_stairs" for b in inside[16]["barracks"]),
                          2 * 13 + 2 * 6)
-        self.assertIn("iron_chain", {b[-1] for b in inside[0]["barracks"]})
+        self.assertIn("iron_chain", {b[-1] for b in inside[ABOVE_PLAN]["barracks"]})
 
     def test_inside_pantry_hides_ice_and_snow_ceiling(self):
-        from preview.maze_preview import surface_blocks
+        from preview.maze_preview import ABOVE_PLAN, surface_blocks
 
         inside = {}
         pantry = maze._room_geometry("pantry", "east", (0, 0))
         commands = maze.pantry_structure_commands("east", (0, 0), maze.roll_pantry_layout(random.Random(3)))
         surface_blocks(commands, "", [("pantry", -2, 4, pantry["footprint"])], inside=inside)
         def materials(mask):
-            return {b[-1] for b in inside[mask]["pantry"]}
+            return {b[-1] for key, layer in inside.items() if key & ~ABOVE_PLAN == mask for b in layer["pantry"]}
 
         self.assertTrue({"stone_bricks", "snow_block"} <= materials(16))
         self.assertIn("snow_block", materials(32))

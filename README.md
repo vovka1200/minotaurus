@@ -102,13 +102,13 @@ For manual installation, copy the entire `dist/minotaurus` folder into your worl
 | Left drag / right drag | Pan / rotate |
 | Mouse wheel | Zoom |
 | **Reset view** | Return to the initial view |
-| **Inside** | Hide nearby walls and look through the ceiling or floor |
+| **Inside** | Hide nearby walls and look through the ceiling or floor. From directly above, the preview cuts walls two blocks above the floor so you can see windows and doorways. |
 | **Lighting** | Show light from windows, torches and lanterns |
-| **Solution path** | Follow the cyan dots from entrance to exit. If a crawl tunnel is unavoidable, the route leads to a warehouse first. Purple arrows mark the trapdoor chests in pickup order. A warning appears if you cannot reach a trapdoor before the tunnel. Select a floor to see its part of the route. Doors are assumed open. |
+| **Solution path** | Follow the translucent cyan line from entrance to exit. It runs just right of centre so you can see both legs of a round trip. Each room or corridor has at most one route arrow. It points out of the turn closest to the centre. On a straight route, it sits one block past the centre. Where the route crosses itself, the later stretch arcs over the earlier one and the room’s route arrow is hidden. If a crawl tunnel is unavoidable, the route leads to a warehouse first. Purple arrows mark the trapdoor chests in pickup order. A warning appears if you cannot reach a trapdoor before the tunnel. Select a floor to see its part of the route. Doors are assumed open. |
 | **Highlight rooms** | Locate specific room types |
 | **Mobs, traps and chests** | Inspect spawns, trap positions and chest contents |
 
-Select a floor to dim the others. Hover over a marker to see details, click to pin the tooltip and press **Esc** to close it. In **Statistics**, search for an item or click a column heading to sort. Counts are grouped by room type across all floors.
+Select a floor to dim the others. The preview places labels outside rooms when space allows. Each arrow points to the outer corner of the marked block’s top face. The shaft slopes up at 45° to the screen horizontal, to the left or right depending on which side of the room the block is on. Hover over a marker to see details, click to pin the tooltip and press **Esc** to close it. In **Statistics**, search for an item or click a column heading to sort. Counts are grouped by room type across all floors.
 
 ## Design a floor plan
 

@@ -1,9 +1,10 @@
 """Orthographic preview of the static blocks in a generated maze."""
 
+import heapq
 import math
 import re
 from array import array
-from collections import Counter, defaultdict, deque
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from itertools import groupby
@@ -11,7 +12,7 @@ from random import Random
 
 from localization import tr
 
-from . import lighting, resources
+from . import button_icon, lighting, resources
 from .monsters import MONSTER_LAYER, monster_model, outline, silhouette, trap_model
 from .interior import (BOX, EMISSIVE, TILTED, DYE_COLORS, bars, block_parts, entity_model,
                        railing, torch_axes, wall_mount)
@@ -20,12 +21,12 @@ from .interior import (BOX, EMISSIVE, TILTED, DYE_COLORS, bars, block_parts, ent
 STAIR_LABEL = tr("Выход на {0}-й этаж", "Exit to floor {0}")
 
 MARKER_STYLES = {
-    "entrance": (tr("Вход", "Entrance"), (0.02, 0.47, 0.26), -1, 1),
-    "exit": (tr("Выход", "Exit"), (0.78, 0.28, 0.04), 1, -1),
-    "stair_entrance": (STAIR_LABEL, (0.02, 0.47, 0.26), -1, 1),
-    "stair_exit": (STAIR_LABEL, (0.78, 0.28, 0.04), 1, -1),
-    "trapdoor": (tr("Сундук с люком", "Trapdoor chest"), (0.50, 0.19, 0.68), 1, 1),
-    "roof_exit": (tr("Выход на крышу", "Roof exit"), (0.12, 0.32, 0.75), -1, -1),
+    "entrance": (tr("Вход", "Entrance"), (0.02, 0.47, 0.26), -1),
+    "exit": (tr("Выход", "Exit"), (0.78, 0.28, 0.04), 1),
+    "stair_entrance": (STAIR_LABEL, (0.02, 0.47, 0.26), -1),
+    "stair_exit": (STAIR_LABEL, (0.78, 0.28, 0.04), 1),
+    "trapdoor": (tr("Сундук с люком", "Trapdoor chest"), (0.50, 0.19, 0.68), 1),
+    "roof_exit": (tr("Выход на крышу", "Roof exit"), (0.12, 0.32, 0.75), -1),
 }
 
 
@@ -78,7 +79,7 @@ def add_highlight_controls(preview, view, selected=(), *, single_floor=False, sh
     floor.set_tooltip_text(tr("Выделить этаж. Остальные этажи останутся едва видны", "Highlight a floor and dim the others"))
     if not single_floor:
         bar.pack_start(floor, False, False, 0)
-    menu = Gtk.MenuButton(label=tr("Выделить помещения ▾", "Highlight rooms ▾"))
+    menu = button_icon(Gtk.MenuButton(label=tr("Выделить помещения ▾", "Highlight rooms ▾")), "edit-select-all")
     bar.pack_start(menu, False, False, 0)
     solution = Gtk.CheckButton(label=tr("Путь решения", "Solution path"))
     bar.pack_start(solution, False, False, 0)
@@ -104,10 +105,10 @@ def add_highlight_controls(preview, view, selected=(), *, single_floor=False, sh
     bar.pack_start(legend, True, True, 0)
     if single_floor:
         title = tr("Вид сверху", "Top view")
-        top = Gtk.Button(label=title, tooltip_text=title)
+        top = button_icon(Gtk.Button(label=title, tooltip_text=title), "view-grid")
         top.connect("clicked", lambda _: view.top_view())
         bar.pack_end(top, False, False, 0)
-    clear = Gtk.Button(label=tr("Снять выделение", "Clear highlights"))
+    clear = button_icon(Gtk.Button(label=tr("Снять выделение", "Clear highlights")), "edit-clear")
     bar.pack_end(clear, False, False, 0)
     popup = Gtk.Popover.new(menu)
     menu.set_popover(popup)
@@ -183,14 +184,12 @@ class PreviewPanel:
         view.attach(self.overlay)
         preview.pack_start(self.overlay, True, True, 0)
         controls = Gtk.Box(spacing=8)
-        if single_floor:
-            controls.pack_start(Gtk.Label(label=tr("ЛКМ — перенос · ПКМ — поворот · Колесо — масштаб",
-                                                   "Drag to move · Right drag to rotate · Scroll to zoom"),
-                                          xalign=0, wrap=True), True, True, 0)
-        else:
-            controls.pack_start(Gtk.Label(label=tr("Сдвиг — ЛКМ · Вращение — ПКМ · Масштаб — колёсиком", "Left drag to pan · Right drag to rotate · Scroll to zoom"),
-                                      xalign=0, wrap=True), True, True, 0)
-        reset = Gtk.Button(label=tr("Сбросить вид", "Reset view"))
+        hint = Gtk.Label(label=tr("ЛКМ — перенос · ПКМ — поворот · Колесо — масштаб",
+                                  "Left drag to pan · Right drag to rotate · Scroll to zoom"),
+                         xalign=0, wrap=True)
+        hint.get_style_context().add_class("dim-label")
+        preview.pack_end(hint, False, False, 0)
+        reset = button_icon(Gtk.Button(label=tr("Сбросить вид", "Reset view")), "view-refresh")
         reset.connect("clicked", self.reset)
         controls.pack_end(reset, False, False, 0)
         inside_check = self.inside = Gtk.CheckButton(label=tr("Внутри", "Inside"))
@@ -206,9 +205,9 @@ class PreviewPanel:
         show_monsters.set_sensitive(False)
         inside_check.connect("toggled", lambda button: show_monsters.set_sensitive(button.get_active()))
         show_monsters.connect("toggled", lambda button: view.set_monsters(button.get_active()))
-        controls.pack_end(show_monsters, False, False, 0)
-        controls.pack_end(lighting_check, False, False, 0)
-        controls.pack_end(inside_check, False, False, 0)
+        controls.pack_start(inside_check, False, False, 0)
+        controls.pack_start(lighting_check, False, False, 0)
+        controls.pack_start(show_monsters, False, False, 0)
         preview.pack_end(controls, False, False, 0)
         if single_floor:
             inside_check.set_active(inside)
@@ -234,7 +233,8 @@ class PreviewPanel:
             camera = None
         view.set_prepared(report["preview"], report["markers"], report["room_diameter"],
                           floors=report["sections"], stair_markers=report.get("stair_markers"),
-                          solution=report["solution"], passages=report.get("passages"),
+                          solution=report["solution"], solution_line=report.get("solution_line", ()),
+                          passages=report.get("passages"), room_boxes=report.get("room_boxes", ()),
                           solution_chests=report["solution_chests"], solution_warning=report["solution_warning"])
         self.update_types(report["counts"])
         if camera:
@@ -250,6 +250,7 @@ def preview_data(commands, regions, floor_ys, markers, wall, dungeon, *, stage=N
     """Collect the same blocks, lighting, inventories and path locally or in a worker."""
     report = dict(groups={}, inside={}, inventories=[], solution=[], markers=markers, dungeon=dungeon,
                   counts=Counter(region[0] for region in regions), room_diameter=largest_room_diameter(regions))
+    report["room_boxes"] = list(room_boxes(regions, floor_ys))
     report["blocks"] = surface_blocks(commands, "", regions, report["groups"],
                                       wall=wall, inside=report["inside"], floor_ys=floor_ys,
                                       dungeon=dungeon, stage=stage, inventories=report["inventories"],
@@ -558,6 +559,112 @@ def cairo_plant(tile, tint):
     return pattern
 
 
+def room_boxes(regions, floor_ys):
+    """Keep the centre of the entire room when splitting an L-shaped footprint."""
+    for (kind, bottom, top, cells), floor in zip(regions, floor_ys):
+        if not cells:
+            continue
+        xs, zs = zip(*cells)
+        centre = (min(xs)+max(xs))/2, (min(zs)+max(zs))/2
+        rows = []
+        for x, row in groupby(sorted(cells), key=lambda p: p[0]):
+            zs = [z for _, z in row]
+            rows.append((x, zs[0], zs[-1]))
+        for (z0, z1), strip in groupby(rows, key=lambda row: row[1:]):
+            xs = [x for x, _, _ in strip]
+            yield kind, centre, floor, xs[0]-.5, xs[-1]+.5, z0-.5, z1+.5, bottom-.5, top+.5
+
+
+def marker_anchor(role, x, y, z, boxes):
+    """Choose a fixed top-face corner in the maze, independent of the camera."""
+    # At shared thresholds point out of the corridor on this floor.
+    role = role.partition(":")[0]
+    owner = {"trapdoor": "warehouse", "roof_exit": "staircase_type3"}.get(role, "corridor_")
+    matches = [(kind.startswith(owner), centre) for kind, centre, _, x0, x1, z0, z1, bottom, top in boxes
+               if x0 <= x <= x1 and z0 <= z <= z1 and bottom <= y <= top]
+    if not matches:
+        return (x, y, z), None
+    _, (cx, cz) = max(matches, key=lambda item: item[0])
+    # A double doorway is centred on the seam between two blocks.
+    rx = 0.5 if x == int(x) else 1
+    rz = 0.5 if z == int(z) else 1
+    # Prefer the north or east edge when two corners are equally far.
+    return (x-rx if x < cx else x+rx, y, z+rz if z > cz else z-rz), (cx, cz)
+
+
+def project_marker(role, x, y, z, boxes, project):
+    """Place the shaft at 45 degrees to the horizontal in screen space."""
+    (ax, ay, az), centre = marker_anchor(role, x, y, z, boxes)
+    px, py = project(ax, az, ay)
+    if centre is None:
+        return px, py, None
+    mid, _ = project(*centre, y)
+    return px, py, math.atan2(-1, -1 if px < mid else 1)
+
+
+def label_span(x, y, dx, dy, axes, margin, height):
+    """Interval along a ray where the label overlaps a projected room."""
+    start, end = 0, math.inf
+    for nx, ny, low, high in axes:
+        pad = abs(nx)*margin + abs(ny)*height
+        origin = x*nx + y*ny
+        speed = dx*nx + dy*ny
+        if abs(speed) < 1e-8:
+            if not low-pad <= origin <= high+pad:
+                return None
+            continue
+        a, b = (low-pad-origin)/speed, (high+pad-origin)/speed
+        start, end = max(start, min(a, b)), min(end, max(a, b))
+        if end < start:
+            return None
+    return start, end
+
+
+def label_position(x, y, width, height, margin, half_text, angle, labels, rooms):
+    """Fit the label on a ray, allowing the shaft to join either rounded end."""
+    window = ((1, 0, margin, width-margin), (0, 1, 18, height-18))
+    occupied = [((1, 0, u-r, u+r), (0, 1, v-16, v+16)) for u, v, r in labels]
+    # Leave enough shaft visible between the arrowhead and the text.
+    occupied.append(((1, 0, x-13, x+13), (0, 1, y-12, y+12)))
+
+    def placement(direction, obstacles):
+        dx, dy = math.cos(direction), math.sin(direction)
+        best = None
+        for offset in (0, half_text, -half_text):
+            visible = label_span(x+offset, y, dx, dy, window, 0, 0)
+            if not visible:
+                continue
+            start, end = visible
+            spans = (label_span(x+offset, y, dx, dy, axes, margin, 16) for axes in obstacles)
+            for low, high in sorted(span for span in spans if span):
+                if low > start:
+                    break
+                start = max(start, high+1)
+            if start <= end:
+                joint = x + dx*start
+                score = start + abs(offset)
+                if best is None or score < best[0]:
+                    best = score, joint+offset, y+dy*start, joint
+        return best
+
+    obstacles = [*occupied, *rooms]
+    direct = placement(angle, obstacles) or placement(angle, occupied)
+    if direct:
+        return direct[1:]
+    # At the window edge even the short end of the label can be off screen.
+    for avoid in (obstacles, occupied):
+        options = []
+        for turn in (1, -1, 2, -2, 3, -3, 4):
+            candidate = placement(angle + turn*math.pi/4, avoid)
+            if candidate:
+                score, *coords = candidate
+                options.append((score + 40*abs(turn), coords))
+        if options:
+            return min(options)[1]
+    cx = min(width-margin, max(margin, x))
+    return cx, min(height-18, max(18, y+40)), cx
+
+
 def largest_room_diameter(regions):
     diameter = 0
     for _, bottom, top, cells in regions:
@@ -567,7 +674,42 @@ def largest_room_diameter(regions):
     return diameter
 
 
-def room_sections(kind, bottom, top, cells, occupied, mounts, blocks):
+# Separate the upper walls before culling faces so the floor-level slice
+# has solid tops. The low bits still control cuts from oblique views.
+PLAN_HEIGHT = 2
+ABOVE_PLAN = 128
+
+
+def plan_thresholds(passages):
+    # Markers are 1.5 blocks above the threshold centre, on the seam for double doors.
+    return {(i, y-1.5, j)
+            for entries in passages.values() for _, (x, y, z), _, _ in entries
+            for i in range(math.floor(x), math.ceil(x)+1)
+            for j in range(math.floor(z), math.ceil(z)+1)}
+
+
+def plan_block(block, wall, thresholds):
+    # Pale thresholds stay distinct from walls of the same material.
+    x, y, z, faces, color, tile = block
+    if (x, y, z) in thresholds:
+        color = tuple(c*0.72 + 0.28 for c in color)
+    elif wall:
+        color = tuple(c*0.90 for c in color)
+    else:
+        return block
+    return x, y, z, faces, color, tile
+
+
+def hidden_section(mask, cut):
+    if cut is None:
+        return False
+    if cut == 16 and mask & ABOVE_PLAN:
+        return True
+    direction = mask & ~ABOVE_PLAN
+    return direction != 0 and direction & cut == direction
+
+
+def room_sections(kind, bottom, top, cells, occupied, mounts, blocks, floor_y=None):
     # Group blocks by the directions from which they obstruct the interior.
     # Include the ice lining and snow ceiling in the pantry cut, and the
     # iron lining and shutter mechanism in the treasury cut.
@@ -589,6 +731,12 @@ def room_sections(kind, bottom, top, cells, occupied, mounts, blocks):
             # The ceiling follows the two steps of the short flight.
             roof = max((y for y in range(top-2, top+1) if (x, y, z) in occupied), default=top)
             floor = roof - 5
+        limit = floor + PLAN_HEIGHT
+        if kind in ("staircase_type1", "staircase_type2") and floor_y is not None:
+            # The editor can show the same shaft from either landing.
+            limit = floor_y + PLAN_HEIGHT - 1
+        elif kind == "treasury":
+            limit = bottom + 2 + PLAN_HEIGHT  # The entrance is one step above the hall.
         for y in range(bottom, top+1):
             pos = x, y, z
             if pos in occupied:
@@ -599,6 +747,8 @@ def room_sections(kind, bottom, top, cells, occupied, mounts, blocks):
                     direction = 0
                     if (x + 2*dx, z + 2*dz) not in footprint:
                         direction = {(1, 0): 1, (-1, 0): 2, (0, 1): 4, (0, -1): 8}[dx, dz]
+                if limit < y < roof:
+                    direction |= ABOVE_PLAN
                 sections[direction].add(pos)
     return sections
 
@@ -658,16 +808,34 @@ def _trapdoor_pickups(blocks, regions, inventories):
     return pickups
 
 
-def _search_route(blocks, walkable, start, end, tunnels, pickups):
-    # Exhaust routes without a pickup first, even if a tunnel is shorter.
-    # Each cell can be visited once empty-handed and once carrying a trapdoor.
-    queue = deque([(start, False)])
-    pending = deque()
-    previous = {(start, False): None}
-    while queue or pending:
-        if not queue:
-            queue, pending = pending, queue
-        state = queue.popleft()
+def _route_costs(walkable):
+    """Prefer the middle of passages up to five blocks wide, including bends."""
+    costs = dict.fromkeys(walkable, 5)
+    interior = walkable
+    for cost in (3, 1):
+        interior = {(x, y, z) for x, y, z in interior
+                    if all((x+dx, y, z+dz) in interior for dx in (-1, 0, 1) for dz in (-1, 0, 1))}
+        costs.update(dict.fromkeys(interior, cost))
+    return costs
+
+
+def _search_route(blocks, costs, start, end, tunnels, pickups):
+    # Minimise the number of pickups first, even if a tunnel is shorter.
+    first = start, False
+    queue = [(0, 0, first)]
+    previous = {first: None}
+    best = {first: (0, 0)}
+
+    def visit(step, count, distance):
+        if step not in best or (count, distance) < best[step]:
+            best[step] = count, distance
+            previous[step] = state
+            heapq.heappush(queue, (count, distance, step))
+
+    while queue:
+        count, distance, state = heapq.heappop(queue)
+        if best[state] != (count, distance):
+            continue
         current, carrying = state
         if current == end:
             path, chests = [], []
@@ -680,33 +848,250 @@ def _search_route(blocks, walkable, start, end, tunnels, pickups):
                     path.append(pos)
             return path[::-1], chests[::-1]
         if not carrying and current in pickups:
-            loaded = current, True
-            if loaded not in previous:
-                previous[loaded] = state
-                pending.append(loaded)
+            visit((current, True), count + 1, distance)
         x, y, z = current
         for dx, dz in ((1, 0), (0, 1), (-1, 0), (0, -1)):
             for dy in (0, 1, -1):
                 step = x + dx, y + dy, z + dz
-                if step not in walkable:
+                if step not in costs:
                     continue
                 # One trapdoor per tunnel, regardless of its length.
                 entering = step in tunnels and current not in tunnels
                 if entering and not carrying:
                     continue
                 next_state = step, carrying and not entering
-                if next_state in previous:
-                    continue
                 if dy:
                     a, b, c = current if dy > 0 else step
                     if not _route_clear(blocks.get((a, b + 2, c))):
                         continue
-                previous[next_state] = state
-                queue.append(next_state)
+                visit(next_state, count, distance + costs[step])
     return [], []
 
 
-def check_route(blocks, regions, markers, inventories):
+def _solution_line(path, regions, walkable):
+    """Offset each leg to the right in world coordinates, before camera rotation."""
+    if len(path) < 2:
+        return []
+
+    directions = [(a-x, c-z) for (x, _, z), (a, _, c) in zip(path, path[1:])]
+
+    def middle(point, direction):
+        # In a two- or four-wide passage the axis lies between blocks.
+        x, y, z = point
+        dx, dz = direction
+
+        def space(sign):
+            for i in range(1, 4):
+                if (x-sign*dz*i, y, z+sign*dx*i) not in walkable:
+                    return i-1
+            return 3
+
+        left, right = space(-1), space(1)
+        return (right-left)/2 if abs(right-left) == 1 and max(left, right) < 3 else 0
+
+    # Ignore isolated openings in a side wall. Keep the two ends of each
+    # edge on the same axis, then intersect the offset legs at each corner.
+    offsets = []
+    for p, q, direction in zip(path, path[1:], directions):
+        dx, dz = direction
+        shift = middle(p, direction)
+        distance = 0.24 + (shift if shift == middle(q, direction) else 0)
+        offsets.append((-dz*distance, dx*distance))
+
+    line = []
+    columns = defaultdict(list)
+    for i, (x, y, z) in enumerate(path):
+        before, after = max(0, i-1), min(i, len(directions)-1)
+        dx, dz = directions[before]
+        a, b = offsets[before]
+        c, d = offsets[after]
+        if directions[after] == (-dx, -dz):
+            # Join the outgoing and returning lanes across the turnaround.
+            points = [(a, b), (c, d)]
+        elif directions[after] == (dx, dz):
+            points = [((a+c)/2, (b+d)/2)]
+        else:
+            points = [(a+c, b+d)]
+        for u, v in points:
+            columns[x, z].append(len(line))
+            line.append((x+u, y, z+v, None))
+
+    _mark_solution_arrows(line, columns, regions)
+    return line
+
+
+def _mark_solution_arrows(line, columns, regions):
+    """Prefer the turn nearest the room centre, with at most one arrow per room."""
+    # A crossing replaces the arrow in its room, independently of zoom.
+    corners, crossings = _solution_segments(tuple((y, x, z) for x, y, z, _ in line))
+    bridges = defaultdict(set)
+    for i, hits in crossings.items():
+        y, x, z = corners[i]
+        _, u, v = corners[i+1]
+        for t, _, _ in hits:
+            bridges[round(x+t*(u-x)), round(z+t*(v-z))].add(y)
+
+    reserved = set()
+    for _, bottom, top, cells in regions:
+        steps = {i: (x, z) for x, z in cells for i in columns.get((x, z), ()) if bottom <= line[i][1] <= top}
+        if len(steps) < 2:
+            continue
+        # A doorway may also belong to a room already processed.
+        available = steps.keys() - reserved
+        reserved.update(steps)
+        if bridges and any(bottom <= y <= top for x, z in cells for y in bridges.get((x, z), ())):
+            for i in steps:
+                if line[i][3]:
+                    line[i] = (*line[i][:3], None)
+            continue
+        if any(line[i][3] for i in steps):
+            continue
+        xs, zs = zip(*cells)
+        cx, cz = (min(xs)+max(xs))/2, (min(zs)+max(zs))/2
+        # Use the block centres before the right-hand offset. At an even
+        # midpoint take the earlier step so the arrow lies just beyond it.
+        candidates = []
+        for i, (x, z) in steps.items():
+            if i+1 not in steps or steps[i+1] == (x, z):
+                continue
+            # Test the original route, ignoring lane shifts and the short
+            # connector between the two legs of a U-turn at a chest.
+            px, pz = steps.get(i-1, (x, z))
+            nx, nz = steps[i+1]
+            turn = (x-px)*(nz-z) != (z-pz)*(nx-x)
+            index = i if turn else i+1
+            if index in available:
+                candidates.append((not turn, (x-cx)**2 + (z-cz)**2, i, index))
+        if not candidates:
+            continue
+        _, _, i, index = min(candidates)
+        x, _, z, _ = line[i]
+        a, _, b, _ = line[i+1]
+        length = math.hypot(a-x, b-z)
+        if length:
+            u, y, v, _ = line[index]
+            line[index] = (u, y, v, (u, v, (a-x)/length, (b-z)/length))
+
+
+def _solution_arrow(cr, origin, target, previous, width):
+    """Draw a screen-sized arrow pointing along the outgoing leg."""
+    u, v = origin
+    dx, dy = target[0]-u, target[1]-v
+    length = math.hypot(dx, dy)
+    if length < 1e-6:
+        return
+    dx, dy = dx/length, dy/length
+    half = 1.5*width
+    # On a straight run, centre the arrow on its marker.
+    x, y = u-2*half*dx, v-2*half*dy
+    tx, ty = -dy, dx
+    tip = 2*half
+    if previous is not None:
+        # Align the base with the outside edge of the incoming stroke.
+        # Its projection need not be perpendicular to the outgoing leg.
+        a, b = u-previous[0], v-previous[1]
+        span = math.hypot(a, b)
+        cross = dx*b - dy*a
+        if abs(cross) > 1e-6:
+            span = math.copysign(span, cross)
+            tx, ty = a/span, b/span
+            x, y = u-ty*width/2, v+tx*width/2
+            tip = 4*half-width/2
+    cr.move_to(u+tip*dx, v+tip*dy)
+    cr.line_to(x+half*tx, y+half*ty)
+    cr.line_to(x-half*tx, y-half*ty)
+    cr.close_path()
+
+
+@lru_cache(maxsize=2)
+def _solution_segments(points):
+    """Find crossings in the floor plan once, independent of the camera."""
+    # Merge straight runs so a crossing on a block centre is inside a
+    # segment, while touches at corners and turnarounds are excluded.
+    corners = []
+    for floor, x, z in points:
+        if len(corners) >= 2 and corners[-2][0] == corners[-1][0] == floor:
+            _, a, b = corners[-2]
+            _, u, v = corners[-1]
+            if (u-a)*(z-v) == (v-b)*(x-u) and (u-a)*(x-u) + (v-b)*(z-v) > 0:
+                corners.pop()
+        corners.append((floor, x, z))
+
+    # Only compare segments occupying the same part of the same floor.
+    bins = defaultdict(list)
+    crossings = defaultdict(list)
+    for i, ((floor, x, z), (other, u, v)) in enumerate(zip(corners, corners[1:])):
+        if floor != other:
+            continue
+        nearby = set()
+        for a in range(math.floor(min(x, u)/4), math.floor(max(x, u)/4)+1):
+            for b in range(math.floor(min(z, v)/4), math.floor(max(z, v)/4)+1):
+                bucket = bins[floor, a, b]
+                nearby.update(bucket)
+                bucket.append(i)
+        dx, dz = u-x, v-z
+        for j in nearby:
+            if j == i-1:
+                continue
+            _, a, b = corners[j]
+            _, c, d = corners[j+1]
+            ex, ez = c-a, d-b
+            det = dx*ez - dz*ex
+            if abs(det) < 1e-8:
+                continue
+            t = ((a-x)*ez - (b-z)*ex)/det
+            s = ((a-x)*dz - (b-z)*dx)/det
+            if 0 < t < 1 and 0 < s < 1:
+                crossings[i].append((t, j, s))
+    return corners, {i: sorted(hits) for i, hits in crossings.items()}
+
+
+def _trace_solution(cr, points, project, scale, width, floor_y):
+    """Bridge the later pass with a semicircle and a gap in the line below."""
+    corners, crossings = _solution_segments(points)
+    screen = [project(x, z, floor+0.5) for floor, x, z in corners]
+    events = defaultdict(list)
+    for i, hits in crossings.items():
+        if floor_y is not None and corners[i][0] != floor_y:
+            continue
+        x, y = screen[i]
+        dx, dy = screen[i+1][0]-x, screen[i+1][1]-y
+        length = math.hypot(dx, dy)
+        for k, (t, j, s) in enumerate(hits):
+            # Leave room for bends and adjacent crossings.
+            left = (t + hits[k-1][0])/2 if k else 0
+            right = (t + hits[k+1][0])/2 if k+1 < len(hits) else 1
+            u, v = screen[j]
+            ex, ey = screen[j+1][0]-u, screen[j+1][1]-v
+            span = math.hypot(ex, ey)
+            radius = min(2*width, scale*0.45, length*0.9*min(t-left, right-t), span*max(s, 1-s)*0.75)
+            if radius <= width or abs(dx*ey-dy*ex) < 1e-6:
+                continue
+            # Bulge towards the longer side of the underlying segment.
+            sign = 1 if s <= 0.5 else -1
+            clockwise = (dx*ey-dy*ex)*sign < 0
+            angle = math.atan2(-dy, -dx)
+            arc = cr.arc if clockwise else cr.arc_negative
+            end = angle+math.pi if clockwise else angle-math.pi
+            events[i].append((t, arc, (x+t*dx, y+t*dy, radius, angle, end)))
+            gap = min(width/2+2, radius*0.8)
+            crest = s + sign*radius/span
+            start, end = max(0, crest-gap/span), min(1, crest+gap/span)
+            events[j].append((start, cr.line_to, (u+start*ex, v+start*ey)))
+            events[j].append((end, cr.move_to, (u+end*ex, v+end*ey)))
+
+    for i, (x, y) in enumerate(screen):
+        if floor_y is not None and corners[i][0] != floor_y:
+            continue
+        if not i or corners[i-1][0] != corners[i][0]:
+            cr.move_to(x, y)
+            continue
+        for _, draw, args in sorted(events.get(i-1, ()), key=lambda item: item[0]):
+            draw(*args)
+        cr.line_to(x, y)
+
+
+def check_route(blocks, regions, markers, inventories, *, route_info=None):
     """Return a continuous route, its trapdoor chests in visit order and any warning."""
     blocked = tr("Путь от входа до выхода не найден.", "No route from entrance to exit was found.")
     if not markers or not {"entrance", "exit"} <= markers.keys():
@@ -716,22 +1101,30 @@ def check_route(blocks, regions, markers, inventories):
         x, y, z = markers[role]
         return x, int(y - 0.5), z
 
-    walkable = set()
+    # Map each reachable height to its position on the plan. Bushes may
+    # differ in height across a passage without changing its width.
+    walkable = {}
     tunnels = set()
     for kind, bottom, top, cells in regions:
+        # Only stairs and the compulsory bushes in the Overgrown yard
+        # change walking height. Furniture is an obstacle, not a shortcut.
+        overgrown = kind == "courtyard_maze_type5"
+        floor = bottom + (3 if kind == "treasury" else 2)
+        heights = range(bottom + 1, top - 1) if kind.startswith("staircase_") or overgrown else (floor,)
         for x, z in cells:
-            for y in range(bottom + 1, top - 1):
+            for y in heights:
                 if not _route_clear(blocks.get((x, y, z))):
                     continue
                 # Overgrown yards have one-block crawl tunnels under the hedge.
                 overhead = blocks.get((x, y + 1, z))
-                crawl = (kind == "courtyard_maze_type5" and y == bottom + 2
+                crawl = (overgrown and y == floor
                          and (overhead == "mushroom_stem" or (overhead or "").endswith("_leaves")))
                 if not crawl and not _route_clear(overhead):
                     continue
                 support = blocks.get((x, y - 1, z))
                 if not _route_clear(support) and not support.endswith(("_wall", "_fence", "iron_bars")):
-                    walkable.add((x, y, z))
+                    pos = x, y, z
+                    walkable[pos] = (x, floor, z) if overgrown else pos
                     if crawl:
                         tunnels.add((x, y, z))
 
@@ -742,10 +1135,14 @@ def check_route(blocks, regions, markers, inventories):
     if inventories is None:
         tunnels.clear()
     pickups = _trapdoor_pickups(blocks, regions, inventories) if tunnels and inventories else {}
-    path, chests = _search_route(blocks, walkable, start, end, tunnels, pickups)
+    flat = _route_costs(set(walkable.values()))
+    costs = {pos: flat[point] for pos, point in walkable.items()}
+    path, chests = _search_route(blocks, costs, start, end, tunnels, pickups)
     if path:
+        if route_info is not None:
+            route_info["solution_line"] = _solution_line([walkable[p] for p in path], regions, flat)
         return path, chests, ""
-    if tunnels and _search_route(blocks, walkable, start, end, set(), {})[0]:
+    if tunnels and _search_route(blocks, costs, start, end, set(), {})[0]:
         return [], [], tr("Перед лазом в «Заросшем» дворе нет доступного склада с люком. "
                           "Добавьте склад или возьмите люк с собой.",
                           "No warehouse with a trapdoor is reachable before the Overgrown tunnel. "
@@ -766,7 +1163,7 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
                        chests=chests if inventories is not None or solution is not None else None)
     contents = chest_contents(chests)
     if solution is not None:
-        path, stops, warning = check_route(blocks, regions, markers, contents)
+        path, stops, warning = check_route(blocks, regions, markers, contents, route_info=route_info)
         solution.extend(path)
         if route_info is not None:
             route_info.update(solution_chests=stops, solution_warning=warning)
@@ -800,9 +1197,10 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
         # A wall hidden by the neighbouring room becomes visible when highlighted.
         for index, (kind, bottom, top, cells) in enumerate(regions):
             # Keep shifted rooms, stairs and balconies on their planned floor.
+            floor_y = floor_ys[index] if floor_ys is not None else None
             layers = inside
-            if inside is not None and floor_ys is not None:
-                layers = inside.setdefault(floor_ys[index], {})
+            if inside is not None and floor_y is not None:
+                layers = inside.setdefault(floor_y, {})
             occupied = {
                 (x, y, z) for x, z in cells for y in range(bottom, top + 1)
                 if (x, y, z) in blocks
@@ -836,11 +1234,14 @@ def surface_blocks(commands, prefix, regions=(), groups=None, *, inside=None, fl
                         decor.append(entry)
                         if inside is not None:
                             level = levels.get(entry[:3], default)
+                            if entry[1] >= bottom + (3 if kind == "treasury" else 2) + PLAN_HEIGHT:
+                                direction |= ABOVE_PLAN
                             layer = layers.setdefault(direction, {}).setdefault(kind, [])
                             layer.append((*entry[:4], level, entry[4]))
             if inside is not None:
                 # Neighbours in other sections can disappear independently.
-                for direction, section in room_sections(kind, bottom, top, cells, occupied, mounts, blocks).items():
+                sections = room_sections(kind, bottom, top, cells, occupied, mounts, blocks, floor_y)
+                for direction, section in sections.items():
                     layer = layers.setdefault(direction, {}).setdefault(kind, [])
                     special = section & partial.keys()
                     layer.extend((*pos, partial[pos], levels.get(pos, default), blocks[pos]) for pos in special)
@@ -1237,6 +1638,8 @@ class MazeView:
     lighting = False
     monsters = False
     solution = ()
+    room_boxes = ()
+    solution_line = ()
     solution_chests = ()
     solution_warning = ""
     passages = None
@@ -1386,6 +1789,7 @@ class MazeView:
             self.blocks, self.groups = [], defaultdict(list)
         if self.floor_y is not None:
             self.groups = defaultdict(list)
+        thresholds = plan_thresholds(self.passages or {}) if cut == 16 else set()
         for height, sections in self.floors.items():
             focused = height == self.floor_y
             if cut is None and not focused:
@@ -1394,9 +1798,12 @@ class MazeView:
                 if mask == MONSTER_LAYER and (cut is None or not self.monsters):
                     continue
                 # A corner stays until both adjoining walls are hidden.
-                if cut is not None and mask and mask & cut == mask:
+                if hidden_section(mask, cut):
                     continue
                 blocks, groups = section.lit if cut is not None and self.lighting else (section.blocks, section.groups)
+                if cut == 16 and (mask & 15 or (mask == 32 and thresholds)):
+                    blocks = [plan_block(block, mask & 15, thresholds) for block in blocks]
+                    groups = {kind: blocks[a:b] for kind, (a, b) in section.ranges.items()}
                 if focused:
                     self.focus.extend(blocks)
                 elif cut is not None:
@@ -1620,7 +2027,8 @@ class MazeView:
         return sections
 
     def set_prepared(self, prepared, markers=None, room_diameter=0, sections=None, *, floors=None,
-                     stair_markers=None, solution=(), passages=None, solution_chests=(), solution_warning=""):
+                     stair_markers=None, solution=(), solution_line=(), passages=None,
+                     solution_chests=(), solution_warning="", room_boxes=()):
         self.blocks, self.groups, self.center, self.diameter = prepared
         self.exterior = self.blocks, self.groups
         self.floors = floors or ({0: sections} if sections else {})
@@ -1633,6 +2041,8 @@ class MazeView:
         room_zoom = max(1, self.diameter / room_diameter) if room_diameter else 16
         self.max_zoom = room_zoom * self.zoom_step**6
         self.solution = solution
+        self.room_boxes = room_boxes
+        self.solution_line = solution_line
         self.solution_chests = solution_chests
         self.solution_warning = solution_warning
         self.passages = passages or {}
@@ -1972,7 +2382,7 @@ class MazeView:
             if self.floor_y is not None and floor != self.floor_y:
                 continue
             for mask, section in sections.items():
-                if self.cut is not None and mask and mask & self.cut == mask:
+                if hidden_section(mask, self.cut):
                     continue
                 for kind, start, end, mob, data in section.targets:
                     if self.selected and kind not in self.highlighted:
@@ -1999,6 +2409,50 @@ class MazeView:
 
         return project
 
+    def draw_solution(self, cr, project, scale):
+        # Keep each floor flat even over bushes and other changes in height.
+        floors = self.floors or (0,)
+        arrows = []
+        points = []
+        cr.save()
+        cr.new_path()
+        for x, y, z, arrow in self.solution_line:
+            floor = min(floors, key=lambda h: abs(h-y))
+            points.append((floor, x, z))
+            if self.floor_y is not None and floor != self.floor_y:
+                continue
+            if arrow:
+                u, v, dx, dz = arrow
+                previous = None
+                if len(points) > 1 and points[-2][0] == floor:
+                    _, px, pz = points[-2]
+                    previous = project(px, pz, floor+0.5)
+                arrows.append((project(u, v, floor+0.5), project(u+dx, v+dz, floor+0.5), previous))
+
+        # Draw in screen pixels. Composite the whole route once so the arrow
+        # bases have neither a seam nor a second layer of translucent colour.
+        width, border = 3, 0.75
+        cr.push_group()
+        _trace_solution(cr, tuple(points), project, scale, width, self.floor_y)
+        line = cr.copy_path()
+        cr.set_line_join(1)  # Cairo LINE_JOIN_ROUND
+        cr.set_line_width(width + 2*border)
+        cr.set_source_rgb(0.02, 0.10, 0.15)
+        cr.stroke()
+
+        for origin, target, previous in arrows:
+            _solution_arrow(cr, origin, target, previous, width)
+        cr.set_line_width(2*border)
+        cr.stroke_preserve()
+        cr.set_source_rgb(0.1, 0.95, 1)
+        cr.fill()
+        cr.append_path(line)
+        cr.set_line_width(width)
+        cr.stroke()
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(0.7)
+        cr.restore()
+
     def draw_labels(self, area, cr):
         if not self.blocks and not self.focus:
             return
@@ -2006,32 +2460,9 @@ class MazeView:
         scale = self.scale(width, height)
         c, s = math.cos(self.yaw), math.sin(self.yaw)
         cp, sp = math.cos(self.pitch), math.sin(self.pitch)
-        cx, cy, cz = self.pivot
-        if self.show_solution and self.solution:
-            cr.save()
-            cr.new_path()
-            radius = max(1, min(3, scale * 0.15))
-            spacing = 2 * radius + 2
-            last = None
-            for x, y, z in self.solution:
-                if self.floor_y is not None and min(self.floors, key=lambda h: abs(h-y)) != self.floor_y:
-                    last = None
-                    continue
-                x, y, z = x - cx, y + 0.5 - cy, z - cz
-                u = width/2 + scale * (x*c - z*s)
-                v = height/2 + scale * ((x*s + z*c)*sp - y*cp)
-                # Skip crowded steps when zoomed out or looking along a corridor.
-                if last is not None and math.hypot(u - last[0], v - last[1]) < spacing:
-                    continue
-                cr.new_sub_path()
-                cr.arc(u, v, radius, 0, math.tau)
-                last = u, v
-            cr.set_line_width(1.5)
-            cr.set_source_rgba(0.02, 0.10, 0.15, 0.9)
-            cr.stroke_preserve()
-            cr.set_source_rgb(0.1, 0.95, 1)
-            cr.fill()
-            cr.restore()
+        project = self.plane_projection(width, height, scale)
+        if self.show_solution and self.solution_line:
+            self.draw_solution(cr, project, scale)
         if self.inside and self.monsters and self.floors:
             self.draw_monsters(cr, (c, s, cp, sp), scale, width, height)
         labels = []
@@ -2073,18 +2504,30 @@ class MazeView:
             for i, (x, y, z) in enumerate(self.solution_chests, 1):
                 key = "trapdoor" if len(self.solution_chests) == 1 else f"trapdoor:{i}"
                 markers[key] = (x, y + 0.5, z)
+        rooms = []
+        # Test the capsule bounds against the horizontal, vertical and
+        # two slanted edges of each room's projected silhouette.
+        normals = ((1, 0), (0, 1), (c*sp, s), (-s*sp, c))
+        for _, _, floor, x0, x1, z0, z1, bottom, top in self.room_boxes:
+            if self.floor_y is not None and self.floor_y != floor:
+                continue
+            corners = [project(x, z, (bottom+top)/2) for x, z in ((x0, z0), (x1, z0), (x1, z1), (x0, z1))]
+            axes = []
+            for nx, ny in normals:
+                values = [nx*u + ny*v for u, v in corners]
+                pad = abs(ny*cp)*scale*(top-bottom)/2 + 3*math.hypot(nx, ny)
+                axes.append((nx, ny, min(values)-pad, max(values)+pad))
+            rooms.append(axes)
         for role, (x, y, z) in markers.items():
             if self.floor_y is not None and min(self.floors, key=lambda h: abs(h+0.5-y)) != self.floor_y:
                 continue
-            x, y, z = x - cx, y - cy, z - cz
-            u = width/2 + scale * (x*c - z*s)
-            v = height/2 + scale * ((x*s + z*c)*sp - y*cp)
+            u, v = project(x, z, y)
             if 0 <= u <= width and 0 <= v <= height:
                 # Number the first staircase only when there is more than one.
                 label = role + ":1" if role + ":2" in markers else role
-                labels.append(self.draw_marker(cr, label, u, v, width, height, labels))
+                px, py, angle = project_marker(role, x, y, z, self.room_boxes, project)
+                labels.append(self.draw_marker(cr, label, px, py, width, height, labels, rooms, angle))
         if self.passages and scale:
-            project = self.plane_projection(width, height, scale)
             radius = min(11, max(6, scale * 0.7)) / scale
             for point, direction in self.selected_passages().items():
                 self.draw_passage(cr, project, point, direction, radius)
@@ -2136,9 +2579,14 @@ class MazeView:
         cr.fill()
         cr.restore()
 
-    def draw_marker(self, cr, role, x, y, width, height, labels=()):
+    def marker_geometry(self, role, x, y, width, height, margin, half_text, angle, labels, rooms):
+        cx, cy, joint = label_position(x, y, width, height, margin, half_text, angle, labels, rooms)
+        return x, y, cx, cy, joint
+
+    def draw_marker(self, cr, role, x, y, width, height, labels=(), rooms=(), angle=None):
+        key = role
         role, _, number = role.partition(":")
-        text, color, dx, dy = MARKER_STYLES[role]
+        text, color, side = MARKER_STYLES[role]
         if role in ("stair_entrance", "stair_exit"):
             destination = self.floor_number + (1 if role == "stair_entrance" else -1)
             text = text.format(destination)
@@ -2151,40 +2599,35 @@ class MazeView:
         cr.set_font_size(size)
         left, top, w, h, _, _ = cr.text_extents(text)
         margin = w / 2 + size + 3
-        cx = min(width - margin, max(margin, x + dx * (margin + 10)))
-        # Оставляем видимыми наконечник стрелки и уже нарисованные подписи.
-        for shift in (57, -57, 91, -91, 125, -125):
-            cy = min(height - 18, max(18, y + dy * shift * scale))
-            if abs(cy - y) >= 32 and all(
-                abs(cx - lx) >= margin + radius or abs(cy - ly) >= 32
-                for lx, ly, radius in labels
-            ):
-                break
+        if angle is None:
+            angle = math.atan2(-1, side)
+        x, y, cx, cy, joint = self.marker_geometry(key, x, y, width, height, margin, w/2, angle, labels, rooms)
+        cr.new_path()
         cr.save()
         cr.translate(x, y)
-        cr.rotate(math.atan2(cy - y, cx - x))
+        cr.rotate(math.atan2(cy - y, joint - x))
         cr.scale(scale, scale)
-        length = math.hypot(cx - x, cy - y) / scale
+        length = math.hypot(joint - x, cy - y) / scale
         cr.move_to(0, 0)
         for point in [(14, -7), (14, -2.5), (length, -2.5),
                       (length, 2.5), (14, 2.5), (14, 7)]:
             cr.line_to(*point)
         cr.close_path()
+        cr.restore()
+
+        # Both subpaths wind clockwise. Fill their union over the inner
+        # half of the stroke so no dividing line remains at the join.
+        cr.new_sub_path()
+        cr.arc(cx + w/2, cy, size, -math.pi/2, math.pi/2)
+        cr.arc(cx - w/2, cy, size, math.pi/2, 1.5*math.pi)
+        cr.close_path()
         cr.set_line_width(3)
+        cr.set_line_join(1)
         cr.set_source_rgb(1, 1, 1)
         cr.stroke_preserve()
         cr.set_source_rgb(*color)
         cr.fill()
-        cr.restore()
-
-        cr.arc(cx + w/2, cy, size, -math.pi/2, math.pi/2)
-        cr.arc(cx - w/2, cy, size, math.pi/2, 1.5*math.pi)
-        cr.close_path()
-        cr.set_source_rgb(*color)
-        cr.fill_preserve()
-        cr.set_line_width(1.5)
         cr.set_source_rgb(1, 1, 1)
-        cr.stroke()
         cr.move_to(cx - w/2 - left, cy - h/2 - top)
         cr.show_text(text)
         cr.restore()

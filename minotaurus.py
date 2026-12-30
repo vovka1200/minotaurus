@@ -107,6 +107,7 @@ from pathlib import Path
 
 import localization
 from localization import tr
+from preview import button_icon
 
 if __name__ == "__main__" and len(sys.argv) == 1:
     localization.configure_gui_language()
@@ -12998,7 +12999,8 @@ def _window_header(root):
     def show_help(action, parameter):
         dialog = Gtk.Dialog(title=tr("Справка Minotaurus", "Minotaurus help"), transient_for=root, modal=True)
         dialog.set_default_size(580, 510)
-        dialog.add_button(tr("Закрыть", "Close"), Gtk.ResponseType.CLOSE).grab_focus()
+        close = dialog.add_button(tr("Закрыть", "Close"), Gtk.ResponseType.CLOSE)
+        button_icon(close, "window-close").grab_focus()
         scroll = Gtk.ScrolledWindow(vexpand=True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
@@ -13153,19 +13155,28 @@ def _window_header(root):
                 "масштаб колёсиком. Двойной щелчок левой кнопкой сбрасывает вид. В меню «Выделить помещения» "
                 "можно отметить несколько типов сразу. Зелёная стрелка показывает вход, оранжевая — выход, синяя "
                 "— выход на крышу. В списке «Все этажи» выберите этаж, чтобы увидеть его вход и выход и "
-                "приглушить остальные этажи. «Путь решения» проверяет маршрут от входа до выхода. Если для лаза нужен "
-                "люк, фиолетовая стрелка укажет на сундук с ним на складе. Если до лаза нет доступного склада с "
-                "люком, появится предупреждение. Между этажами стрелки указывают на проёмы лестниц. Подземелье "
-                "открывается в режиме «Внутри». В режиме «Внутри» включите «Освещение», чтобы увидеть свет от "
-                "факелов и фонарей. Отметьте «Монстры, ловушки и сундуки», чтобы найти ловушки и осмотреть "
-                "добычу. Наведите указатель на сундук или монстра для подробностей. Щелчок закрепляет подсказку, "
-                "Esc закрывает её. На вкладке «Статистика» нажмите заголовок столбца для сортировки.",
+                "приглушить остальные этажи. «Путь решения» проверяет маршрут от входа до выхода. Полупрозрачная "
+                "линия идёт правее середины прохода, чтобы был виден обратный путь. В помещении видно не больше "
+                "одной стрелки пути. На повороте она показывает, куда идти дальше. На пересечении дугой отмечен "
+                "более поздний участок пути. В помещении с дугой стрелка пути скрыта. "
+                "Если для лаза нужен люк, фиолетовая стрелка укажет на сундук "
+                "с ним на складе. Если до лаза нет доступного склада с люком, появится предупреждение. Между "
+                "этажами стрелки указывают на проёмы лестниц. Подземелье открывается в режиме «Внутри». "
+                "При взгляде строго сверху срез на высоте двух блоков над полом показывает окна и проходы. "
+                "Включите «Освещение», чтобы увидеть свет от факелов и фонарей. Отметьте «Монстры, "
+                "ловушки и сундуки», чтобы найти ловушки и осмотреть добычу. Наведите указатель на сундук или "
+                "монстра для подробностей. Щелчок закрепляет подсказку, Esc закрывает её. На вкладке «Статистика» "
+                "нажмите заголовок столбца для сортировки.",
                 "Drag with the left mouse button to pan or the right button to rotate. Scroll to zoom. Select a "
                 "floor or highlight rooms to inspect the layout. Solution path checks the route from entrance to exit. "
-                "If a tunnel requires a trapdoor, a purple arrow marks the warehouse chest. A warning appears if "
-                "you cannot reach a trapdoor before the tunnel. Inside hides nearby walls. Enable Mobs, traps "
-                "and chests and hover over a marker to see details. Click to pin the tooltip and press Esc to "
-                "close it. Click a column heading in Statistics to sort.")),
+                "The translucent line runs just right of centre so you can see the return path. Each room has "
+                "at most one route arrow. At a turn it points in the new direction. At crossings, the later "
+                "stretch arcs over the earlier one and the room’s route arrow is hidden. "
+                "If a tunnel requires a trapdoor, a purple arrow marks the warehouse "
+                "chest. A warning appears if you cannot reach a trapdoor before the tunnel. Inside hides nearby "
+                "walls. From directly above, the cutaway shows windows and doorways two blocks above the floor. "
+                "Enable Mobs, traps and chests and hover over a marker to see details. Click to pin the tooltip "
+                "and press Esc to close it. Click a column heading in Statistics to sort.")),
             (tr("Установка", "Installation"), tr(
                 "Выберите папку мира кнопкой с иконкой папки. Если в ней нет файла <tt>level.dat</tt>, программа "
                 "попросит подтвердить выбор. После генерации нажмите «Инсталлировать». В мир будет скопирован "
@@ -13330,15 +13341,16 @@ def _confirm_install(Gtk, root, operations, folder):
     )
 
 
-def _confirm_action(Gtk, root, title, message, action, *, cancel=tr("Отмена", "Cancel")):
+def _confirm_action(Gtk, root, title, message, action, *, cancel=None):
     dialog = Gtk.MessageDialog(
         transient_for=root, modal=True, destroy_with_parent=True,
         message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.NONE,
         text=title,
     )
     dialog.format_secondary_text(message)
-    dialog.add_button(cancel, Gtk.ResponseType.CANCEL)
-    dialog.add_button(action, Gtk.ResponseType.ACCEPT)
+    button_icon(dialog.add_button(cancel or tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL),
+                "system-run" if cancel else "window-close")
+    button_icon(dialog.add_button(action, Gtk.ResponseType.ACCEPT), "emblem-ok")
     dialog.set_default_response(Gtk.ResponseType.CANCEL)
     try:
         return dialog.run() == Gtk.ResponseType.ACCEPT
@@ -13724,12 +13736,14 @@ def _editor_trapdoor_route(plans, level, seed, dungeon):
         commands.extend(_maze_room_commands(rooms, random.Random(seed)))
     chests = {}
     blocks = block_map(commands, chests=chests)
-    path, stops, warning = check_route(blocks, regions, markers, chest_contents(chests))
+    info = {}
+    path, stops, warning = check_route(blocks, regions, markers, chest_contents(chests), route_info=info)
 
     def local(points):
-        return [(x, y-level*rise, z) for x, y, z in points if abs(y-level*rise) < FLOOR_HEIGHT/2]
+        return [(x, y-level*rise, z, *rest) for x, y, z, *rest in points if abs(y-level*rise) < FLOOR_HEIGHT/2]
 
-    return dict(solution=local(path), solution_chests=local(stops), solution_warning=warning)
+    return dict(solution=local(path), solution_line=local(info.get("solution_line", ())),
+                solution_chests=local(stops), solution_warning=warning)
 
 
 def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
@@ -13919,9 +13933,9 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     panel_3d.overlay.set_size_request(320, 220)
     view.add_rotation_controls(panel_3d.overlay, rotate)
 
-    def button(box, title, action, icon=None):
+    def button(box, title, action, icon, *, compact=False):
         widget = (Gtk.Button.new_from_icon_name(icon+"-symbolic", Gtk.IconSize.BUTTON)
-                  if icon else Gtk.Button(label=title))
+                  if compact else button_icon(Gtk.Button(label=title), icon))
         widget.set_tooltip_text(title)
         widget.get_accessible().set_name(title)
         widget.connect("clicked", lambda _: action())
@@ -14051,7 +14065,8 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         rebuild(target, fit=action == "floor" or len(current) < 3)
 
     def add_menu(title, groups, add):
-        widget = Gtk.MenuButton(label=title, tooltip_text=title)
+        widget = button_icon(Gtk.MenuButton(label=title, tooltip_text=title), "list-add")
+        widget.get_accessible().set_name(title)
         bar.add(widget)
         popup = Gtk.Popover.new(widget)
         widget.set_popover(popup)
@@ -14096,17 +14111,18 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         room.monsters.append(mob)
         rebuild((level, key, len(room.monsters)-1), fit=False)
 
-    add_floor = button(bar, tr("+ Этаж", "+ Floor"), lambda: edit("floor"))
+    add_floor = button(bar, tr("+ Этаж", "+ Floor"), lambda: edit("floor"), "list-add")
     _, room_choices = add_menu(tr("+ Комната", "+ Room"), (
         (tr("Комнаты", "Rooms"), {k: v for k, v in kinds.items() if k not in MAZE_COURTYARD_TYPES}),
         (tr("Дворы", "Courtyards"), {k: v for k, v in kinds.items() if k in MAZE_COURTYARD_TYPES}),
     ), add_room)
-    add_stairs = button(bar, tr("+ Лестница", "+ Stairs"), lambda: edit("stairs"))
+    add_stairs = button(bar, tr("+ Лестница", "+ Stairs"), lambda: edit("stairs"), "list-add")
     add_mob, _ = add_menu(tr("+ Монстр", "+ Mob"), [(None, MONSTER_LABELS)], add_monster)
-    duplicate = button(tools, tr("Скопировать", "Copy"), lambda: edit("copy"), "edit-copy")
-    paste = button(tools, tr("Вставить", "Paste"), lambda: edit("paste"), "edit-paste")
-    remove = button(tools, tr("Удалить", "Delete"), lambda: edit("remove"), "edit-delete")
-    reset = button(tools, tr("Случайная позиция", "Random position"), lambda: move(anchor_key(current), None))
+    duplicate = button(tools, tr("Скопировать", "Copy"), lambda: edit("copy"), "edit-copy", compact=True)
+    paste = button(tools, tr("Вставить", "Paste"), lambda: edit("paste"), "edit-paste", compact=True)
+    remove = button(tools, tr("Удалить", "Delete"), lambda: edit("remove"), "edit-delete", compact=True)
+    reset = button(tools, tr("Случайная позиция", "Random position"),
+                   lambda: move(anchor_key(current), None), "media-playlist-shuffle")
 
     def picker(label, options, value, callback):
         line = Gtk.Box(spacing=6)
@@ -14193,7 +14209,8 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             check.connect("toggled", toggle, i)
             grid.attach(check, 1+i%2, i//2, 1, 1)
         if through:
-            swap = Gtk.Button(label=tr("Поменять вход и выход", "Swap entrance and exit"))
+            swap = button_icon(Gtk.Button(label=tr("Поменять вход и выход", "Swap entrance and exit")),
+                               "object-flip-horizontal")
             swap.connect("clicked", lambda _: change_passages([1-entry, entry]))
             grid.attach(swap, 1, 1, 2, 1)
         details.add(grid)
@@ -14206,9 +14223,10 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             show_passages(room)
         if room is None:
             if len(current) == 1 and auto_yards is not None and not has_manual_yards():
-                button(details, tr("Вернуть автоматические дворы", "Restore automatic courtyards"), restore_yards)
+                button(details, tr("Вернуть автоматические дворы", "Restore automatic courtyards"),
+                       restore_yards, "edit-undo")
             if current == (len(floors)-1,) and not treasury:
-                button(details, tr("Вернуть сокровищницу", "Restore treasury"), restore_treasury)
+                button(details, tr("Вернуть сокровищницу", "Restore treasury"), restore_treasury, "edit-undo")
             details.show_all()
             return
         if len(current) == 2:
@@ -14516,8 +14534,8 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
     update_toggle()
     header.pack_end(toggle)
     dialog.set_titlebar(header)
-    dialog.add_button(tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL)
-    dialog.add_button(tr("Сохранить", "Save"), Gtk.ResponseType.ACCEPT)
+    button_icon(dialog.add_button(tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL), "window-close")
+    button_icon(dialog.add_button(tr("Сохранить", "Save"), Gtk.ResponseType.ACCEPT), "document-save")
     body = dialog.get_content_area()
     body.set_border_width(12)
     body.set_spacing(6)
@@ -14692,8 +14710,9 @@ def run_gui() -> None:
     mode.get_style_context().add_class("linked")
     auto = Gtk.RadioButton.new_with_label_from_widget(None, tr("Случайно", "Random"))
     manual = Gtk.RadioButton.new_with_label_from_widget(auto, tr("План", "Plan"))
-    for option in (auto, manual):
+    for option, icon in ((auto, "media-playlist-shuffle"), (manual, "view-list")):
         option.set_mode(False)
+        button_icon(option, icon)
         mode.add(option)
     panel.attach(mode, 0, 3, 2, 1)
     floor_label = Gtk.Label(label=tr("Этажей", "Floors"), xalign=0)
@@ -14934,8 +14953,8 @@ def run_gui() -> None:
             transient_for=root, modal=True, destroy_with_parent=True,
             message_type=Gtk.MessageType.QUESTION, text=tr("Удалить план «{0}»?", "Delete plan “{0}”?").format(selected),
         )
-        dialog.add_button(tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL)
-        dialog.add_button(tr("Удалить", "Delete"), Gtk.ResponseType.ACCEPT)
+        button_icon(dialog.add_button(tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL), "window-close")
+        button_icon(dialog.add_button(tr("Удалить", "Delete"), Gtk.ResponseType.ACCEPT), "user-trash")
         dialog.set_default_response(Gtk.ResponseType.CANCEL)
         response = dialog.run()
         dialog.destroy()
@@ -15054,6 +15073,7 @@ def run_gui() -> None:
                 message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK,
                 text=tr("Датапак успешно установлен", "Datapack installed successfully"),
             )
+            button_icon(dialog.get_widget_for_response(Gtk.ResponseType.OK), "emblem-ok")
             dialog.format_secondary_text(
                 tr("Папка датапака\n{0}\n\nВ Minecraft выполните команду /reload.", "Datapack folder\n{0}\n\nRun /reload in Minecraft.").format(target)
             )
@@ -15205,14 +15225,15 @@ def run_gui() -> None:
         job = executor.submit(collect_result, active_process, staging, updates)
         GLib.timeout_add(50, check_result, job, updates)
 
-    build = Gtk.Button(label=tr("Генерировать", "Generate"))
+    build = button_icon(Gtk.Button(label=tr("Генерировать", "Generate")), "media-playback-start")
     build.get_style_context().add_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION)
     build.connect("clicked", start)
-    stop = Gtk.Button(label=tr("Остановить", "Stop"), sensitive=False)
+    stop = button_icon(Gtk.Button(label=tr("Остановить", "Stop"), sensitive=False), "media-playback-stop")
     stop.connect("clicked", stop_generation)
-    install = Gtk.Button(label=tr("Инсталлировать", "Install"), sensitive=False)
+    install = button_icon(Gtk.Button(label=tr("Инсталлировать", "Install"), sensitive=False), "folder-download")
     install.connect("clicked", install_world)
-    export = Gtk.Button(label=tr("Экспортировать в ZIP", "Export to ZIP"), sensitive=False)
+    export = button_icon(Gtk.Button(label=tr("Экспортировать в ZIP", "Export to ZIP"), sensitive=False),
+                         "package-x-generic")
     export.connect("clicked", export_zip)
     actions = Gtk.Grid(column_spacing=6, row_spacing=5, column_homogeneous=True, row_homogeneous=True)
     actions.attach(build, 0, 0, 1, 1)

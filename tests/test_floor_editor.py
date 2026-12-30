@@ -854,6 +854,28 @@ class FloorEditorTests(unittest.TestCase):
         self.assertFalse(pickers())
         self.assertEqual([r[0] for r in read()[0]], ["library", "bedroom"])
 
+    def test_editor_button_icons_keep_text_and_fall_back_without_theme(self):
+        _, _, _, button = self.editor(self.plan())
+        from gi.repository import Gtk
+
+        add = maze.tr("+ Комната", "+ Room")
+        theme = Gtk.IconTheme.get_default()
+        for title, icon in ((add, "list-add"), (maze.tr("Вид сверху", "Top view"), "view-grid"),
+                            (maze.tr("Сбросить вид", "Reset view"), "view-refresh")):
+            widget = button(title)
+            if theme.has_icon(icon+"-symbolic") or theme.has_icon(icon):
+                self.assertIsNotNone(widget.get_image())
+                self.assertTrue(widget.get_always_show_image())
+                self.assertEqual(widget.get_label(), title.removeprefix("+ "))
+            else:
+                self.assertEqual(widget.get_label(), title)
+        with patch.object(Gtk.IconTheme, "get_default") as theme:
+            theme.return_value.has_icon.return_value = False
+            fallback = maze.button_icon(Gtk.MenuButton(label=add), "list-add")
+            self.assertIsNone(fallback.get_image())
+            self.assertEqual(fallback.get_label(), add)
+            fallback.destroy()
+
     def test_floor_preview_settings_survive_reopening_on_another_floor(self):
         settings = {}
         tree, view, _, button = self.editor(self.plan(), preview_settings=settings)

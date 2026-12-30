@@ -123,7 +123,7 @@ class FloorView(MazeView):
                     self.footprints[portal] = self.footprints[key]
                     self.anchors[portal] = room["doors"][0]["cell"]
 
-    def draw_marker(self, cr, role, x, y, width, height, labels=()):
+    def marker_geometry(self, role, x, y, width, height, margin, half_text, angle, labels, rooms):
         key = self.marker_keys.get(role.removesuffix(":1"))
         if self.dragging and self.dragging[0] == key:
             dx, dz = self.offset
@@ -131,17 +131,17 @@ class FloorView(MazeView):
             scale = self.scale(width, height)
             x += scale*(dx*c - dz*s)
             y += scale*(dx*s + dz*c)*math.sin(self.pitch)
-        label = super().draw_marker(cr, role, x, y, width, height, labels)
+        geometry = super().marker_geometry(role, x, y, width, height, margin, half_text, angle, labels, rooms)
         if key is not None:
-            self.marker_hits[key] = (x, y, *label)
-        return label
+            self.marker_hits[key] = (*geometry, margin)
+        return geometry
 
     def marker_at(self, x, y):
-        for key, (u, v, cx, cy, margin) in self.marker_hits.items():
+        for key, (u, v, cx, cy, joint, margin) in self.marker_hits.items():
             if abs(x-cx) <= margin and abs(y-cy) <= 14:
                 return key
             # Include the arrow from the label to the actual doorway.
-            dx, dy = cx-u, cy-v
+            dx, dy = joint-u, cy-v
             t = ((x-u)*dx + (y-v)*dy) / max(1, dx*dx + dy*dy)
             if 0 <= t <= 1 and math.hypot(x-u-t*dx, y-v-t*dy) <= 7:
                 return key
