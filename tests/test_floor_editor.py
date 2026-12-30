@@ -524,7 +524,7 @@ class FloorEditorTests(unittest.TestCase):
 
     def test_add_and_remove_stairs_from_either_floor(self):
         tree, view, read, button = self.editor(maze.DesignedPlan([[], []], [{}, {}], [], False))
-        add = button(maze.tr("+ Лестница", "+ Stairs"))
+        add = button(maze.tr("Добавить лестницу", "Add stairs"))
         remove = button(maze.tr("Удалить", "Delete"))
         self.assertTrue(add.get_sensitive())
         add.clicked()
@@ -806,7 +806,7 @@ class FloorEditorTests(unittest.TestCase):
     def test_add_treasury_from_room_menu_only_on_last_floor(self):
         plan = maze.DesignedPlan([[], [("library", None, 1)]], [{}, {}], [], False)
         tree, view, read, button = self.editor(plan)
-        menu = button(maze.tr("+ Комната", "+ Room"))
+        menu = button(maze.tr("Добавить комнату", "Add room"))
         choice = self.menu_choices(menu)[maze.tr("Сокровищница", "Treasury")]
         self.assertFalse(choice.get_sensitive())
         tree.set_cursor((1,))
@@ -824,8 +824,8 @@ class FloorEditorTests(unittest.TestCase):
     def test_choose_room_and_mob_types_only_when_adding(self):
         tree, view, read, button = self.editor(maze.DesignedPlan([[]], [{}], [], False))
         from gi.repository import Gtk
-        rooms = button(maze.tr("+ Комната", "+ Room"))
-        mobs = button(maze.tr("+ Монстр", "+ Mob"))
+        rooms = button(maze.tr("Добавить комнату", "Add room"))
+        mobs = button(maze.tr("Добавить монстра", "Add mob"))
         self.assertFalse(mobs.get_sensitive())
         self.assertEqual(set(self.menu_choices(rooms)), {v.capitalize() for v in maze.ROOM_LABELS.values()}
                          | {maze.tr("Сокровищница", "Treasury")})
@@ -854,27 +854,82 @@ class FloorEditorTests(unittest.TestCase):
         self.assertFalse(pickers())
         self.assertEqual([r[0] for r in read()[0]], ["library", "bedroom"])
 
-    def test_editor_button_icons_keep_text_and_fall_back_without_theme(self):
+    def test_plan_tree_toolbar_uses_distinct_icons_in_one_row(self):
+        tree, _, _, button = self.editor(self.plan())
+        from gi.repository import Gtk
+
+        bar = tree.get_parent().get_parent().get_children()[0]
+        self.assertEqual(bar.get_orientation(), Gtk.Orientation.HORIZONTAL)
+        titles = [maze.tr("Добавить этаж", "Add floor"), maze.tr("Добавить комнату", "Add room"),
+                  maze.tr("Добавить лестницу", "Add stairs"), maze.tr("Добавить монстра", "Add mob"),
+                  maze.tr("Скопировать", "Copy"), maze.tr("Вставить", "Paste"),
+                  maze.tr("Удалить", "Delete"), maze.tr("Случайная позиция", "Random position")]
+        actions = [w for w in bar if isinstance(w, Gtk.Button)]
+        self.assertEqual(actions, [button(title) for title in titles])
+        icons = set()
+        for widget, title in zip(actions, titles):
+            self.assertFalse(widget.get_label())
+            self.assertEqual(widget.get_tooltip_text(), title)
+            self.assertEqual(widget.get_accessible().get_name(), title)
+            icon, _ = widget.get_image().get_icon_name()
+            icons.add(icon)
+            info = Gtk.IconTheme.get_default().lookup_icon(icon, 16, 0)
+            self.assertIsNotNone(info)
+            self.assertIsNotNone(info.load_icon())
+        self.assertEqual(len(icons), len(titles))
+
+    def test_plan_toolbar_uses_theme_icons_without_remmina(self):
         _, _, _, button = self.editor(self.plan())
         from gi.repository import Gtk
 
-        add = maze.tr("+ Комната", "+ Room")
+        lookup = Gtk.IconTheme.lookup_icon
+
+        def without_remmina(theme, name, size, flags):
+            if not name.startswith("org.remmina."):
+                return lookup(theme, name, size, flags)
+
+        with patch.object(Gtk.IconTheme, "lookup_icon", without_remmina):
+            _, _, _, fallback = self.editor(self.plan())
+        for title, action, standard in (
+            (maze.tr("Добавить этаж", "Add floor"), "duplicate", "list-add"),
+            (maze.tr("Добавить комнату", "Add room"), "fit-window", "window-new"),
+            (maze.tr("Добавить лестницу", "Add stairs"), "dynres", "go-up"),
+        ):
+            icon = f"org.remmina.Remmina-{action}-symbolic"
+            if Gtk.IconTheme.get_default().lookup_icon(icon, 16, 0):
+                self.assertEqual(button(title).get_image().get_icon_name()[0], icon)
+            self.assertEqual(fallback(title).get_image().get_icon_name()[0], standard + "-symbolic")
+
+    def test_plan_toolbar_copy_delete_and_paste_weapon(self):
+        tree, _, read, button = self.editor(self.plan())
+        tree.expand_all()
+        tree.set_cursor((0, 0, 0, 0))
+        paste = button(maze.tr("Вставить", "Paste"))
+        self.assertFalse(paste.get_sensitive())
+        button(maze.tr("Скопировать", "Copy")).clicked()
+        button(maze.tr("Удалить", "Delete")).clicked()
+        self.assertEqual(read()[0][0][3][0][2], "none")
+        self.assertTrue(paste.get_sensitive())
+        paste.clicked()
+        self.assertEqual(read()[0][0][3][0][2], "bow")
+
+    def test_preview_buttons_keep_text_and_plan_buttons_fall_back_without_icons(self):
+        _, _, _, button = self.editor(self.plan())
+        from gi.repository import Gtk
+
         theme = Gtk.IconTheme.get_default()
-        for title, icon in ((add, "list-add"), (maze.tr("Вид сверху", "Top view"), "view-grid"),
+        for title, icon in ((maze.tr("Вид сверху", "Top view"), "view-grid"),
                             (maze.tr("Сбросить вид", "Reset view"), "view-refresh")):
             widget = button(title)
-            if theme.has_icon(icon+"-symbolic") or theme.has_icon(icon):
+            self.assertEqual(widget.get_label(), title)
+            if theme.lookup_icon(icon+"-symbolic", 16, 0) or theme.lookup_icon(icon, 16, 0):
                 self.assertIsNotNone(widget.get_image())
                 self.assertTrue(widget.get_always_show_image())
-                self.assertEqual(widget.get_label(), title.removeprefix("+ "))
-            else:
-                self.assertEqual(widget.get_label(), title)
-        with patch.object(Gtk.IconTheme, "get_default") as theme:
-            theme.return_value.has_icon.return_value = False
-            fallback = maze.button_icon(Gtk.MenuButton(label=add), "list-add")
-            self.assertIsNone(fallback.get_image())
-            self.assertEqual(fallback.get_label(), add)
-            fallback.destroy()
+        with patch.object(Gtk.IconTheme, "lookup_icon", return_value=None):
+            _, _, _, button = self.editor(self.plan())
+            for title in (maze.tr("Добавить комнату", "Add room"), maze.tr("Удалить", "Delete")):
+                self.assertIsNone(button(title).get_image())
+                self.assertEqual(button(title).get_label(), title)
 
     def test_preview_toolbar_uses_icon_toggles_in_one_row(self):
         _, view, _, button = self.editor(self.plan())
@@ -947,7 +1002,7 @@ class FloorEditorTests(unittest.TestCase):
         view.set_lighting(False)
         self.assertNotEqual(view.blocks, lit)
         view.select((0, "0"))
-        self.menu_choices(button(maze.tr("+ Монстр", "+ Mob")))[maze.MONSTER_LABELS["zombie"]].clicked()
+        self.menu_choices(button(maze.tr("Добавить монстра", "Add mob")))[maze.MONSTER_LABELS["zombie"]].clicked()
         self.assertFalse(view.lighting or view.monsters)
         mobs = view.floors[0][MONSTER_LAYER]
         self.assertTrue(any(target[3] == "zombie" and target[0] == "library" for target in mobs.targets))
@@ -1013,7 +1068,7 @@ class FloorEditorTests(unittest.TestCase):
             self.assertEqual(view.active, (0, role))
             self.assertEqual(read().positions[0][role], (x, z+step))
             self.assertEqual(view.markers[role], (x, 0.5, z+step))
-        button(maze.tr("+ Этаж", "+ Floor")).clicked()
+        button(maze.tr("Добавить этаж", "Add floor")).clicked()
         self.assertEqual([set(p) for p in read().positions], [{"entrance"}, {"exit"}])
         button(maze.tr("Удалить", "Delete")).clicked()
         for role in ("entrance", "exit"):

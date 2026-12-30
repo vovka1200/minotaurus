@@ -62,11 +62,21 @@ class GuiFieldTests(unittest.TestCase):
         title, seed = Gtk.Entry(), Gtk.Entry()
         toolbar, selectors = maze._plan_toolbar(Gtk, dialog, title, seed, None)
         dialog.get_content_area().add(toolbar)
+        toolbar.show_all()
+        rect = toolbar.get_allocation()
+        rect.width = toolbar.get_preferred_width().natural_width
+        rect.height = toolbar.get_preferred_height().natural_height + 12
+        toolbar.size_allocate(rect)
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        toolbar.size_allocate(rect)
         self.assertEqual(toolbar.get_orientation(), Gtk.Orientation.HORIZONTAL)
         save, cancel, _, fields = toolbar.get_children()
         self.assertTrue(save.get_style_context().has_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION))
         self.assertFalse(cancel.get_style_context().has_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION))
         for button, label in ((save, maze.tr("Сохранить", "Save")), (cancel, maze.tr("Отмена", "Cancel"))):
+            self.assertEqual(button.get_allocated_width(), button.get_allocated_height())
+            self.assertEqual(button.get_allocated_height(), rect.height)
             self.assertIsNotNone(button.get_image())
             self.assertFalse(button.get_label())
             self.assertEqual(button.get_tooltip_text(), label)

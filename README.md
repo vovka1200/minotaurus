@@ -122,12 +122,14 @@ To set floors, minimum rooms or fill depth, drag the slider or type a number on 
 
 In **Plan** mode, click **+** to create a plan, the pencil to edit it or the trash icon to delete it. The editor’s top toolbar starts with **Save** and **Cancel**. Use the fields to their right to give the plan a unique name and choose its seed, structure and materials.
 
+The first four buttons above the tree add a floor, room, staircase or mob. **Copy**, **Paste** and **Delete** follow, with **Random position** on the far right. Hover over an icon to see its command name.
+
 To build a two-floor castle with a kitchen and a library, follow these steps.
 
-1. Select the first floor in the tree. Click **+ Room** and choose **Kitchen** from the menu. The room type is fixed once added. Add a pantry on the same floor. Each pantry needs its own kitchen.
-2. Click **+ Floor** and add a library there. Select the room to set its dimensions or leave the size random.
+1. Select the first floor in the tree. Click **Add room** and choose **Kitchen** from the menu. The room type is fixed once added. Add a pantry on the same floor. Each pantry needs its own kitchen.
+2. Click **Add floor** and add a library there. Select the room to set its dimensions or leave the size random.
 3. Add a garden courtyard or a fountain. Once you add a courtyard manually, the generator uses only the courtyards you specify.
-4. Select a room, click **+ Mob** and choose a mob type from the menu. The type is fixed once added. Expand the mob to edit its weapons, armor, attacks and trait. Enable **Add mobs** on the main panel. Bedrooms do not summon mobs. Natural spawning still follows Minecraft rules.
+4. Select a room, click **Add mob** and choose a mob type from the menu. The type is fixed once added. Expand the mob to edit its weapons, armor, attacks and trait. Enable **Add mobs** on the main panel. Bedrooms do not summon mobs. Natural spawning still follows Minecraft rules.
 5. Choose materials, set a plan seed, save and generate. Changing the seed on the main panel affects one build. Edit the plan to change its saved seed.
 
 **Position rooms in the 3D cutaway.** Select a room in the tree or on the model. Drag it with the left mouse button to pin its X/Z coordinates to the block grid. Use **Top view** for precise placement. Right drag rotates the model, scrolling zooms and dragging empty space moves the rotation centre along the floor at a fixed height. Click **Reset view** to fit the floor or highlighted rooms.
@@ -148,7 +150,7 @@ Door choices are saved in the plan and rotate with the room. With only one openi
 
 **Rotation.** Select a room, courtyard, staircase, entrance or exit. Click either circular arrow at opposite corners of the outline to turn the object 90° left or right around its centre and pin it in place. Entrance and exit corridors rotate around their centres. An exit with a treasury rotates with the hall. At build time the maze turns to face the entrance towards the player. **Random position** restores automatic orientation for the entrance and exit and keeps a regular room’s orientation. A pantry turns with its kitchen.
 
-**Staircases.** Each pair of adjacent floors starts with one staircase. Select any floor except the last and click **+ Stairs** to add another route to the next floor, up in a castle or down in a dungeon. The preview labels each staircase with its destination, such as “Exit to floor 2”. A green triangle marks the passage to the next floor and an orange triangle marks the passage to the previous floor. Stair numbers match on both floors. You can move, rotate or delete a staircase from either floor. At least one staircase must remain between adjacent floors.
+**Staircases.** Each pair of adjacent floors starts with one staircase. Select any floor except the last and click **Add stairs** to add another route to the next floor, up in a castle or down in a dungeon. The preview labels each staircase with its destination, such as “Exit to floor 2”. A green triangle marks the passage to the next floor and an orange triangle marks the passage to the previous floor. Stair numbers match on both floors. You can move, rotate or delete a staircase from either floor. At least one staircase must remain between adjacent floors.
 
 **Move the entrance and exit.** Both start in automatic positions. Drag the green **Entrance** label on the first floor or the orange **Exit** label on the last floor. Coordinates in the tree refer to the doorway. The treasury moves with the exit. If both passages in the Minotaur’s maze are open, a separate corridor leads from it to the new exit. On intermediate floors the labels move the corresponding staircases. Use **Random position** to restore automatic placement.
 
@@ -156,7 +158,7 @@ After a move or rotation the editor routes corridors around rooms and may reposi
 
 **Remove courtyards.** Select a courtyard in the tree or on the model and click **Delete**. This also works for courtyards marked **Auto**. You can delete the last courtyard and save a plan with none. To bring back the full automatic set, select a floor and click **Restore automatic courtyards**. This option is available when there are no manually added courtyards.
 
-**Treasury.** On the last floor, choose **+ Room → Treasury**. Each plan can have only one treasury. To remove it, select **Treasury** in the tree or on the model and click **Delete**. The exit remains in the plan. The beacon and its shaft are omitted.
+**Treasury.** On the last floor, choose **Add room → Treasury**. Each plan can have only one treasury. To remove it, select **Treasury** in the tree or on the model and click **Delete**. The exit remains in the plan. The beacon and its shaft are omitted.
 
 **Corridors.** The floor editor uses standard corridor types 1–5 with interiors three to five blocks wide. After a move, the editor favours routes with fewer sections. It divides long straight runs evenly into sections of up to 15 interior blocks, with lengths differing by at most one block. Type 4 connects to the double doors of living rooms and spiral staircases. L-shaped type 5 corridors can lead to one or both entrances of a room or courtyard. If a doorway is blocked, move the pinned rooms farther apart. Deleting a room selects the next room on the floor, or the previous one at the end of the list.
 

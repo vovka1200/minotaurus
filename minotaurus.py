@@ -13050,14 +13050,16 @@ def _window_header(root, ui):
             (tr("Конструктор этажа", "Floor editor"), tr(
                 "Слева на верхней панели находятся кнопки «Сохранить» и «Отмена». "
                 "Справа от них задайте название, сид, тип и оформление плана.\n\n"
-                "Выберите этаж в дереве. Нажмите «+ Комната» и выберите тип комнаты или двора. "
+                "На панели над деревом первые четыре кнопки добавляют этаж, комнату, лестницу и монстра. "
+                "Наведите указатель на значок, чтобы увидеть название команды.\n\n"
+                "Выберите этаж в дереве. Нажмите «Добавить комнату» и выберите тип комнаты или двора. "
                 "После добавления тип изменить нельзя. Перетащите комнату, лестницу или подпись входа и выхода. "
                 "Под деревом в разделе «Проходы» отметьте нужные двери комнаты или двора. "
                 "Последний проход закрыть нельзя. При повороте двери поворачиваются вместе с помещением. "
                 "Двор-лабиринт с двумя проходами нужно пройти по пути к лестнице или выходу. "
                 "Нажмите «Поменять вход и выход», чтобы пройти его в обратном направлении. "
                 "Сокровищница перемещается вместе с выходом. На любом этаже, кроме последнего, нажмите "
-                "«+ Лестница», чтобы добавить переход на следующий этаж. Удалять лестницы можно с обеих "
+                "«Добавить лестницу», чтобы добавить переход на следующий этаж. Удалять лестницы можно с обеих "
                 "сторон, пока остаётся хотя бы одна. Стрелки в противоположных углах рамки поворачивают "
                 "помещение на 90° и закрепляют его на месте. Так же можно повернуть вход и выход. "
                 "После переноса редактор старается соединить комнаты "
@@ -13070,16 +13072,18 @@ def _window_header(root, ui):
                 "освещение и подсказки для монстров, ловушек и сундуков. Монстры показаны для обычной сложности. "
                 "Корзина удаляет в том числе автоматические дворы и сокровищницу. Без сокровищницы выход "
                 "сохраняется, а маяк и шахта над ним не строятся. Чтобы вернуть зал, на последнем этаже "
-                "выберите «+ Комната» → «Сокровищница».",
+                "выберите «Добавить комнату» → «Сокровищница».",
                 "The top toolbar starts with Save and Cancel. Use the fields to their right to set the plan "
                 "name, seed, structure and appearance.\n\n"
-                "Select a floor in the tree. Click + Room and choose a room or courtyard type. "
+                "The first four buttons above the tree add a floor, room, staircase or mob. "
+                "Hover over an icon to see its command name.\n\n"
+                "Select a floor in the tree. Click Add room and choose a room or courtyard type. "
                 "The type is fixed once added. Drag a room, staircase, entrance label or exit label to pin it. "
                 "Under Passages, choose which doors of the selected room or courtyard to keep open. "
                 "At least one must stay open. The doors rotate with the room. "
                 "You must cross each two-door maze on the way to the stairs or the exit. "
                 "Click Swap entrance and exit to reverse the route through it. "
-                "The treasury moves with the exit. On any floor except the last, click + Stairs to add another "
+                "The treasury moves with the exit. On any floor except the last, click Add stairs to add another "
                 "route to the next floor. Delete stairs from either floor as long as one staircase remains. "
                 "Click an arrow at either corner of the outline to rotate "
                 "the selected room, entrance or exit 90° and pin it in place. After a move, the editor favours fewer, longer "
@@ -13091,7 +13095,7 @@ def _window_header(root, ui):
                 "Inside view supports lighting and tooltips for mobs, traps and "
                 "chests. Mobs are shown at normal difficulty. You can delete automatic courtyards and the "
                 "treasury. Removing the treasury keeps the exit and omits the beacon and its shaft. "
-                "Select the last floor and choose + Room → Treasury to bring it back.")),
+                "Select the last floor and choose Add room → Treasury to bring it back.")),
             (tr("Двор «Заросший»", "Overgrown courtyard"), tr(
                 "Если включён интерьер, добавьте в план склад перед первым заросшим двором и между такими дворами. "
                 "Подойдёт и склад на предыдущем этаже. Люк для возвращения ищите на складе за двором. "
@@ -13135,7 +13139,7 @@ def _window_header(root, ui):
                 "\nНа уровне «Легко» все монстры ленивые, а у Минотавра одна фаза. "
                 "«Нормально» сохраняет настройки плана. На уровне «Сложно» у Минотавра 400 здоровья, "
                 "монстры с экипировкой получают полную железную или алмазную броню и 2–3 зачарованных "
-                "предмета. Разбойники сохраняют арбалеты, заклинатели — свои атаки.\nВ плане выберите этаж и помещение, нажмите «+ Монстр» и выберите вид из меню. "
+                "предмета. Разбойники сохраняют арбалеты, заклинатели — свои атаки.\nВ плане выберите этаж и помещение, нажмите «Добавить монстра» и выберите вид из меню. "
                 "После добавления вид изменить нельзя. Раскройте строку монстра и настройте "
                 "характер, экипировку и атаки. В режиме «Авто» характер зависит от помещения и типа монстра. "
                 "Выберите «Обычный», чтобы оставить стандартные параметры. Если список пуст, генератор подберёт "
@@ -13150,7 +13154,7 @@ def _window_header(root, ui):
                 "Minecraft rules. Select one of the three levels under Difficulty. "
                 "On Easy all mobs are lazy and the Minotaur has one phase. Normal follows "
                 "the plan. On Hard the Minotaur has 400 HP and equipped mobs get full iron or diamond armor "
-                "with 2–3 enchanted items. Pillagers keep crossbows and casters keep their attacks.\nSelect a room in the plan editor, click + Mob and choose a type. The type is fixed once added. Edit gear, attacks "
+                "with 2–3 enchanted items. Pillagers keep crossbows and casters keep their attacks.\nSelect a room in the plan editor, click Add mob and choose a type. The type is fixed once added. Edit gear, attacks "
                 "and traits. Bedrooms have no summoned mobs. Select Automatic for room-specific behavior. Witches"
                 " can use several potion effects. Evokers can attack with fangs or summon vexes. Placement "
                 "depends on free space.")),
@@ -14120,8 +14124,6 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     scroll = Gtk.ScrolledWindow(vexpand=True, min_content_width=320, shadow_type=Gtk.ShadowType.IN)
     scroll.add(tree)
     left.add(scroll)
-    tools = Gtk.Box(spacing=4)
-    left.add(tools)
     details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     left.add(details)
     caption = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
@@ -14133,13 +14135,15 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
     panel_3d.overlay.set_size_request(320, 220)
     view.add_rotation_controls(panel_3d.overlay, rotate)
 
-    def button(box, title, action, icon, *, compact=False):
-        widget = (Gtk.Button.new_from_icon_name(icon+"-symbolic", Gtk.IconSize.BUTTON)
-                  if compact else button_icon(Gtk.Button(label=title), icon))
+    def tool_button(title, icon, action=None):
+        widget = button_icon(Gtk.MenuButton() if action is None else Gtk.Button(), icon)
+        if widget.get_image() is None:
+            widget.set_label(title)
         widget.set_tooltip_text(title)
         widget.get_accessible().set_name(title)
-        widget.connect("clicked", lambda _: action())
-        box.add(widget)
+        if action is not None:
+            widget.connect("clicked", lambda _: action())
+        bar.add(widget)
         return widget
 
     def edit(action):
@@ -14264,10 +14268,8 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
                 pins[-1]["exit"] = exit_point
         rebuild(target, fit=action == "floor" or len(current) < 3)
 
-    def add_menu(title, groups, add):
-        widget = button_icon(Gtk.MenuButton(label=title, tooltip_text=title), "list-add")
-        widget.get_accessible().set_name(title)
-        bar.add(widget)
+    def add_menu(title, icon, groups, add):
+        widget = tool_button(title, icon)
         popup = Gtk.Popover.new(widget)
         widget.set_popover(popup)
         choices = Gtk.Box(spacing=8, border_width=8)
@@ -14311,18 +14313,26 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
         room.monsters.append(mob)
         rebuild((level, key, len(room.monsters)-1), fit=False)
 
-    add_floor = button(bar, tr("+ Этаж", "+ Floor"), lambda: edit("floor"), "list-add")
-    _, room_choices = add_menu(tr("+ Комната", "+ Room"), (
+    def plan_icon(name, fallback):
+        return name if Gtk.IconTheme.get_default().lookup_icon(name + "-symbolic", 16, 0) else fallback
+
+    floor_icon = plan_icon("org.remmina.Remmina-duplicate", "list-add")
+    room_icon = plan_icon("org.remmina.Remmina-fit-window", "window-new")
+    stairs_icon = plan_icon("org.remmina.Remmina-dynres", "go-up")
+    add_floor = tool_button(tr("Добавить этаж", "Add floor"), floor_icon, lambda: edit("floor"))
+    _, room_choices = add_menu(tr("Добавить комнату", "Add room"), room_icon, (
         (tr("Комнаты", "Rooms"), {k: v for k, v in kinds.items() if k not in MAZE_COURTYARD_TYPES}),
         (tr("Дворы", "Courtyards"), {k: v for k, v in kinds.items() if k in MAZE_COURTYARD_TYPES}),
     ), add_room)
-    add_stairs = button(bar, tr("+ Лестница", "+ Stairs"), lambda: edit("stairs"), "list-add")
-    add_mob, _ = add_menu(tr("+ Монстр", "+ Mob"), [(None, MONSTER_LABELS)], add_monster)
-    duplicate = button(tools, tr("Скопировать", "Copy"), lambda: edit("copy"), "edit-copy", compact=True)
-    paste = button(tools, tr("Вставить", "Paste"), lambda: edit("paste"), "edit-paste", compact=True)
-    remove = button(tools, tr("Удалить", "Delete"), lambda: edit("remove"), "edit-delete", compact=True)
-    reset = button(tools, tr("Случайная позиция", "Random position"),
-                   lambda: move(anchor_key(current), None), "media-playlist-shuffle")
+    add_stairs = tool_button(tr("Добавить лестницу", "Add stairs"), stairs_icon, lambda: edit("stairs"))
+    add_mob, _ = add_menu(tr("Добавить монстра", "Add mob"), "face-devilish", [(None, MONSTER_LABELS)], add_monster)
+    bar.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+    duplicate = tool_button(tr("Скопировать", "Copy"), "edit-copy", lambda: edit("copy"))
+    paste = tool_button(tr("Вставить", "Paste"), "edit-paste", lambda: edit("paste"))
+    remove = tool_button(tr("Удалить", "Delete"), "edit-delete", lambda: edit("remove"))
+    reset = tool_button(tr("Случайная позиция", "Random position"), "media-playlist-shuffle",
+                        lambda: move(anchor_key(current), None))
+    bar.set_child_packing(reset, False, False, 0, Gtk.PackType.END)
 
     def picker(label, options, value, callback):
         field, combo = _labeled_combo(Gtk, label)
@@ -14411,6 +14421,11 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             grid.attach(swap, 1, 1, 2, 1)
         details.add(grid)
 
+    def restore_button(title, action):
+        widget = button_icon(Gtk.Button(label=title), "edit-undo")
+        widget.connect("clicked", lambda _: action())
+        details.add(widget)
+
     def show_details(room):
         for child in details.get_children():
             child.destroy()
@@ -14419,10 +14434,9 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
             show_passages(room)
         if room is None:
             if len(current) == 1 and auto_yards is not None and not has_manual_yards():
-                button(details, tr("Вернуть автоматические дворы", "Restore automatic courtyards"),
-                       restore_yards, "edit-undo")
+                restore_button(tr("Вернуть автоматические дворы", "Restore automatic courtyards"), restore_yards)
             if current == (len(floors)-1,) and not treasury:
-                button(details, tr("Вернуть сокровищницу", "Restore treasury"), restore_treasury, "edit-undo")
+                restore_button(tr("Вернуть сокровищницу", "Restore treasury"), restore_treasury)
             details.show_all()
             return
         if len(current) == 2:
@@ -14702,6 +14716,13 @@ def _plan_columns(Gtk, plan, seed, selectors, status, preview_settings=None):
 
 
 def _plan_toolbar(Gtk, dialog, title, seed, appearance):
+    from gi.repository import GLib
+
+    def square_button(widget, rect):
+        # GTK can ignore resize requests during the current layout pass.
+        if rect.width != rect.height:
+            GLib.idle_add(widget.set_size_request, rect.height, -1)
+
     toolbar = Gtk.Box(spacing=6)
     toolbar.get_style_context().add_class(Gtk.STYLE_CLASS_TOOLBAR)
     for label, icon, response in (
@@ -14709,6 +14730,7 @@ def _plan_toolbar(Gtk, dialog, title, seed, appearance):
         (tr("Отмена", "Cancel"), "object-rotate-left-symbolic", Gtk.ResponseType.CANCEL),
     ):
         button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
+        button.connect("size-allocate", square_button)
         if response == Gtk.ResponseType.ACCEPT:
             button.get_style_context().add_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION)
         button.set_tooltip_text(label)
