@@ -15529,8 +15529,10 @@ def run_gui() -> None:
     toolbar.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
     install = icon_button(toolbar, "folder-download-symbolic", Text("Инсталлировать", "Install"), sensitive=False)
     install.connect("clicked", install_world)
-    export = icon_button(toolbar, "minotaurus-zip-symbolic", Text("Экспортировать в ZIP", "Export to ZIP"),
-                         sensitive=False)
+    export_icon = "org.gnome.ArchiveManager-symbolic"
+    if not Gtk.IconTheme.get_default().has_icon(export_icon):
+        export_icon = "minotaurus-zip-symbolic"
+    export = icon_button(toolbar, export_icon, Text("Экспортировать в ZIP", "Export to ZIP"), sensitive=False)
     export.connect("clicked", export_zip)
     try:
         plans, selected = load_room_plans(plan_path)

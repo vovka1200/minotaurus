@@ -800,8 +800,11 @@ class GuiSettingsTests(unittest.TestCase):
                 self.assertTrue(all(w.get_image() and not w.get_label() for w in actions))
                 self.assertEqual([w.get_sensitive() for w in actions], [True, False, False, False])
                 export_icon, _ = actions[-1].get_image().get_icon_name()
-                self.assertEqual(export_icon, "minotaurus-zip-symbolic")
-                info = Gtk.IconTheme.get_default().lookup_icon(export_icon, 16, 0)
+                theme = Gtk.IconTheme.get_default()
+                archive_icon = "org.gnome.ArchiveManager-symbolic"
+                expected_icon = archive_icon if theme.has_icon(archive_icon) else "minotaurus-zip-symbolic"
+                self.assertEqual(export_icon, expected_icon)
+                info = theme.lookup_icon(export_icon, 16, 0)
                 self.assertIsNotNone(info)
                 _, symbolic = info.load_symbolic_for_context(actions[-1].get_style_context())
                 self.assertTrue(symbolic)
