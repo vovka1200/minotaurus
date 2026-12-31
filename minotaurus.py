@@ -8959,6 +8959,7 @@ def _passage_count(kind):
 
 
 _CORRIDOR_NAMES = translated_table(lambda: {
+    **{kind: Text("Мост {0}", "Bridge {0}").format(i) for i, kind in enumerate(MAZE_BRIDGE_TYPES, 1)},
     CORRIDOR_FUNCTION_NAME: Text("Прямой коридор", "Straight corridor"),
     CORRIDOR2_FUNCTION_NAME: Text("Перекрёсток", "Junction"),
     CORRIDOR3_FUNCTION_NAME: Text("Коридор с боковыми проходами", "Corridor with side openings"),
@@ -8968,6 +8969,8 @@ _CORRIDOR_NAMES = translated_table(lambda: {
 
 
 def _corridor_sizes(kind):
+    if kind in MAZE_BRIDGE_TYPES:
+        return [(BRIDGE_WIDTHS[kind], n) for n in range(BRIDGE_MIN_LENGTH, BRIDGE_MAX_LENGTH + 1)]
     if kind == CORRIDOR2_FUNCTION_NAME:
         return PLAN_JUNCTION_SIZES
     if kind == CORRIDOR4_FUNCTION_NAME:
@@ -9044,6 +9047,8 @@ def _fixed_corridor(spec, level, key):
             or any(type(i) is not int or not 0 <= i < len(room["doors"]) for i in enabled)
             or len(set(enabled)) != len(enabled)):
         raise ValueError(tr("Оставьте хотя бы один проход в коридоре.", "Keep at least one corridor opening."))
+    if kind in MAZE_BRIDGE_TYPES and len(enabled) != 2:
+        raise ValueError(tr("У моста должны быть открыты оба прохода.", "Both ends of a bridge must be open."))
     x, z = _corridor_center(room)
     room, = _transform_placements([room], face, face, (point[0]-x, point[1]-z))
     for i, door in enumerate(room["doors"]):
@@ -10660,7 +10665,12 @@ def _corridor_inputs(rooms, bounds):
                 continue
             doors.append((room, i, door))
 
-    return solid, reserved, doors, _around(solid, 1) | _around(reserved, 2)
+    obstacles = _around(solid, 1) | _around(reserved, 2)
+    # A bridge has no side walls to share with an adjacent corridor.
+    for room in rooms:
+        if room["type"] in MAZE_BRIDGE_TYPES:
+            obstacles.update(_around(room["interior"], 2))
+    return solid, reserved, doors, obstacles
 
 
 def _door_hall(door, length):
@@ -10810,6 +10820,12 @@ def _design_corridors(rooms, inputs, rng, bend_chance, clearance, level, halls=N
         parts.extend(passage)
         if i+1 < len(sections):
             blocked.update(_around((cell for r in passage for cell in r["footprint"]), 1))
+    # Double-door halls and compact links can be placed outside the path search.
+    for room in rooms:
+        if room["type"] in MAZE_BRIDGE_TYPES:
+            for part in parts:
+                if overlap := room["interior"] & part["footprint"]:
+                    raise _NoPassage(overlap)
     for part in parts:
         part.update(y=0, floor_y=0)
     return parts
@@ -15470,10 +15486,11 @@ def _window_header(root, ui):
                 "затем число поворотов, занятую площадь и число секций. На этажах с закреплёнными "
                 "помещениями в длинном коридоре может быть несколько боковых проходов с одной или обеих сторон. "
                 "Короткий подход к двери и поворот могут занимать одну секцию с боковым проходом. "
-                "Добавьте коридор через «Добавить комнату» или выделите секцию на плане. "
+                "Через «Добавить комнату» добавьте коридор или мост. Длина моста — от 5 до 15 блоков. "
                 "Замок в углу рамки закрепляет или отпускает её. После снятия замка редактор может заменить секцию. "
                 "Добавление, перемещение, поворот, изменение размера и переключение прохода закрепляют секцию. "
-                "Нажмите на значок прохода или флажок, чтобы открыть или закрыть его. Оставьте хотя бы один открытым. "
+                "Вход и выход моста всегда открыты. В коридоре переключайте проходы значками или флажками. "
+                "Оставьте хотя бы один проход открытым. "
                 "Чтобы добавить проход, нажмите на боковую стену выделенного прямого коридора. "
                 "Чтобы сдвинуть проём перекрёстка, нажмите на другое место той же стены хотя бы в двух блоках от угла. "
                 "У Г-образного коридора в меню размера выберите ширину и длину каждого плеча от 4 до 12 блоков. "
@@ -15549,10 +15566,11 @@ def _window_header(root, ui):
                 "It compares total distance between openings, then turns, footprint and section count. On floors with pinned rooms, "
                 "long corridors can have several side openings on one or both walls. "
                 "A short approach to a doorway can share one section with a turn through a side opening. "
-                "Use Add room to add a corridor or select a section on the plan. "
+                "Use Add room to add a corridor or a bridge (5 to 15 blocks long), or select a section on the plan. "
                 "Click the corner padlock to lock or release it. The editor may replace a released section. "
                 "Adding, moving, rotating or resizing a section locks it, as does toggling an opening. "
-                "Click a passage marker or checkbox to open or close it. Keep at least one opening. "
+                "Both ends of a bridge stay open. In corridors, toggle openings with markers or checkboxes. "
+                "Keep at least one opening. "
                 "Click the side wall of a selected straight corridor to add an opening. "
                 "To move a junction opening, click the same wall at least two blocks from a corner. "
                 "Use the size menu of an L-shaped corridor to set the width and each arm length from 4 to 12 blocks. "
@@ -17698,7 +17716,8 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
     _, room_choices = add_menu(tr("Добавить комнату", "Add room"), room_icon, (
         (tr("Комнаты", "Rooms"), {k: v for k, v in kinds.items() if k not in MAZE_COURTYARD_TYPES}),
         (tr("Дворы", "Courtyards"), {k: v for k, v in kinds.items() if k in MAZE_COURTYARD_TYPES}),
-        (tr("Коридоры", "Corridors"), _CORRIDOR_NAMES),
+        (tr("Коридоры", "Corridors"), {k: v for k, v in _CORRIDOR_NAMES.items() if k not in MAZE_BRIDGE_TYPES}),
+        (tr("Мосты", "Bridges"), {k: _CORRIDOR_NAMES[k] for k in MAZE_BRIDGE_TYPES}),
     ), add_room)
     add_stairs = tool_button(tr("Добавить лестницу", "Add stairs"), stairs_icon, lambda: edit("stairs"))
     add_mob, _ = add_menu(tr("Добавить монстра", "Add mob"), "face-devilish", [(None, MONSTER_LABELS)], add_monster)
@@ -17934,6 +17953,11 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         lock.connect("clicked", lambda _: toggle_corridor(key))
         header.pack_end(lock, False, False, 0)
         details.add(header)
+        if kind in MAZE_BRIDGE_TYPES:
+            details.add(Gtk.Label(label=tr("Вход и выход моста всегда открыты.",
+                                           "Both ends of the bridge are always open."), xalign=0))
+            details.show_all()
+            return
         directions = dict(zip(DIR_ORDER, (tr("Восток", "East"), tr("Юг", "South"),
                                           tr("Запад", "West"), tr("Север", "North"))))
         grid = Gtk.Grid(column_spacing=8, row_spacing=2)

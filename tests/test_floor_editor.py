@@ -2181,6 +2181,22 @@ class FloorEditorTests(unittest.TestCase):
         self.assertEqual(read().corridors, [{}])
         self.assertEqual(view.footprints[key], junction["footprint"])
 
+    def test_plan_bridge_dimensions_and_rotation(self):
+        for kind, width in maze.BRIDGE_WIDTHS.items():
+            self.assertEqual(maze._corridor_sizes(kind), [(width, n) for n in range(5, 16)])
+            for face in maze.DIR_ORDER:
+                for length in (5, 15):
+                    with self.subTest(kind=kind, face=face, length=length):
+                        spec = dict(type=kind, size=[width, length], face=face,
+                                    position=[7, -3], enabled=[0, 1])
+                        room = maze._fixed_corridor(spec, 0, "corridor:1")
+                        for enabled in ([], [0], [1]):
+                            with self.assertRaises(ValueError):
+                                maze._fixed_corridor(dict(spec, enabled=enabled), 0, "corridor:1")
+                        self.assertEqual(maze._corridor_center(room), (7, -3))
+                        blocks = block_map(maze._maze_room_commands([room], random.Random(42), interior=False))
+                        self.assertEqual({(x, z) for x, y, z in blocks if y == -1}, room["interior"])
+
     def test_add_corridors_from_room_menu(self):
         _, view, read, button = self.editor(maze.empty_room_plan())
         choices = self.menu_choices(button(maze.tr("Добавить комнату", "Add room")))
@@ -2188,7 +2204,17 @@ class FloorEditorTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 choices[label].clicked()
                 self.assertEqual(view.active, (0, "corridor:1"), self.notify.call_args)
-                self.assertEqual(read().corridors[0]["corridor:1"]["type"], kind)
+                plan = read()
+                self.assertEqual(plan.corridors[0]["corridor:1"]["type"], kind)
+                if kind in maze.MAZE_BRIDGE_TYPES:
+                    self.assertFalse(view.passage_controls)
+                    self.assertFalse(view.wall_openings)
+                    restored = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(plan))))
+                    floor = maze._design_layout(restored, 42, "red", False)[0]
+                    self.assert_connected(floor)
+                    bridge, = [r for r in floor if r["type"] == kind]
+                    self.assertTrue(all(d["used"] for d in bridge["doors"]))
+                    self.assertEqual((bridge["width"], bridge["length"]), (maze.BRIDGE_WIDTHS[kind], 7))
                 button(maze.tr("Отпустить коридор", "Unlock corridor")).clicked()
 
     def test_edit_bend_arms_and_slide_junction_opening(self):
