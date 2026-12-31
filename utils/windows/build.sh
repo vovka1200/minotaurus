@@ -6,8 +6,12 @@ out=${1:-dist/Minotaurus-Windows-x64}
 prefix=${MINGW_PREFIX:-/ucrt64}
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
-cp minotaurus.py localization.py logo.svg LICENSE run.bat "$out/"
+cp minotaurus.py localization.py LICENSE run.bat "$out/"
+cp Minotaurus.lnk "$out/Minotaurus (console).lnk"
 cp -r books "$out/"
+mkdir "$out/assets"
+cp assets/logo.svg assets/minotaurus.ico "$out/assets/"
+cp -r assets/plans "$out/assets/"
 mkdir "$out/preview"
 cp preview/*.py "$out/preview/"
 "${WINDRES:-windres}" utils/windows/launcher.rc -O coff -o "$out/launcher.o"

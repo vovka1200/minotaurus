@@ -2,6 +2,7 @@
 
 import math
 from collections import defaultdict
+from contextlib import contextmanager
 
 from localization import tr
 
@@ -38,6 +39,7 @@ class FloorView(MazeView):
     background_press = None
     passage_controls = None
     wall_openings = pending_opening = None
+    moving_key = moving_layers = None
     object_drag = None
     object_offset = (0, 0)
     object_targets = None
@@ -326,7 +328,52 @@ class FloorView(MazeView):
     def render_layers(self):
         if self.other_floors:
             yield 4, self.other_floors, 0.23
-        yield from super().render_layers()
+        if self.moving_layers is not None:
+            yield from self.moving_layers
+        else:
+            yield from super().render_layers()
+
+    @contextmanager
+    def preview_move(self, key, point):
+        # A snapped room is already part of the temporary junction model.
+        if point is None or key not in self.anchors or tuple(point) == self.anchors[key] or self.joined:
+            yield
+            return
+        x, z = self.anchors[key]
+        dx, dz = point[0]-x, point[1]-z
+        cells = self.footprints[key]
+        previous = self.offset
+        self.moving_key = key
+        self.offset = dx, dz
+        try:
+            self.moving_layers = [
+                (index, [(b[0]+dx, b[1], b[2]+dz, *b[3:])
+                         if (round(b[0]), round(b[2])) in cells else b for b in blocks], opacity)
+                for index, blocks, opacity in super().render_layers()]
+            self.redraw()
+            yield
+        finally:
+            self.moving_key = self.moving_layers = None
+            self.offset = previous
+            self.redraw()
+
+    def wait_for_move_frame(self):
+        from gi.repository import GLib
+        area = self.gl_area or self.area
+        if self.moving_key is None or not area.get_mapped():
+            return
+        clock = area.get_frame_clock()
+        loop = GLib.MainLoop()
+        handler = clock.connect("after-paint", lambda *_: loop.quit())
+        # A minimized window may stop receiving frames.
+        timeout = GLib.timeout_source_new(150)
+        timeout.set_callback(lambda *_: loop.quit())
+        timeout.attach()
+        try:
+            loop.run()
+        finally:
+            timeout.destroy()
+            clock.disconnect(handler)
 
     def clear_conflict(self):
         if self.conflict_timer is not None:
@@ -377,7 +424,7 @@ class FloorView(MazeView):
 
     def marker_geometry(self, role, x, y, width, height, margin, half_text, angle, labels, rooms):
         key = self.marker_keys.get(role.removesuffix(":1"))
-        if self.dragging and self.dragging[0] == key:
+        if key is not None and (self.moving_key == key or self.dragging and self.dragging[0] == key):
             dx, dz = self.offset
             c, s = math.cos(self.yaw), math.sin(self.yaw)
             scale = self.scale(width, height)
@@ -567,7 +614,8 @@ class FloorView(MazeView):
             key, _, _ = self.dragging
             self.dragging = None
             dx, dz = self.offset
-            self.offset = (0, 0)
+            if not self.joined:
+                self.offset = (0, 0)
             if dx or dz:
                 x, z = self.anchors[key]
                 self.move(key, (x+dx, z+dz))

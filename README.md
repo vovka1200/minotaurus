@@ -5,14 +5,14 @@
 **English** · [Русский](README.ru.md)
 
 <p>
-  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.15" src="https://img.shields.io/badge/Minotaurus-0.15-9c542a"></a>
+  <a href="https://github.com/vovka1200/minotaurus/releases"><img alt="Minotaurus 0.16" src="https://img.shields.io/badge/Minotaurus-0.16-9c542a"></a>
   <img alt="Minecraft Java 26.4.1" src="https://img.shields.io/badge/Minecraft_Java-26.4.1-387548">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-306998">
   <img alt="Windows &amp; Linux" src="https://img.shields.io/badge/Windows_%7C_Linux-344354">
   <a href="LICENSE"><img alt="GPL-3.0-only" src="https://img.shields.io/badge/License-GPL--3.0--only-675489"></a>
 </p>
 
-# Minotaurus 0.15
+# Minotaurus 0.16
 
 **Generate a multi-floor castle, desert palace, dungeon or dark fortress for Minecraft Java Edition 26.4.1.** Choose the rooms and mobs on each floor, explore the layout in 3D and install the result as a datapack (format 129).
 
@@ -29,15 +29,15 @@
 
 ## Ready-to-play mazes
 
-[Castle](dist/demos/Minotaurus-Castle.zip?raw=true) · [Dungeon](dist/demos/Minotaurus-Dungeon.zip?raw=true) · [Challenge](dist/demos/Minotaurus-Challenge.zip?raw=true)
+[Example1](dist/demos/Minotaurus-Example1.zip?raw=true) · [Example2](dist/demos/Minotaurus-Example2.zip?raw=true) · [Example3](dist/demos/Minotaurus-Example3.zip?raw=true)
 
-Choose a three-floor castle, a five-floor dungeon or the eight-floor Challenge castle. All three examples were built with Minotaurus 0.12.1 and include mobs.
+Choose a three-floor castle (Example1), a four-floor castle (Example2) or a five-floor desert palace (Example3). All three datapacks use the built-in plans with monsters enabled.
 
-Download one ZIP and place it unopened in a test world's `datapacks` folder. Use only one Minotaurus pack per world. Skip to step 4 of [Build your first maze](#build-your-first-maze). Building replaces blocks. Dungeon clears a shaft above the beacon up to Y=319.
+Download one ZIP and place it unopened in a test world's `datapacks` folder. Use only one Minotaurus pack per world. Skip to step 4 of [Build your first maze](#build-your-first-maze). Building replaces blocks.
 
 ## Install and launch
 
-Download and extract the **entire** ZIP. Keep the scripts, `preview`, `books`, `localization.py` and other project files together. Alternatively, clone the repository.
+Download and extract the **entire** ZIP. Keep the scripts, `preview`, `books`, `assets`, `localization.py` and other project files together. Alternatively, clone the repository.
 
 ```bash
 git clone https://github.com/vovka1200/minotaurus.git
@@ -46,14 +46,14 @@ cd minotaurus
 
 ### Windows x64
 
-**Portable build** — sign in to GitHub, open [Windows portable](https://github.com/vovka1200/minotaurus/actions/workflows/windows.yml) and select a successful run. Under **Artifacts**, download `Minotaurus-Windows-x64`. Extract the entire archive to a writable folder and double-click `Minotaurus.exe`. Python and GTK are included. No MSYS2 installation is needed. Use `run.bat` for diagnostics or command-line options.
+**Portable build** — sign in to GitHub, open [Windows portable](https://github.com/vovka1200/minotaurus/actions/workflows/windows.yml) and select a successful run. Under **Artifacts**, download `Minotaurus-Windows-x64`. Extract the entire archive to a writable folder and double-click `Minotaurus.exe`. Python and GTK are included. No MSYS2 installation is needed. Use the `Minotaurus (console)` shortcut for diagnostics or run `run.bat` with command-line options.
 
 To build it yourself, select **Run workflow** in GitHub Actions if you have write access. The source ZIP linked above does not include the portable runtime.
 
 **Running from source**
 
 1. Install [MSYS2 x86_64](https://www.msys2.org/) in `C:\msys64`. If you choose another folder, set the `MSYS2_ROOT` environment variable to that folder.
-2. Double-click `run.bat`. On the first run, press **Y** and confirm the package manager prompt to download dependencies.
+2. Double-click the `Minotaurus` shortcut (`Minotaurus.lnk`) in the project folder. It starts `run.bat`. On the first run, press **Y** and confirm the package manager prompt to download dependencies.
 3. For subsequent launches, double-click `run.js` to open the app without a console. If Windows Script Host is disabled or you need diagnostics, use `run.bat`.
 
 The graphical app uses Python from MSYS2 and renders the preview in software with Cairo.
@@ -80,7 +80,7 @@ On first launch the app selects Russian for a Russian system locale and English 
 
 The toolbar above **Settings** has six buttons, from left to right — **Generate**, **Stop**, **Install**, **Export to ZIP**, **Undo** and **Redo**. Hover over an icon to see its name.
 
-Use **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z` or `Ctrl+Y`) to step through the last 100 changes on the main panel. Switching modes or selecting another plan counts as one step, including any fields that change automatically. This history is separate from the plan editor and clears when you save or delete a plan or close the main window. Undo and redo leave the generated maze unchanged.
+Use **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z` or `Ctrl+Y`) to step through the last 100 changes on the main panel. Switching modes or selecting another plan counts as one step, including any fields that change automatically. This history is separate from the plan editor and clears when you save, import or delete a plan or close the main window. Undo and redo leave the generated maze unchanged.
 
 1. Choose **Random** and **Castle**. Keep the default floor and room counts. Enter `42` as the seed to reproduce the same layout with the same settings.
 2. Click **Generate**. Inspect the result in **3D preview** and **Statistics**. Generation writes the datapack to `dist/minotaurus/`.
@@ -126,9 +126,15 @@ In **Random** mode, the **Minimum rooms** slider shows your chosen minimum on th
 
 To set floors, minimum rooms or fill depth, drag the slider or type a number on the right and press **Enter**. Leave the seed blank for a fresh result.
 
-In **Plan** mode, click **+** to create a plan, the pencil to edit it or the trash icon to delete it. Choose **Empty** to start with one floor and a straight corridor between the entrance and exit. A single bedroom opens halfway along the corridor. Choose **Use current settings** to use the floor and room counts from **Random** mode. The editor’s top toolbar starts with **Save** and **Cancel**. Use the fields to their right to give the plan a unique name and choose its seed, structure and materials.
+In **Plan** mode, click **+** to create a plan, the pencil to edit it or the trash icon to delete it. Choose **Empty** to start with one floor and a straight corridor between the entrance and exit. A single bedroom opens halfway along the corridor. Choose **Use current settings** to use the floor and room counts from **Random** mode. The editor’s top toolbar starts with **Save**, **Cancel**, **Import plan** and **Export plan**. Use the fields to their right to give the plan a unique name and choose its seed, structure and materials.
 
-Click **Save** to save the plan and keep editing. The editor remembers the open floor and each visited floor’s viewing angle, centre and zoom. Save confirmations and errors appear briefly over the editor. **Cancel** restores the last saved version, or the initial settings if you haven’t saved since opening the editor. Both buttons keep the window open. Closing the window discards unsaved changes.
+**Demos and plan files.** Choose **★ Example1** (3 floors, seed 42), **★ Example2** (4 floors, seed 13) or **★ Example3** (5 floors, seed 42) in Plan mode. Edit a demo with the pencil and click **Save** to create a personal copy. Built-in demos cannot be deleted from the list.
+
+Use **Import plan** and **Export plan** below the plan list or next to Save on the editor toolbar. Each JSON file contains one plan. The main panel exports the saved version. The editor exports the current version, including unsaved edits. Import adds a personal plan and appends a number if the name is taken, for example `Example1 (2)`. Save any edits you want to keep before importing in the editor.
+
+**Updating bundled demos.** Run from source, edit a demo and export it from the editor over [Example1.json](assets/plans/Example1.json), [Example2.json](assets/plans/Example2.json) or [Example3.json](assets/plans/Example3.json). Restart to check the result. The filename supplies the demo name. To add another demo, place a new JSON file in `assets/plans/`. Commit the changed files. The Windows build copies the entire folder.
+
+Click **Save** to save the plan and keep editing. The editor remembers the open floor and each visited floor’s viewing angle, centre and zoom. Save confirmations and errors appear briefly over the editor. **Cancel** restores the last saved version, or the initial settings if you haven’t saved since opening the editor. Both buttons keep the window open. When you close the window with a new plan or unsaved changes, choose **Save**, **Close without saving** or **Keep editing**. If saving fails, the editor stays open.
 
 The first four buttons above the tree add a floor, room, staircase or mob. **Copy**, **Paste**, **Delete**, **Undo** and **Redo** follow. Hover over an icon to see its command name.
 
@@ -192,7 +198,7 @@ After a move or rotation the editor routes corridors around rooms and may reposi
 
 If a doorway is blocked, move the pinned rooms farther apart. Deleting a room selects the next room on the floor, or the previous one at the end of the list.
 
-**Corridor optimization.** The **Optimize corridors** button above the plan tree always searches only the floor shown in the preview. To search the entire plan, click the adjacent arrow and choose **Optimize all floors**. The progress window shows the current floor and elapsed search time. The bar tracks the share of the allotted time used. Each floor gets up to 30 seconds and may finish sooner. It prioritizes removing loops, then reducing total length, turns and section count, then keeping windows. Rooms, courtyards, stairs, their openings and locked corridors stay in place. To remove a loop, the editor can route the path to a maze through a courtyard or a chain of joined courtyards. Required mazes remain on the route.
+**Corridor optimization.** The **Optimize corridors** button above the plan tree always searches only the floor shown in the preview. To search the entire plan, click the adjacent arrow and choose **Optimize all floors**. The progress window shows the current floor and elapsed search time. The bar tracks the share of the allotted time used. Each floor gets up to 30 seconds and may finish sooner. It prioritizes removing loops, then reducing total length, turns and section count, then keeping windows. Rooms, courtyards, stairs, their openings and locked corridors stay in place. The editor first tries to connect the nearest free openings of locked corridors, including those next to rooms and stairs. It can remove a detour when a path already runs through these corridors or through courtyards. Required mazes remain on the route.
 
 The editor applies only improvements and reports changes in length, turns and sections. **Cancel** discards the entire search. After completion, **Ctrl+Z** undoes the optimization on all selected floors in one step. If the seed field was blank, the editor fills in the preview seed when it finds an improvement. Save the plan to reproduce the route when reopening or building it. Optimized sections remain automatic. Changing the layout or openings triggers normal routing on the affected floor.
 
@@ -257,6 +263,8 @@ The public maze functions select a rotation from the player's facing direction. 
 
 ## Development
 
+Run `python3 utils/build_demos.py` from the repository root to rebuild the playable ZIPs in [dist/demos](dist/demos/) from [assets/plans/Example*.json](assets/plans/). Each datapack uses the current generator version.
+
 Run the parallel test suite from the repository root.
 
 ```bash
@@ -270,6 +278,17 @@ python3 utils/check_mazes.py --floors 1-3 --seeds 1-2 --rooms 9
 ```
 
 ## Release notes
+
+### 0.16
+
+- Added the Desert Palace with sandstone domes and the underground Dark Fortress with lava fountains and magma floors. Castle walls now have patches of moss.
+- Added tools to place, resize and lock corridors and bridges. Click passage icons to open or close doorways. Optimize corridors on one floor or across the whole plan and undo the result in one step.
+- Added three built-in plans with matching playable datapacks, JSON import and export, and a prompt to save changes when closing the editor.
+- Added individual armor choices for mobs and sped up object and mob highlighting in the 3D preview.
+- Added a Windows shortcut for launching the generator from source.
+- Fixed unnecessary detours around stairs, locked corridors and connected courtyards.
+- Fixed window placement when rooms share a wall. Moving a kitchen window now keeps the pantry door clear.
+- Fixed slow edits that could leave the preview out of sync. If routing times out, the editor restores the previous layout and preserves the undo history.
 
 ### 0.15
 

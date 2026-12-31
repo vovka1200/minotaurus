@@ -423,18 +423,45 @@ class FloorEditorTests(unittest.TestCase):
                     for y in (0, 1):
                         self.assertNotIn((34, y, z), blocks)
 
+    def example3_gardens(self):
+        garden = ("courtyard_type3", (15, 15), 1)
+        arch = ("courtyard_type1", (5, 15), 1)
+        rows = [("bedroom", None, 1), garden, garden, garden, garden,
+                arch, arch, arch, ("courtyard_type5", (15, 15), 1), arch]
+        pins = {"entrance": [-12, 0], "exit": [76, 1], "0": [0, -4], "1": [0, 10], "2": [32, 10],
+                "3": [0, 42], "4": [32, 42], "5": [16, 42], "6": [0, 26], "7": [32, 26],
+                "8": [16, 26], "9": [16, 10]}
+        faces = {"0": "north", "1": "north", "2": "south", "3": "north",
+                 "4": "west", "6": "west", "7": "west"}
+        passages = {"1": [0, 3], "2": [3, 1], "3": [1, 3], "4": [1, 3], "5": [1, 3, 2],
+                    "6": [1, 3], "7": [1, 3], "8": [2, 3], "9": [0, 1, 3, 2]}
+        return rows, pins, faces, passages, dict.fromkeys(("5", "6", "7", "9"), "width")
+
+    def test_example3_arch_between_gardens_closes_both_links_to_fountain(self):
+        rows, pins, faces, passages, axes = self.example3_gardens()
+        plan = maze.DesignedPlan([rows], [pins], [], False, facings=[faces], passages=[passages], yard_axes=[axes])
+        floor = maze._design_layout(plan, 42, "red", False)[0]
+        graph = self.assert_connected(floor)
+        by_key = {r["design_key"][1]: i for i, r in enumerate(floor) if "design_key" in r}
+        self.assertTrue({by_key["3"], by_key["4"]} <= graph[by_key["5"]])
+        for key in ("5", "9"):
+            link, = graph[by_key[key]] & graph[by_key["8"]]
+            self.assertEqual(floor[link]["type"], maze.CORRIDOR_FUNCTION_NAME)
+            self.assertEqual(floor[link]["length"], 4)
+
     def test_short_yard_link_needs_clear_span_and_an_external_door(self):
         yard = {"type": maze.COURTYARD_FUNCTION_NAME}
         a, b = dict(cell=(0, 0), dir="east"), dict(cell=(5, 0), dir="west")
         other = dict(cell=(15, 0), dir="east")
         for ports, blocked in [
                 ([(yard, [a]), (yard, [b])], set()),
+                ([(yard, [a, b])], set()),
                 ([(yard, [a]), (yard, [b, other])], {(3, 0)}),
                 ([(yard, [a]), ({"type": maze.MAZE_YARD_FUNCTION_NAME}, [b, other])], set())]:
             with self.subTest(ports=ports, blocked=blocked):
                 self.assertFalse(maze._link_nearby_yards(ports, blocked, []))
                 self.assertIn(a, ports[0][1])
-                self.assertIn(b, ports[1][1])
+                self.assertIn(b, ports[-1][1])
 
     def test_example1_warehouse_joins_long_corridors_on_middle_floor(self):
         rows = [[("bedroom", None, 1), ("barracks", None, 1), ("kitchen", None, 1),
@@ -1297,7 +1324,8 @@ class FloorEditorTests(unittest.TestCase):
                 return views[-1]
             factory.side_effect = capture
             self.notify = Mock()
-            pane, read, reset = maze._plan_columns(Gtk, dialog, plan, title, seed, selectors, self.notify, preview_settings)
+            pane, read, reset, _ = maze._plan_columns(
+                Gtk, dialog, plan, title, seed, selectors, self.notify, preview_settings)
         self.fields = SimpleNamespace(dialog=dialog, title=title, seed=seed, selectors=selectors, reset=reset)
         self.addCleanup(controls.destroy)
         self.addCleanup(pane.destroy)
@@ -1496,6 +1524,46 @@ class FloorEditorTests(unittest.TestCase):
         self.assertEqual(view.anchors[key], (32, 16))
         undo.clicked()
         self.assertEqual(read().positions, before.positions)
+
+    def test_drop_paints_room_before_routing_and_rolls_back_on_error(self):
+        plan = maze.DesignedPlan([[("library", (7, 9), 1)]], [{"0": (32, -25)}], [], False)
+        with patch.dict("os.environ", MINOTAURUS_SOFTWARE="1"):
+            tree, view, read, _ = self.editor(plan)
+        dialog = self.fields.dialog
+        dialog.add(tree.get_toplevel())
+        dialog.show_all()
+        key = 0, "0"
+        view.select(key)
+        original = list(view.render_layers())
+        painted = []
+
+        def record_frame(*_):
+            painted.append((view.offset, list(view.render_layers())))
+
+        view.area.connect_after("draw", record_frame)
+        view.dragging = key, 32, -25
+        view.offset = 5, -2
+
+        def reject(*args):
+            self.assertTrue(painted)
+            offset, layers = painted[-1]
+            self.assertEqual(offset, (5, -2))
+            self.assertNotEqual(layers, original)
+            for (index, blocks, _), (_, moved, _) in zip(original, layers):
+                for block, new in zip(blocks, moved):
+                    x, y, z = block[:3]
+                    if index != 4 and (round(x), round(z)) in view.footprints[key]:
+                        self.assertEqual(new, (x+5, y, z-2, *block[3:]))
+                    else:
+                        self.assertEqual(new, block)
+            raise ValueError("blocked")
+
+        with patch.object(maze, "_editor_geometry", side_effect=reject) as route:
+            view.release(view.area, SimpleNamespace(button=1))
+        route.assert_called_once()
+        self.assertEqual(list(view.render_layers()), original)
+        self.assertEqual(view.offset, (0, 0))
+        self.assertEqual(tuple(read().positions[0]["0"]), (32, -25))
 
     def test_slow_snap_cancels_drag_without_retry_on_release(self):
         pins = {"entrance": [-21, -13], "exit": [15, -13], "0": [-13, -1]}
@@ -1978,6 +2046,76 @@ class FloorEditorTests(unittest.TestCase):
         self.assertEqual(before[0], after[0])
         self.assertEqual(before[2], after[2])
 
+    def test_optimize_example3_removes_detour_around_joined_yards(self):
+        from itertools import islice
+
+        # The north and south gates are connected both around the gardens
+        # and through the fountain. The south gate opens into a locked bend.
+        rows, pins, faces, passages, axes = self.example3_gardens()
+        del pins["exit"]
+        pins.update({"stairs": [39, 63], "entrance": [-17, -4], "0": [-9, -13]})
+        faces["stairs"] = "east"
+        passages["5"].append(0)
+        bend = {"side": "right", "sides": [], "type": "corridor_type5", "size": [3, 12],
+                "face": "west", "position": [20, 51], "enabled": [0, 1]}
+        plan = maze.DesignedPlan([rows, []], [pins, {}], [], False, facings=[faces, {}],
+                                 passages=[passages, {}], corridors=[{"corridor:2": bend}, {}],
+                                 yard_axes=[axes, {}])
+        before = maze._design_layout(plan, 42, "red", False)
+        trials = maze._route_trials
+        with patch.object(maze, "_route_trials", lambda *args: islice(trials(*args), 8)):
+            optimized = maze._optimized_plan(plan, before, [0], 42, "red", False, lambda _: None)
+        restored = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(optimized))))
+        after = maze._design_layout(restored, 42, "red", False)
+        self.assert_connected(after[0])
+        self.assertEqual(restored.corridors, plan.corridors)
+        self.assertEqual(restored.passages, plan.passages)
+        old_cycles, old_length, *_ = maze._route_score(before.routed[0])
+        cycles, length, *_ = maze._route_score(after.routed[0])
+        self.assertLess(cycles, old_cycles)
+        self.assertLessEqual(length, old_length - 90)
+        self.assertFalse(any((42, 26) in p["footprint"] for p in after.routed[0]))
+
+    def test_example3_second_floor_uses_locked_corridors_without_stair_loop(self):
+        from itertools import islice
+
+        def hall(length, face, position, enabled):
+            return dict(type="corridor_type4", size=[5, length], face=face, position=position,
+                        side="left", sides=[], enabled=enabled)
+
+        fixed = {
+            "corridor:1": dict(type="corridor_type5", size=[3, 6], face="south", position=[53, 67],
+                               side="right", sides=[], enabled=[0, 1]),
+            "corridor:2": hall(10, "south", [33, 61], [1, 2]),
+            "corridor:3": hall(6, "north", [55, 25], [0, 1, 2]),
+            "corridor:4": hall(6, "north", [45, -6], [1, 2]),
+        }
+        plan = maze.DesignedPlan([[], [("living_room", None, 1)], []],
+                                 [{"stairs": [39, 63]}, {"stairs": [38, -7], "0": [46, 25]}, {}], [], False,
+                                 facings=[{"stairs": "east"}, {"stairs": "west", "0": "west"}, {}],
+                                 corridors=[{}, fixed, {}])
+        automatic = maze._design_layout(plan, 42, "red", False)
+        # Reopen the old optimized route with a bypass from the lower stairs
+        # around the living room. It must remain reproducible until optimized.
+        rooms, bounds = maze._design_rooms(plan, 42, "red", False)
+        plan.optimized_routes[1] = dict(
+            signature=maze._route_signature(rooms[1], bounds[1], fixed, False), locks=list(fixed),
+            halls=[], clearance=3, start=0, reverse=False, from_exit=False, short=False, split=True, refit=True)
+        before = maze._design_layout(plan, 42, "red", False)
+        trials = maze._route_trials
+        with patch.object(maze, "_route_trials", lambda *args: islice(trials(*args), 8)):
+            optimized = maze._optimized_plan(plan, before, [1], 42, "red", False, lambda _: None)
+        restored = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(optimized))))
+        after = maze._design_layout(restored, 42, "red", False)
+        self.assertEqual(restored.corridors[1], fixed)
+        self.assertEqual(restored.positions, plan.positions)
+        self.assertGreater(maze._route_score(before.routed[1])[0], 0)
+        for layout in (automatic, after):
+            graph = self.assert_connected(layout[1])
+            self.assertEqual(sum(map(len, graph)), 2 * (len(graph) - 1))
+            self.assertEqual(maze._route_score(layout.routed[1])[:2], (0, 99))
+            self.assertEqual({r["design_key"][1] for r in layout[1] if r.get("fixed")}, set(fixed))
+
     def test_optimize_second_floor_again_routes_through_joined_yards(self):
         plan = self.example1_with_fountain()
         plan[1].append((maze.MAZE_YARD3_FUNCTION_NAME, (34, 34), 1))
@@ -2373,6 +2511,26 @@ class FloorEditorTests(unittest.TestCase):
         self.assertEqual(view.pivot, (32, 0, -25))
         self.assertEqual((view.yaw, view.pitch, view.zoom), (0.6, 0.8, 2))
         self.assertEqual(read().positions, before)
+
+    def test_corridor_size_aligns_with_room_size_in_tree(self):
+        tree, _, _, button = self.editor(maze.empty_room_plan())
+        choices = self.menu_choices(button(maze.tr("Добавить комнату", "Add room")))
+        choices[maze._CORRIDOR_NAMES[maze.CORRIDOR_FUNCTION_NAME]].clicked()
+        self.show_tree(tree)
+        tree.expand_all()
+        model = tree.get_model()
+        column = tree.get_column(0)
+        value, = (cell for cell in column.get_cells() if cell.get_property("xalign") == 1)
+
+        def size_right_edge(row):
+            column.cell_set_cell_data(model, row.iter, False, False)
+            start, width = column.cell_get_position(value)
+            self.assertGreater(width, 0)
+            return start + width
+
+        bedroom, corridor = model[0, 0], model[0, 1]
+        self.assertEqual(corridor[1], (0, "corridor:1"))
+        self.assertEqual(size_right_edge(bedroom), size_right_edge(corridor))
 
     def test_room_size_menu_in_tree(self):
         rows = [("library", (9, 7), 1), ("bedroom", None, 1)]

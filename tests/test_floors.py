@@ -934,7 +934,7 @@ class GuiSettingsTests(unittest.TestCase):
         new = maze.SavedRoomPlan([[("library", None, 1)], [("warehouse", None, 1)]],
                                  seed=73, color="pink", structure="dungeon", stairs="oak")
 
-        def edit(gtk, root, plan, title, seed, appearance, save, preview_settings):
+        def edit(gtk, root, plan, title, seed, appearance, save, preview_settings, **transfers):
             preview_settings["lighting"] = False
             save(title, new)
 
@@ -973,6 +973,50 @@ class GuiSettingsTests(unittest.TestCase):
             for key in ("seed", *maze.APPEARANCE_FIELDS):
                 flag = "--" + key.replace("_", "-")
                 self.assertEqual(command[command.index(flag) + 1], str(getattr(new, key)))
+
+    def test_demo_copy_import_and_export(self):
+        GLib, Gtk = self.gui_modules()
+        windows = []
+        steps = iter([Gtk.ResponseType.ACCEPT, Gtk.ResponseType.YES, Gtk.ResponseType.APPLY,
+                      Gtk.ResponseType.ACCEPT, Gtk.ResponseType.DELETE_EVENT])
+        titles = []
+
+        def respond(dialog):
+            title = next(w for w in self.widgets(dialog.get_content_area()) if isinstance(w, Gtk.Entry))
+            titles.append(title.get_text())
+            response = next(steps)
+            if response == Gtk.ResponseType.YES:
+                title.set_text("Exported")
+            return response
+
+        def run():
+            root, = windows
+            try:
+                buttons = {w.get_tooltip_text(): w for w in self.widgets(root) if isinstance(w, Gtk.Button)}
+                delete = buttons[maze.tr("Удалить план", "Delete plan")]
+                self.assertFalse(delete.get_sensitive())
+                buttons[maze.tr("Редактировать план", "Edit plan")].clicked()
+                self.assertTrue(delete.get_sensitive())
+                buttons[maze.tr("Импорт плана", "Import plan")].clicked()
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"), \
+                patch.object(Gtk.Dialog, "run", respond), patch.object(maze, "_confirm_action", return_value=True), \
+                patch.object(maze, "_choose_plan_file", return_value=Path(folder) / "Example1.json"):
+            config = Path(folder) / "minotaurus"
+            maze._save_config(config / "settings.json", {"manual": True})
+            maze.run_gui()
+            self.assertEqual(titles, ["Example1"] * 2 + ["Exported"] * 3)
+            plans, selected = maze.load_room_plans(config / "room-plan.json")
+            self.assertEqual(set(plans), {"Example1", "Exported", "Exported (2)"})
+            self.assertEqual(selected, "Exported (2)")
+            updated, _, demos = maze._load_plan_library(config / "room-plan.json", Path(folder))
+            self.assertEqual(demos, {"★ Example1"})
+            self.assertEqual(updated["★ Example1"].seed, plans["Exported"].seed)
 
     def test_create_plan_choices(self):
         GLib, Gtk = self.gui_modules()
@@ -1051,12 +1095,13 @@ class GuiSettingsTests(unittest.TestCase):
                 patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
                 patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"), \
                 patch.object(Gtk.Dialog, "run", respond), \
-                patch.object(Gtk.MessageDialog, "run", return_value=Gtk.ResponseType.OK):
+                patch.object(Gtk.MessageDialog, "run", side_effect=[Gtk.ResponseType.OK, Gtk.ResponseType.NO]) as prompt:
             config = Path(folder) / "minotaurus"
             maze._save_config(config / "settings.json", {"manual": True})
             path = config / "room-plan.json"
             maze.save_room_plans(path, {"Other": maze.SavedRoomPlan([[]])}, "Other")
             maze.run_gui()
+            self.assertEqual(prompt.call_count, 1)  # Only the initial choice of plan.
             self.assertEqual(len(states), 7)
             self.assertEqual(states[0], states[1])
             self.assertEqual(states[4], ("First", "73", "dungeon", 2))
@@ -1066,6 +1111,53 @@ class GuiSettingsTests(unittest.TestCase):
             self.assertEqual(plans[selected].seed, 81)
             self.assertEqual(plans[selected].floors.auto_yards, [])
             self.assertFalse(plans[selected].floors.treasury)
+
+    def test_close_editor_keeps_edits_until_save_succeeds(self):
+        _, Gtk = self.gui_modules()
+        root = Gtk.Window()
+        self.addCleanup(root.destroy)
+        save = Mock(side_effect=[OSError("Disk full"), None])
+        names = []
+
+        def close(dialog):
+            title = next(w for w in self.widgets(dialog.get_content_area()) if isinstance(w, Gtk.Entry))
+            if not names:
+                title.set_text("Draft")
+            names.append(title.get_text())
+            return Gtk.ResponseType.DELETE_EVENT
+
+        choices = [Gtk.ResponseType.CANCEL, Gtk.ResponseType.DELETE_EVENT,
+                   Gtk.ResponseType.ACCEPT, Gtk.ResponseType.ACCEPT]
+        with patch.object(Gtk.Window, "show_all"), patch.object(Gtk.Dialog, "run", close), \
+                patch.object(Gtk.MessageDialog, "run", side_effect=choices):
+            maze.edit_room_plan(Gtk, root, maze.empty_room_plan(), "Original", "42", None, save,
+                                import_plan=Mock(), export_plan=Mock())
+        self.assertEqual(names, ["Draft"] * 4)
+        self.assertEqual([call.args[0] for call in save.call_args_list], ["Draft", "Draft"])
+
+    def test_close_editor_prompts_only_for_unsaved_plans_or_changes(self):
+        _, Gtk = self.gui_modules()
+        root = Gtk.Window()
+        self.addCleanup(root.destroy)
+        save = Mock()
+
+        def edit(dialog):
+            buttons = [w for w in self.widgets(dialog) if isinstance(w, Gtk.Button)]
+            add = next(b for b in buttons if b.get_tooltip_text() == maze.tr("Добавить этаж", "Add floor"))
+            add.clicked()
+            if undo:
+                label = maze.tr("Отменить действие", "Undo")
+                next(b for b in buttons if b.get_accessible().get_name() == label).clicked()
+            return Gtk.ResponseType.DELETE_EVENT
+
+        for new_plan, undo, prompts in ((False, True, 0), (False, False, 1), (True, True, 1)):
+            with self.subTest(new_plan=new_plan, undo=undo), patch.object(Gtk.Window, "show_all"), \
+                    patch.object(Gtk.Dialog, "run", edit), \
+                    patch.object(Gtk.MessageDialog, "run", return_value=Gtk.ResponseType.NO) as confirm:
+                maze.edit_room_plan(Gtk, root, maze.empty_room_plan(), "Plan", "42", None, save,
+                                    import_plan=Mock(), export_plan=Mock(), new_plan=new_plan)
+                self.assertEqual(confirm.call_count, prompts)
+        save.assert_not_called()
 
     def test_large_room_slider_values(self):
         with TemporaryDirectory() as folder:
@@ -1128,6 +1220,26 @@ class GuiSettingsTests(unittest.TestCase):
 
 
 class RoomPlanTests(unittest.TestCase):
+    def test_bundled_plans_remain_separate_from_personal_plans(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "room-plan.json"
+            directory = maze.PROJECT_DIR / "assets/plans"
+            personal = maze.SavedRoomPlan([[]], seed=100)
+            maze.save_room_plans(path, {"Example1": personal, "Example2": personal}, "Example2")
+            plans, selected, demos = maze._load_plan_library(path, directory)
+            self.assertEqual(selected, "Example2")
+            self.assertTrue({"★ Example1", "★ Example2"} <= demos)
+            self.assertEqual(plans["Example1"], personal)
+            maze._save_plan_library(path, plans, "★ Example1", demos)
+            self.assertEqual(set(maze.load_room_plans(path)[0]), {"Example1", "Example2"})
+            self.assertEqual(maze._load_plan_library(path, directory)[1], "★ Example1")
+            with self.assertRaises(ValueError):
+                maze._single_plan(path)
+            for invalid in ("{", '{"plans":{"bad":{"floors":[null]}}}', '{"plans":{}}'):
+                path.write_text(invalid, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    maze._single_plan(path)
+
     def test_editable_floor_expands_independent_rooms_and_monsters(self):
         attacks = ["poison", "weakness"]
         rows = [("library", (5, 7), 2, [("witch", 2, attacks, "iron")]),

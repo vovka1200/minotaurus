@@ -15,7 +15,7 @@ from gi.repository import GdkPixbuf, Gtk
 import minotaurus
 
 assert Gtk.init_check()[0]
-assert GdkPixbuf.Pixbuf.new_from_file("logo.svg").get_width() > 0
+assert GdkPixbuf.Pixbuf.new_from_file("assets/logo.svg").get_width() > 0
 command = [str(Path(sys.executable).with_name("pythonw.exe")),
            str(Path("minotaurus.py").resolve()), "--gui-progress", "--seed", "42", "--floors", "1"]
 process, staging = minotaurus._start_gui_build(command)

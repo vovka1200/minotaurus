@@ -117,7 +117,7 @@ if __name__ == "__main__" and len(sys.argv) == 1:
     localization.configure_gui_language()
 
 # --- Настройки ---------------------------------------------------------------
-VERSION = "0.15"                # версия генератора (выводится в чат Minecraft)
+VERSION = "0.16"                # версия генератора (выводится в чат Minecraft)
 MC_VERSION = "26.4.1"            # версия Minecraft Java, под которую собирается датапак
 NAMESPACE = "minotaurus"         # пространство имён датапака
 FUNCTION_NAME = "maze"           # команда в игре: /function minotaurus:maze
@@ -10386,11 +10386,9 @@ def _link_nearby_yards(ports, blocked, short_links):
     """Try a straight where two facing junctions would overlap or touch."""
     yards = [openings for room, openings in ports if room["type"] in JOINABLE_YARDS]
     parts = []
-    for left, right in combinations(yards, 2):
-        # Keep at least one external opening for the combined branch.
-        if not left or not right or len(left) + len(right) <= 2:
-            continue
-        for a, b in product(left, right):
+
+    def connect(pairs):
+        for a, b in pairs:
             distance = _straight_distance(a, b, blocked, maximum=8)
             # At four blocks one junction fits, at eight two share a wall.
             # Keep those options in case another door needs a side branch.
@@ -10402,13 +10400,27 @@ def _link_nearby_yards(ports, blocked, short_links):
             blocked.update(_around(part["footprint"], 1))
             if alternative:
                 short_links.append((a["cell"], b["cell"]))
+            return a, b
+
+    for left, right in combinations(yards, 2):
+        # Keep at least one external opening for the combined branch.
+        if not left or not right or len(left) + len(right) <= 2:
+            continue
+        if pair := connect(product(left, right)):
             # Carry all external doors forward together so another yard can
             # join the chain without bypassing a mandatory maze.
+            a, b = pair
             left.remove(a)
             right.remove(b)
             right.extend(left)
             left.clear()
-            break
+
+    # A ring of yards can face the same fountain on both sides. Close
+    # short gaps within the group while preserving a way out to the floor.
+    for openings in yards:
+        while len(openings) > 2 and (pair := connect(combinations(openings, 2))):
+            for door in pair:
+                openings.remove(door)
     return parts
 
 
@@ -10551,7 +10563,30 @@ def _fixed_connections(rooms, reserved, doors, level):
     return groups, pairs
 
 
-def _fixed_sections(sections, network, free, split):
+def _yard_connections(ports, groups, pairs, free):
+    """Count paths through courtyards and their attached corridors as already connected."""
+    groups = groups.copy()
+    for room, openings in ports:
+        if room["type"] not in JOINABLE_YARDS or len(openings) < 2:
+            continue
+        # Direct joins and short links have already pooled the yard's doors.
+        # A locked corridor touching any of them extends the same network.
+        attached = {groups[pairs[id(d)]] for d in openings if id(d) in pairs}
+        group = min(attached, default=len(groups))
+        if len(attached) > 1:
+            for old in sorted(attached - {group}):
+                free[group].extend(free.pop(old, []))
+            groups = {key: group if g in attached else g for key, g in groups.items()}
+        key = room["design_key"]
+        groups[key] = group
+        for door in openings:
+            if id(door) not in pairs:
+                free[group].append(door)
+                pairs[id(door)] = key
+    return groups, pairs
+
+
+def _fixed_sections(sections, network, free, split, *, pair_locked=False):
     """Connect each locked component within one leg of the mandatory maze route."""
     groups, pairs = network
     targets = {}
@@ -10594,8 +10629,10 @@ def _fixed_sections(sections, network, free, split):
                 raise _NoPassage((), detail=tr(
                     "Все проходы закреплённого коридора заняты. Откройте ещё один для остальных комнат.",
                     "All locked corridor openings are occupied. Open another for the remaining rooms."))
-        # Two pinned sections may have a short straight link between them.
-        # Reserve it separately so the router needn't join it to a third door.
+        # Reserve links between separate components before routing branches.
+        # Pairing even offset doors lets a locked corridor carry the route
+        # between two landings without a parallel path around it. Never use
+        # the last two openings if other components still need a connection.
         groups_left = [free[g].copy() for g in sorted(components)]
         while split and len(groups_left) > 1:
             links = ((distance(a, b), i, j, a, b)
@@ -10603,9 +10640,9 @@ def _fixed_sections(sections, network, free, split):
                      for j, right in enumerate(groups_left) if j > i
                      and (len(left)+len(right) > 2 or (len(groups_left) == 2 and not other))
                      for a in left for b in right
-                     if a["dir"] == OPPOSITE_DIRECTIONS[b["dir"]]
-                     and distance(a, b) > CORRIDOR_MIN_LENGTH
-                     and _advance(a["cell"], a["dir"], distance(a, b)) == b["cell"])
+                     if pair_locked or (a["dir"] == OPPOSITE_DIRECTIONS[b["dir"]]
+                                        and distance(a, b) > CORRIDOR_MIN_LENGTH
+                                        and _advance(a["cell"], a["dir"], distance(a, b)) == b["cell"]))
             link = min(links, key=lambda l: l[0], default=None)
             if link is None:
                 break
@@ -10721,7 +10758,7 @@ def _hall_options(door, solid, reserved, obstacles, landings=None):
 
 def _design_corridors(rooms, inputs, rng, bend_chance, clearance, level, halls=None, reverse=False,
                       from_exit=False, short_links=None, search_limit=None, network=None, split=False, start=0,
-                      via_yards=False):
+                      via_yards=False, pair_locked=False):
     solid, reserved, doors, obstacles = inputs
     solid = solid.copy()
     choices = iter(halls) if halls is not None else None
@@ -10803,7 +10840,15 @@ def _design_corridors(rooms, inputs, rng, bend_chance, clearance, level, halls=N
                     key, mate = attached[port["cell"]]
                     pairs[id(port)] = key
                     free[groups[key]].remove(mate)
-        sections = _fixed_sections(sections, (groups, pairs), free, split)
+        network = groups, pairs
+    if via_yards and len(sections) == 1:
+        # With no mandatory maze, route separate branches to the different
+        # sides of a yard just as we do for the ends of a locked corridor.
+        groups, pairs = network or ({}, {})
+        network = _yard_connections(ports, groups, pairs, free)
+        split = True
+    if network:
+        sections = _fixed_sections(sections, network, free, split, pair_locked=pair_locked)
     hall_ends = {d["cell"] for part in parts if part["type"] == CORRIDOR4_FUNCTION_NAME
                  for d in part["doors"][:2] if d["used"]}
     for i, section in enumerate(sections):
@@ -10845,6 +10890,7 @@ def _best_design_corridors(rooms, bounds, level, rng=None):
     inputs = _corridor_inputs(rooms, bounds)
     doors = [door for _, _, door in inputs[2]]
     network = _fixed_connections(rooms, inputs[1], inputs[2], level)
+    multiple_groups = network and len(set(network[0].values())) > 1
     best = None
     failure = None
 
@@ -10852,21 +10898,23 @@ def _best_design_corridors(rooms, bounds, level, rng=None):
         nonlocal best, failure
         # On edited floors also try joining a branch close to a junction. Only
         # repeat the search with standard spans if a short link changed a path.
+        if multiple_groups and rng is None:
+            try_spans(chance, clearance, halls, reverse, from_exit, search_limit, True, pair_locked=True)
         for split in ((True, False) if network else (False,)):
             try_spans(chance, clearance, halls, reverse, from_exit, search_limit, split)
 
-    def try_spans(chance, clearance, halls, reverse, from_exit, search_limit, split):
+    def try_spans(chance, clearance, halls, reverse, from_exit, search_limit, split, *, pair_locked=False):
         nonlocal best, failure
         for short_links in (([], None) if rng is None else (None,)):
             _check_move_time()
             try:
                 parts = _design_corridors(rooms, inputs, rng, chance, clearance, level, halls, reverse,
-                                          from_exit, short_links, search_limit, network, split)
+                                          from_exit, short_links, search_limit, network, split, pair_locked=pair_locked)
             except _NoPassage as error:
                 if not search_limit and not short_links and not chance and clearance == 3 and failure is None:
                     failure = error.cells, error.detail
             else:
-                score = _corridor_score(parts)
+                score = _route_score(parts) if multiple_groups else _corridor_score(parts)
                 if best is None or score < best[0]:
                     best = score, parts, halls
             if not short_links:
@@ -11034,6 +11082,7 @@ def _valid_route(route):
             and all(type(n) is int and n >= 0 for n in route["halls"])
             and type(route.get("start")) is int and route["start"] >= 0
             and type(route.get("via_yards", False)) is bool
+            and type(route.get("pair_locked", False)) is bool
             and type(route.get("clearance")) is int and route["clearance"] in (3, 5, 6)
             and all(type(route.get(key)) is bool for key in
                     ("reverse", "from_exit", "short", "split", "refit")))
@@ -11056,7 +11105,7 @@ def _try_route(setup, level, route):
     return _design_corridors(work, inputs, None, 0, route["clearance"], level, halls,
                              route["reverse"], route["from_exit"], [] if route["short"] else None,
                              4096, network, route["split"], start=route["start"],
-                             via_yards=route.get("via_yards", False))
+                             via_yards=route.get("via_yards", False), pair_locked=route.get("pair_locked", False))
 
 
 def _restore_route(plan, level, rooms, bounds, seed, color, dungeon):
@@ -11105,7 +11154,9 @@ def _route_trials(setup, refit):
     work, inputs, network, options = setup
     directions = (False, True) if any("maze_entry" in r for r in work) else (False,)
     splits = (True, False) if network else (False,)
-    through_yard = len(directions) > 1 and any(r["type"] in JOINABLE_YARDS for r in work)
+    multiple_groups = network and len(set(network[0].values())) > 1
+    yard_doors = [r.get("yard_group", r["design_key"]) for r, _, _ in inputs[2] if r["type"] in JOINABLE_YARDS]
+    through_yard = len(yard_doors) > len(set(yard_doors))
     # Explore both ends of each hall before varying several lengths at once.
     choices = [range(len(group)) for group in options]
     first = (0,) * len(options)
@@ -11117,7 +11168,9 @@ def _route_trials(setup, refit):
                 for reverse, from_exit, split, short in product((False, True), directions, splits, (True, False)):
                     trial = dict(halls=list(halls), clearance=clearance, start=start, reverse=reverse,
                                  from_exit=from_exit, short=short, split=split, refit=refit)
-                    if through_yard and short:
+                    if split and multiple_groups:
+                        yield dict(trial, pair_locked=True)
+                    if through_yard and short and (len(directions) > 1 or split or not network):
                         yield dict(trial, via_yards=True)
                     yield trial
 
@@ -15378,7 +15431,7 @@ def _window_header(root, ui):
     header = Gtk.HeaderBar(title="Minotaurus", subtitle=f"Minecraft Java {MC_VERSION}",
                            show_close_button=True)
     try:
-        path = Path(__file__).with_name("logo.svg")
+        path = PROJECT_DIR / "assets/logo.svg"
         logo = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 112, 112, True)
     except GLib.Error:
         logo = None
@@ -15409,8 +15462,11 @@ def _window_header(root, ui):
                 "Наведите указатель на значок, чтобы увидеть название кнопки.\n\n"
                 "Две кнопки справа от экспорта отменяют (Ctrl+Z) и повторяют (Ctrl+Shift+Z или Ctrl+Y) "
                 "изменения на главной панели. Она помнит до 100 шагов отдельно от редактора плана. "
-                "Сохранение или удаление плана очищает историю настроек.\n\n"
-                "В режиме «План» выберите план из списка. Нажмите «+», чтобы создать пустой план "
+                "Сохранение, импорт или удаление плана очищают историю настроек.\n\n"
+                "В режиме «План» выберите свой план или один из примеров со звездой (Example1, Example2, Example3). "
+                "При сохранении примера создаётся личная копия. Удалить можно только личные планы. "
+                "Под списком и на панели редактора можно импортировать и экспортировать один план в формате JSON. Импорт добавляет новый "
+                "план, экспорт из редактора включает текущие правки. Нажмите «+», чтобы создать пустой план "
                 "или план по текущим настройкам режима «Случайно». В пустом плане дверь спальни находится посередине "
                 "прямого коридора между входом и выходом. Карандаш открывает редактор, "
                 "корзина удаляет план. В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт"
@@ -15425,8 +15481,11 @@ def _window_header(root, ui):
                 "Hover over an icon to see its name.\n\n"
                 "Use Undo (Ctrl+Z) and Redo (Ctrl+Shift+Z or Ctrl+Y) to the right of Export to ZIP to step through the last "
                 "100 changes on the main panel. This history is separate from the plan editor and clears "
-                "when you save or delete a plan.\n\n"
-                "Choose Plan to use a saved layout. Click + to start with an empty plan or use the current "
+                "when you save, import or delete a plan.\n\n"
+                "In Plan mode, choose your own layout or a starred demo (Example1, Example2, Example3). "
+                "Saving a demo creates a personal copy. You can delete only personal plans. "
+                "Import or export one plan per JSON file below the list or on the editor toolbar. Import adds a new plan. "
+                "Export from the editor includes current edits. Click + to start with an empty plan or use the current "
                 "Random mode settings. In an empty plan, a bedroom opens halfway along the straight corridor between the entrance and exit. "
                 "Use the pencil to edit a plan or the trash icon "
                 "to delete it. In Random mode choose the floor count and minimum number of rooms ({0}–{1}, "
@@ -15439,7 +15498,8 @@ def _window_header(root, ui):
             (tr("Конструктор этажа", "Floor editor"), tr(
                 "На верхней панели задайте название, сид, тип и оформление плана. "
                 "«Сохранить» записывает план. «Отмена» сбрасывает правки с момента открытия или последнего сохранения. "
-                "Обе кнопки оставляют редактор открытым. Чтобы закрыть его, нажмите крестик.\n\n"
+                "Обе кнопки оставляют редактор открытым. При закрытии окна редактор предложит сохранить "
+                "новый план или несохранённые изменения.\n\n"
                 "На панели над деревом первые четыре кнопки добавляют этаж, комнату, лестницу и монстра. "
                 "Наведите указатель на значок, чтобы увидеть название команды.\n\n"
                 "Нажмите Ctrl+Z, чтобы отменить действие, или Ctrl+Shift+Z либо Ctrl+Y, чтобы его повторить. "
@@ -15499,7 +15559,8 @@ def _window_header(root, ui):
                 "Для всего плана выберите «Оптимизировать все этажи» в меню рядом. "
                 "Окно прогресса показывает текущий этаж и время поиска. На каждый этаж отводится до {1} с. "
                 "Комнаты, лестницы, их проходы и закреплённые секции остаются на месте. "
-                "Чтобы убрать петлю, редактор может проложить путь к лабиринту через соединённые дворы. "
+                "Редактор сначала пробует соединить ближайшие проходы закреплённых коридоров. "
+                "Он может убрать обход, если через эти коридоры или дворы уже есть путь. "
                 "«Отмена» останавливает весь поиск без изменений. Ctrl+Z отменяет готовый результат целиком. "
                 "Если поле сида пустое, при улучшении редактор впишет сид превью. Сохраните план, чтобы повторить маршрут при генерации. "
                 "Подведите комнату по прямому "
@@ -15520,7 +15581,8 @@ def _window_header(root, ui):
                 "выберите «Добавить комнату» → «Сокровищница».",
                 "Set the plan name, seed, structure and appearance on the top toolbar. "
                 "Save writes the plan to disk. Cancel discards changes since you opened or last saved the plan. "
-                "Both buttons keep the editor open. Click the window’s close button to exit the editor.\n\n"
+                "Both buttons keep the editor open. When you close the window, the editor asks whether to save "
+                "a new plan or unsaved changes.\n\n"
                 "The first four buttons above the tree add a floor, room, staircase or mob. "
                 "Hover over an icon to see its command name.\n\n"
                 "Use Undo (Ctrl+Z) and Redo (Ctrl+Shift+Z or Ctrl+Y) above the tree to step through up to 100 edits, "
@@ -15579,7 +15641,8 @@ def _window_header(root, ui):
                 "For the whole plan, choose Optimize all floors from the adjacent menu. "
                 "The progress window shows the current floor and elapsed search time, up to {1} seconds per floor. "
                 "Rooms, stairs, their openings and locked sections stay in place. "
-                "The editor can route the path to a maze through joined courtyards to remove a loop. "
+                "The editor first tries to connect the nearest openings of locked corridors. "
+                "It can remove a detour if a path already runs through those corridors or courtyards. "
                 "Cancel discards the entire search. Ctrl+Z undoes the completed optimization in one step. "
                 "If the seed field is blank, the editor fills in the preview seed when it finds an improvement. "
                 "Save the plan to reproduce the route when building. "
@@ -16212,7 +16275,7 @@ class SavedRoomPlan:
         return "" if self.seed is None else str(self.seed)
 
 
-def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
+def _read_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -16283,7 +16346,11 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
                             and abs(camera[1]) <= math.pi/2 and (len(camera) == 2 or camera[4] >= 0.25)):
                         floors.cameras[level] = tuple(camera)
         plans[name] = SavedRoomPlan(floors, seed, expansion=expansion, **appearance)
-    selected = data.get("selected")
+    return plans, data.get("selected")
+
+
+def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
+    plans, selected = _read_room_plans(path)
     return plans, selected if selected in plans else next(iter(plans), None)
 
 
@@ -16302,6 +16369,75 @@ def save_room_plans(path: Path, plans: dict[str, SavedRoomPlan], selected: str |
                 fields["saved_positions"] = plan.floors.saved_positions
         data["plans"][name] = fields
     _save_config(path, data)
+
+
+def _free_plan_name(name, plans):
+    candidate = name
+    number = 2
+    while candidate in plans:
+        candidate = f"{name} ({number})"
+        number += 1
+    return candidate
+
+
+def _single_plan(path):
+    try:
+        plans, _ = load_room_plans(path)
+        if len(plans) != 1:
+            raise ValueError(tr("В файле должен быть один план", "Expected one plan per file"))
+        name, plan = next(iter(plans.items()))
+        if "\0" in name:
+            raise ValueError(tr("Неверное название плана", "Invalid plan name"))
+        return name.strip(), plan
+    except (TypeError, KeyError, IndexError, AttributeError, OverflowError, RecursionError) as error:
+        raise ValueError(tr("Неверный формат плана", "Invalid plan format")) from error
+
+
+def _load_plan_library(path, directory):
+    plans, selected = _read_room_plans(path)
+    demos = set()
+    for source in sorted(directory.glob("*.json")):
+        try:
+            _, plan = _single_plan(source)
+        except (OSError, ValueError) as error:
+            print(f"{source}: {error}", file=sys.stderr)
+            continue
+        name = _free_plan_name(f"★ {source.stem}", plans)
+        demos.add(name)
+        plans[name] = plan
+    return plans, selected if selected in plans else next(iter(plans), None), demos
+
+
+def _save_plan_library(path, plans, selected, demos):
+    save_room_plans(path, {k: v for k, v in plans.items() if k not in demos}, selected)
+
+
+def _choose_plan_file(Gtk, parent, name=None):
+    saving = name is not None
+    dialog = Gtk.FileChooserNative.new(
+        tr("Экспорт плана", "Export plan") if saving else tr("Импорт плана", "Import plan"), parent,
+        Gtk.FileChooserAction.SAVE if saving else Gtk.FileChooserAction.OPEN,
+        tr("Сохранить", "Save") if saving else tr("Открыть", "Open"), tr("Отмена", "Cancel"),
+    )
+    files = Gtk.FileFilter()
+    files.set_name("JSON")
+    files.add_pattern("*.[jJ][sS][oO][nN]")
+    dialog.add_filter(files)
+    if saving:
+        dialog.set_current_name("".join("_" if c in '<>:"/\\|?*' else c for c in name) + ".json")
+    try:
+        if dialog.run() != Gtk.ResponseType.ACCEPT or not (filename := dialog.get_filename()):
+            return None
+    finally:
+        dialog.destroy()
+    if saving and not filename.lower().endswith(".json"):
+        filename += ".json"
+    path = Path(filename)
+    if saving and path.exists() and not _confirm_action(
+        Gtk, parent, tr("Заменить файл?", "Replace file?"), str(path), tr("Заменить", "Replace")
+    ):
+        return None
+    return path
 
 
 def _save_config(path: Path, data: dict) -> None:
@@ -16942,6 +17078,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         dialog.set_sensitive(False)
         prevent_close = dialog.connect("delete-event", lambda *_: True)
         try:
+            view.wait_for_move_frame()
             with ThreadPoolExecutor(max_workers=1) as worker:
                 result = worker.submit(copy_context().run, action, *args)
                 result.add_done_callback(lambda _: GLib.idle_add(loop.quit, priority=GLib.PRIORITY_DEFAULT))
@@ -17049,20 +17186,19 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             view.flash_conflict(cells)
 
     def calculate_move(plan, *, level=None):
-        # Prepare the preview before changing the displayed plan or recording undo.
-        token = _move_deadline.set(monotonic() + MOVE_TIMEOUT_SECONDS)
-        try:
-            return run_calculation(prepare_edit, plan, shown if level is None else level,
-                                   number(), _appearance_values(selectors))
-        finally:
-            _move_deadline.reset(token)
+        return run_calculation(prepare_edit, plan, shown if level is None else level,
+                               number(), _appearance_values(selectors))
 
     def prepare_edit(plan, level, value, settings):
-        plans = _editor_geometry(plan, value, settings)
-        _check_move_time()
-        prepared = _editor_report(level, plans, value, settings)
-        _check_move_time()
-        return plans, prepared
+        token = _move_deadline.set(monotonic() + MOVE_TIMEOUT_SECONDS)
+        try:
+            plans = _editor_geometry(plan, value, settings)
+            _check_move_time()
+            prepared = _editor_report(level, plans, value, settings)
+            _check_move_time()
+            return plans, prepared
+        finally:
+            _move_deadline.reset(token)
 
     def cancel_slow_edit(level=None):
         notify(tr("Пересчёт этажа {0} занял больше {1} с. Изменение отменено. План остался прежним. "
@@ -17197,7 +17333,8 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         if face or (key[1] in ("entrance", "exit") and point is None):
             set_facing(*key, face)
         try:
-            layout, prepared = calculate_move(read())
+            with view.preview_move(key, point if face is None else None):
+                layout, prepared = calculate_move(read())
         except _MoveTimeout:
             set_position(*key, old)
             set_facing(*key, old_face)
@@ -17283,7 +17420,8 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             plan = read()
             plan.positions[key[0]][key[1]] = point
             try:
-                plans, (report, _) = calculate_move(plan)
+                with view.preview_move(key, point):
+                    plans, (report, _) = calculate_move(plan)
             except _MoveTimeout:
                 cancel_slow_move(key, point)
                 return False
@@ -17326,6 +17464,8 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
     column.set_attributes(menu_arrow, visible=4, sensitive=6)
     value_cell = Gtk.CellRendererText(ypad=5, xpad=4, xalign=1)
     column.pack_end(value_cell, False)
+    # Keep sizes and arrows aligned when the position icons are hidden.
+    column.get_area().cell_set_property(value_cell, "align", True)
     column.set_attributes(value_cell, text=2, visible=4)
     tree.append_column(column)
     tree.set_tooltip_column(3)
@@ -18525,7 +18665,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         combo.connect("changed", changed)
     pane.connect("destroy", close_editor)
     rebuild(current)
-    return pane, validate, reset_plan
+    return pane, validate, reset_plan, editor_state
 
 
 def _plan_toolbar(Gtk, dialog, title, seed, appearance):
@@ -18541,6 +18681,8 @@ def _plan_toolbar(Gtk, dialog, title, seed, appearance):
     for label, icon, response in (
         (tr("Сохранить", "Save"), "document-save-symbolic", Gtk.ResponseType.ACCEPT),
         (tr("Отмена", "Cancel"), "object-rotate-left-symbolic", Gtk.ResponseType.CANCEL),
+        (tr("Импорт плана", "Import plan"), "document-open-symbolic", Gtk.ResponseType.APPLY),
+        (tr("Экспорт плана", "Export plan"), "document-save-as-symbolic", Gtk.ResponseType.YES),
     ):
         button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
         button.connect("size-allocate", square_button)
@@ -18556,7 +18698,24 @@ def _plan_toolbar(Gtk, dialog, title, seed, appearance):
     return toolbar, selectors
 
 
-def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_settings=None):
+def _confirm_plan_close(Gtk, parent):
+    dialog = Gtk.MessageDialog(
+        transient_for=parent, modal=True, destroy_with_parent=True,
+        message_type=Gtk.MessageType.QUESTION,
+        text=tr("Сохранить план перед закрытием?", "Save the plan before closing?"),
+    )
+    dialog.add_button(tr("Закрыть без сохранения", "Close without saving"), Gtk.ResponseType.NO)
+    dialog.add_button(tr("Продолжить редактирование", "Keep editing"), Gtk.ResponseType.CANCEL)
+    dialog.add_button(tr("Сохранить", "Save"), Gtk.ResponseType.ACCEPT)
+    dialog.set_default_response(Gtk.ResponseType.ACCEPT)
+    try:
+        return dialog.run()
+    finally:
+        dialog.destroy()
+
+
+def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_settings=None,
+                   *, import_plan, export_plan, new_plan=False):
     from gi.repository import Gdk
 
     dialog = Gtk.Dialog(title=tr("План комнат и дворов", "Room and courtyard plan"), transient_for=root, modal=True,
@@ -18598,19 +18757,45 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
     overlay = Gtk.Overlay()
     body.pack_start(overlay, True, True, 0)
     notify = _plan_notifications(Gtk, overlay)
-    columns, read_plan, restore_plan = _plan_columns(Gtk, dialog, plan, title, plan_seed, selectors, notify,
-                                                    preview_settings)
+    columns, read_plan, restore_plan, editor_state = _plan_columns(
+        Gtk, dialog, plan, title, plan_seed, selectors, notify, preview_settings)
     overlay.add(columns)
     _fit_window(dialog, 1180, 720)
     dialog.show_all()
     try:
         appearance = _appearance_values(selectors)
+        saved_state = None if new_plan else copy.deepcopy(editor_state())
         while True:
             response = dialog.run()
+            closing = response == Gtk.ResponseType.DELETE_EVENT
+            if closing:
+                if editor_state() == saved_state:
+                    break
+                response = _confirm_plan_close(Gtk, dialog)
+                if response == Gtk.ResponseType.NO:
+                    break
+                if response != Gtk.ResponseType.ACCEPT:
+                    continue
             if response == Gtk.ResponseType.CANCEL:
                 restore_plan(plan, name, seed_text, appearance)
+                if saved_state is not None:
+                    saved_state = copy.deepcopy(editor_state())
                 continue
-            if response != Gtk.ResponseType.ACCEPT:
+            if response == Gtk.ResponseType.APPLY:
+                try:
+                    imported = import_plan(dialog)
+                except (ValueError, OSError) as error:
+                    notify(str(error))
+                    continue
+                if imported:
+                    name, saved = imported
+                    plan, seed_text = saved.floors, saved.seed_text
+                    appearance = {key: getattr(saved, key) for key in APPEARANCE_FIELDS}
+                    restore_plan(plan, name, seed_text, appearance)
+                    saved_state = copy.deepcopy(editor_state())
+                    notify(tr("План импортирован", "Plan imported"), success=True)
+                continue
+            if response not in (Gtk.ResponseType.ACCEPT, Gtk.ResponseType.YES):
                 break
             try:
                 result = read_plan()
@@ -18619,11 +18804,18 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
                 values = _appearance_values(selectors)
                 saved = SavedRoomPlan(result, number, **values)
                 new_name = title.get_text().strip()
+                if response == Gtk.ResponseType.YES:
+                    if export_plan(dialog, new_name, saved):
+                        notify(tr("План экспортирован", "Plan exported"), success=True)
+                    continue
                 save(new_name, saved)
             except (ValueError, OSError) as error:
                 notify(str(error))
             else:
+                if closing:
+                    break
                 name, plan, seed_text, appearance = new_name, result, saved.seed_text, values
+                saved_state = copy.deepcopy(editor_state())
                 notify(tr("План сохранён", "Plan saved"), success=True)
     finally:
         dialog.destroy()
@@ -18846,10 +19038,12 @@ def run_gui() -> None:
     dimensions.add(floor_row)
     dimensions.add(rooms_row)
     panel.attach(dimensions, 0, 4, 2, 1)
-    plan_bar = Gtk.Box(spacing=4)
+    plan_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
     plan_field, selector = _labeled_combo(Gtk, Text("План", "Plan"), ui)
     ui.name(selector, Text("Выбор плана", "Select plan"))
     plan_bar.add(plan_field)
+    plan_buttons = Gtk.Box(homogeneous=True, spacing=4)
+    plan_bar.add(plan_buttons)
 
     def icon_button(bar, icon, label, *, sensitive=True):
         button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
@@ -18859,9 +19053,11 @@ def run_gui() -> None:
         bar.add(button)
         return button
 
-    edit = icon_button(plan_bar, "document-edit-symbolic", Text("Редактировать план", "Edit plan"))
-    create = icon_button(plan_bar, "list-add-symbolic", Text("Создать план", "Create plan"))
-    delete = icon_button(plan_bar, "user-trash-symbolic", Text("Удалить план", "Delete plan"))
+    edit = icon_button(plan_buttons, "document-edit-symbolic", Text("Редактировать план", "Edit plan"))
+    create = icon_button(plan_buttons, "list-add-symbolic", Text("Создать план", "Create plan"))
+    delete = icon_button(plan_buttons, "user-trash-symbolic", Text("Удалить план", "Delete plan"))
+    import_button = icon_button(plan_buttons, "document-open-symbolic", Text("Импорт плана", "Import plan"))
+    export_button = icon_button(plan_buttons, "document-save-as-symbolic", Text("Экспорт плана", "Export plan"))
     plan_summary = Gtk.Label(xalign=0)
     panel.attach(plan_bar, 0, 4, 2, 1)
     panel.attach(plan_summary, 0, 5, 2, 1)
@@ -19019,16 +19215,58 @@ def run_gui() -> None:
             else:
                 selector.set_active_id(selected)
         plan_field.set_sensitive(bool(plans))
-        delete.set_sensitive(bool(plans))
+        delete.set_sensitive(selected is not None and selected not in demos)
+        export_button.set_sensitive(selected is not None)
         room_plan = None
         change_mode()
+
+    def import_plan(parent):
+        nonlocal selected
+        path = _choose_plan_file(Gtk, parent)
+        if not path:
+            return None
+        name, saved = _single_plan(path)
+        if parent is not root and not _confirm_action(
+            Gtk, parent, tr("Открыть импортированный план?", "Open imported plan?"),
+            tr("Несохранённые изменения текущего плана будут потеряны.",
+               "Unsaved changes to the current plan will be lost."), tr("Открыть", "Open")
+        ):
+            return None
+        name = _free_plan_name(name, plans)
+        _save_plan_library(plan_path, {**plans, name: saved}, name, demos)
+        plans[name] = saved
+        selected = name
+        refresh_plans()
+        history.reset()
+        return name, saved
+
+    def export_plan(parent, name, saved):
+        if not name:
+            raise ValueError(tr("Введите название плана", "Enter a plan name"))
+        path = _choose_plan_file(Gtk, parent, name)
+        if not path:
+            return False
+        if path.resolve() in (plan_path.resolve(), settings_path.resolve()):
+            raise ValueError(tr("Выберите другой файл", "Choose another file"))
+        save_room_plans(path, {name: saved}, name)
+        return True
+
+    def transfer_plan(button):
+        try:
+            if button is import_button:
+                if import_plan(root):
+                    show(Text("План импортирован", "Plan imported"))
+            elif export_plan(root, selected.removeprefix("★ ") if selected in demos else selected, plans[selected]):
+                show(Text("План экспортирован", "Plan exported"))
+        except (OSError, ValueError) as error:
+            show(Text("Ошибка — {0}", "Error — {0}").format(error))
 
     def select_plan(combo):
         nonlocal selected
         selected = combo.get_active_id()
         apply_plan()
         try:
-            save_room_plans(plan_path, plans, selected)
+            _save_plan_library(plan_path, plans, selected, demos)
         except OSError as error:
             show(Text("Не удалось запомнить выбор — {0}", "Could not save selection — {0}").format(error))
 
@@ -19074,7 +19312,7 @@ def run_gui() -> None:
             if original is not None and original != name:
                 del updated[original]
             updated[name] = result
-            save_room_plans(plan_path, updated, name)
+            _save_plan_library(plan_path, updated, name, demos)
             plan_structures.pop(original, None)
             plan_structures.pop(name, None)
             plans, selected = updated, name
@@ -19087,11 +19325,26 @@ def run_gui() -> None:
             show(Text("План сохранён", "Plan saved"))
 
         seed_text = plans[original].seed_text if original is not None else seed.get_text()
-        edit_room_plan(Gtk, root, plan, original or tr("План {0}", "Plan {0}").format(number), seed_text,
-                       _appearance_values(selectors), save, settings["plan_preview"])
+        name = original or tr("План {0}", "Plan {0}").format(number)
+        if original in demos:
+            name = _free_plan_name(original.removeprefix("★ "), plans)
+            original = None
+
+        def import_into_editor(parent):
+            nonlocal original
+            imported = import_plan(parent)
+            if imported:
+                original = imported[0]
+            return imported
+
+        edit_room_plan(Gtk, root, plan, name, seed_text, _appearance_values(selectors), save,
+                       settings["plan_preview"], import_plan=import_into_editor, export_plan=export_plan,
+                       new_plan=button is create or selected is None)
 
     def delete_plan(_):
         nonlocal plans, selected
+        if selected is None or selected in demos:
+            return
         dialog = Gtk.MessageDialog(
             transient_for=root, modal=True, destroy_with_parent=True,
             message_type=Gtk.MessageType.QUESTION, text=tr("Удалить план «{0}»?", "Delete plan “{0}”?").format(selected),
@@ -19105,9 +19358,9 @@ def run_gui() -> None:
             return
         updated = plans.copy()
         del updated[selected]
-        next_name = next(iter(updated), None)
+        next_name = next((key for key in updated if key not in demos), next(iter(updated), None))
         try:
-            save_room_plans(plan_path, updated, next_name)
+            _save_plan_library(plan_path, updated, next_name, demos)
         except OSError as error:
             show(Text("Не удалось удалить план — {0}", "Could not delete plan — {0}").format(error))
             return
@@ -19160,6 +19413,8 @@ def run_gui() -> None:
     edit.connect("clicked", open_editor)
     create.connect("clicked", open_editor)
     delete.connect("clicked", delete_plan)
+    import_button.connect("clicked", transfer_plan)
+    export_button.connect("clicked", transfer_plan)
 
     def update_room_limit(slider):
         maximum = gui_room_limit(int(slider.get_value()))
@@ -19443,9 +19698,9 @@ def run_gui() -> None:
     toolbar.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
     history = _EditHistory(Gtk, root, toolbar, read_settings, restore_settings, ui)
     try:
-        plans, selected = load_room_plans(plan_path)
+        plans, selected, demos = _load_plan_library(plan_path, PROJECT_DIR / "assets/plans")
     except (OSError, ValueError, TypeError) as error:
-        plans, selected = {}, None
+        plans, selected, demos = {}, None, set()
         plan_bar.set_sensitive(False)
         show(Text("Не удалось загрузить планы — {0}", "Could not load plans — {0}").format(error))
 

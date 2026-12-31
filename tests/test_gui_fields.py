@@ -84,10 +84,15 @@ class GuiFieldTests(unittest.TestCase):
             Gtk.main_iteration_do(False)
         toolbar.size_allocate(rect)
         self.assertEqual(toolbar.get_orientation(), Gtk.Orientation.HORIZONTAL)
-        save, cancel, _, fields = toolbar.get_children()
+        save, cancel, load, export, _, fields = toolbar.get_children()
         self.assertTrue(save.get_style_context().has_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION))
         self.assertFalse(cancel.get_style_context().has_class(Gtk.STYLE_CLASS_SUGGESTED_ACTION))
-        for button, label in ((save, maze.tr("Сохранить", "Save")), (cancel, maze.tr("Отмена", "Cancel"))):
+        for button, label in (
+            (save, maze.tr("Сохранить", "Save")),
+            (cancel, maze.tr("Отмена", "Cancel")),
+            (load, maze.tr("Импорт плана", "Import plan")),
+            (export, maze.tr("Экспорт плана", "Export plan")),
+        ):
             self.assertEqual(button.get_allocated_width(), button.get_allocated_height())
             self.assertEqual(button.get_allocated_height(), rect.height)
             self.assertIsNotNone(button.get_image())
@@ -95,7 +100,8 @@ class GuiFieldTests(unittest.TestCase):
             self.assertEqual(button.get_tooltip_text(), label)
             self.assertEqual(button.get_accessible().get_name(), label)
             button.clicked()
-        self.assertEqual(responses, [Gtk.ResponseType.ACCEPT, Gtk.ResponseType.CANCEL])
+        self.assertEqual(responses, [Gtk.ResponseType.ACCEPT, Gtk.ResponseType.CANCEL,
+                                     Gtk.ResponseType.APPLY, Gtk.ResponseType.YES])
         self.assertEqual(fields.get_orientation(), Gtk.Orientation.HORIZONTAL)
         self.assertEqual([field.get_child() for field in fields.get_children()],
                          [title, seed, *(selectors[key] for key in maze.APPEARANCE_FIELDS)])
