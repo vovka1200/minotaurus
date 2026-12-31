@@ -44,7 +44,7 @@ ROOM_NAMES = translated_table(lambda: {
     "treasury": tr("Сокровищница", "Treasury"),
     "barracks": tr("Казарма", "Barracks"),
     "courtyard_shooting_range": tr("Стрельбище", "Shooting range"),
-    "courtyard_training_hall": tr("Тренировочный зал", "Training hall"),
+    "courtyard_training_hall": tr("Тренировочная", "Training room"),
     "courtyard_minotaur": tr("Лабиринт Минотавра", "Minotaur’s maze"),
     "courtyard_type1": tr("Двор 1", "Courtyard 1"),
     "courtyard_type3": tr("Двор 3", "Courtyard 3"),
@@ -2784,7 +2784,7 @@ class MazeView:
                 axes.append((nx, ny, min(values)-pad, max(values)+pad))
             rooms.append(axes)
         for role, (x, y, z) in markers.items():
-            if role in ("entrance", "exit") and not self.show_solution:
+            if not self.show_solution and role.partition(":")[0] in ("entrance", "exit", "stair_entrance", "stair_exit"):
                 continue
             if self.floor_y is not None and min(self.floors, key=lambda h: abs(h+0.5-y)) != self.floor_y:
                 continue
@@ -2796,8 +2796,11 @@ class MazeView:
                 labels.append(self.draw_marker(cr, label, px, py, width, height, labels, rooms, angle))
         if self.passages and scale:
             radius = min(11, max(6, scale * 0.7)) / scale
-            for point, direction in self.selected_passages().items():
+            for point, direction in self.visible_passages().items():
                 self.draw_passage(cr, project, point, direction, radius)
+
+    def visible_passages(self):
+        return self.selected_passages()
 
     def selected_passages(self):
         # A shared doorway gets a single symbol, preferring an explicit direction.
@@ -2822,7 +2825,7 @@ class MazeView:
 
         cr.save()
         cr.new_path()
-        if role:
+        if role in ("entrance", "exit"):
             inward = role == "entrance"
             sign = -1 if inward else 1
             cr.move_to(*vertex(1.3*sign, 0))
@@ -2834,7 +2837,7 @@ class MazeView:
             cr.line_to(*vertex(1, 0))
             cr.line_to(*vertex(0, 1))
             cr.line_to(*vertex(-1, 0))
-            color = (0.1, 0.95, 1)
+            color = (0.55, 0.55, 0.55) if role == "closed" else (0.1, 0.95, 1)
         cr.close_path()
         cr.set_line_width(3.5)
         cr.set_source_rgb(1, 1, 1)

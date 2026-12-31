@@ -2384,6 +2384,22 @@ class PreviewTests(unittest.TestCase):
             view.draw_marker(cr, "stair_entrance:2", 250, 150, 500, 300)
             cr.show_text.assert_called_with(maze.tr("Выход на 3-й этаж · №2", "Exit to floor 3 · #2"))
 
+    def test_editor_stair_labels_follow_solution_toggle(self):
+        from preview.maze_preview import MazeView
+
+        view = MazeView.__new__(MazeView)
+        view.area = Mock()
+        view.area.get_allocated_width.return_value = 600
+        view.area.get_allocated_height.return_value = 400
+        view.draw_marker = Mock()
+        view.set_blocks([(0, 0, 0, 31, "stone")], {"stair_exit": (0, 0.5, 0), "stair_exit:2": (1, 0.5, 0)})
+        for enabled in (False, True, False):
+            view.show_solution = enabled
+            view.draw_labels(view.area, Mock())
+            self.assertEqual([call.args[1] for call in view.draw_marker.call_args_list],
+                             ["stair_exit:1", "stair_exit:2"] if enabled else [])
+            view.draw_marker.reset_mock()
+
     def test_floor_preview_replaces_global_exit_with_stair(self):
         from preview.maze_preview import MazeView
 
@@ -2400,8 +2416,7 @@ class PreviewTests(unittest.TestCase):
         view.draw_marker.assert_not_called()
         view.set_floor(0)
         view.draw_labels(view.area, Mock())
-        self.assertEqual([call.args[1] for call in view.draw_marker.call_args_list], ["stair_entrance"])
-        view.draw_marker.reset_mock()
+        view.draw_marker.assert_not_called()
         view.show_solution = True
         for floor in (None, 0, None):
             view.set_floor(floor)

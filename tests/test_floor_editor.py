@@ -137,6 +137,7 @@ class FloorEditorTests(unittest.TestCase):
 
     def test_passage_settings_saved_and_built(self):
         for kind, enabled in (("courtyard_type2", [2, 3]), ("courtyard_type3", [0]),
+                              (maze.TRAINING_HALL, [2, 3]), (maze.TRAINING_HALL, [0, 1, 2, 3]),
                               ("living_room", [1]), (maze.MINOTAUR_YARD, [1])):
             plan = maze.DesignedPlan([[(kind, None, 1)]], [{}], [], passages=[{"0": enabled}])
             with TemporaryDirectory() as folder:
@@ -873,6 +874,57 @@ class FloorEditorTests(unittest.TestCase):
         button(maze.tr("Удалить", "Delete")).clicked()
         self.assertEqual(read().passages, [{"0": [1]}])
         self.assertEqual(len(view.selected_passages()), 1)
+
+    def click_passage(self, view, index):
+        area = SimpleNamespace(get_allocated_width=lambda: 1000, get_allocated_height=lambda: 800)
+        project = view.plane_projection(1000, 800, view.scale(1000, 800))
+        (x, y, z), ((dx, dz, _), _) = list(view.passage_controls.items())[index]
+        u, v = project(x+dx/2, z+dz/2, y-0.5)
+        event = SimpleNamespace(button=1, type=None, x=u, y=v)
+        self.assertTrue(view.press(area, event))
+        view.release(area, event)
+        self.assertIsNone(view.dragging)
+
+    def test_training_room_four_passages(self):
+        rows = [(maze.TRAINING_HALL, None, 1)]
+        _, view, read, _ = self.editor(maze.DesignedPlan([rows], [{}], []))
+        view.select((0, "0"))
+        self.assertEqual(set(view.selected_passages().values()),
+                         {(*direction, None) for direction in maze.DIR_VECTORS.values()})
+        self.click_passage(view, 3)
+        self.click_passage(view, 2)
+        self.assertEqual(read().passages, [{"0": [0, 1]}])
+        self.assertEqual({v[-1] for v in view.selected_passages().values()}, {"entrance", "exit"})
+
+    def test_reopen_living_room_door_by_icon(self):
+        rows = [("living_room", None, 1)]
+        _, view, read, _ = self.editor(maze.DesignedPlan([rows], [{}], [], passages=[{"0": [1]}]))
+        view.select((0, "0"))
+        self.click_passage(view, 0)
+        self.assertEqual(read().passages, [{"0": [1, 0]}])
+        self.click_passage(view, 1)
+        self.assertEqual(read().passages, [{"0": [0]}])
+        self.click_passage(view, 1)
+        self.assertEqual(read().passages, [{"0": [0, 1]}])
+
+    def test_click_passage_icons(self):
+        name = "yard:courtyard_type3"
+        _, view, read, _ = self.editor(maze.DesignedPlan([[]], [{}], [name]))
+        view.select((0, name))
+        for index, expected in (
+            (0, ["closed", None, None, None]),
+            (1, ["closed", "closed", "entrance", "exit"]),
+            (2, ["closed", "closed", "closed", "entrance"]),
+            (3, ["closed", "closed", "closed", "entrance"]),
+            (0, ["exit", "closed", "closed", "entrance"]),
+            (2, [None, "closed", None, None]),
+            (1, [None, None, None, None]),
+        ):
+            self.click_passage(view, index)
+            visible = view.visible_passages()
+            self.assertEqual([visible[p][-1] for p in view.passage_controls], expected)
+            if expected[0] == "exit":
+                self.assertEqual(read().passages[0][name], [3, 0])
 
     def test_toggle_automatic_yard_passages_and_rotate(self):
         name = "yard:courtyard_type3"

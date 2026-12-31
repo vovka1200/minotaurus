@@ -165,6 +165,7 @@ DUNGEON_ROOTS = ("crimson_roots", "warped_roots")
 DUNGEON_PLANTS = (*DUNGEON_MUSHROOMS, *DUNGEON_ROOTS, "nether_sprouts")
 PASSABLE_GROUND_COVER = frozenset((None, "short_grass", "tall_grass", "firefly_bush", "nether_wart", *DUNGEON_PLANTS))
 FOUR_WAY_COURTYARDS = (COURTYARD3_FUNCTION_NAME, COURTYARD5_FUNCTION_NAME)
+PLAN_FOUR_WAY_COURTYARDS = (*FOUR_WAY_COURTYARDS, COURTYARD2_FUNCTION_NAME, TRAINING_HALL)
 COURTYARD_EXITS = ("far", "left", "right")
 CORRIDOR5_FUNCTION_NAME = "corridor_type5"  # /function minotaurus:corridor_type5
 LIBRARY_FUNCTION_NAME = "library"  # /function minotaurus:library
@@ -526,7 +527,7 @@ MAZE_COURTYARD_TYPES = {
     COURTYARD4_FUNCTION_NAME: "Двор тип 4",
     COURTYARD5_FUNCTION_NAME: "Двор тип 5",
     SHOOTING_RANGE: "Стрельбище",
-    TRAINING_HALL: "Тренировочный зал",
+    TRAINING_HALL: "Тренировочная",
     MAZE_YARD_FUNCTION_NAME: "Лабиринт 1",
     MAZE_YARD2_FUNCTION_NAME: "Лабиринт 2",
     MAZE_YARD3_FUNCTION_NAME: "Лабиринт 3",
@@ -6424,7 +6425,7 @@ def courtyard_ground_commands(
         commands.extend(shooting_range_commands(p, face, inner[0], path, interior, dungeon=dungeon))
     elif 0 not in closed:
         commands.append(f"fill {p(1, -1, 0)} {p(mid, -1, 0)} {path}")
-    if kind not in (*FOUR_WAY_COURTYARDS, COURTYARD2_FUNCTION_NAME) and 1 in closed:
+    if kind not in PLAN_FOUR_WAY_COURTYARDS and 1 in closed:
         exits = []
     sides = courtyard_sides(side)
     for exit_f, exit_r in exits:
@@ -8306,7 +8307,7 @@ ROOM_LABELS = translated_table(lambda: {
     COURTYARD4_FUNCTION_NAME: Text("Г-образный двор", "L-shaped courtyard"),
     COURTYARD5_FUNCTION_NAME: Text("Фонтан", "Fountain"),
     SHOOTING_RANGE: Text("Стрельбище", "Shooting range"),
-    TRAINING_HALL: Text("Тренировочный зал", "Training hall"),
+    TRAINING_HALL: Text("Тренировочная", "Training room"),
     MAZE_YARD_FUNCTION_NAME: Text("Двор-лабиринт тип 1", "Courtyard maze 1"),
     MAZE_YARD2_FUNCTION_NAME: Text("Двор-лабиринт тип 2", "Courtyard maze 2"),
     MAZE_YARD3_FUNCTION_NAME: Text("Двор-лабиринт тип 3", "Courtyard maze 3"),
@@ -8852,7 +8853,7 @@ def _auto_yard_keys(room_count):
 
 
 def _passage_count(kind):
-    if kind in (*FOUR_WAY_COURTYARDS, COURTYARD2_FUNCTION_NAME):
+    if kind in PLAN_FOUR_WAY_COURTYARDS:
         return 4
     if kind == "living_room" or (kind in MAZE_COURTYARD_TYPES and kind != SHOOTING_RANGE):
         return 2
@@ -9001,6 +9002,9 @@ def _design_group(entry, rng, color, pantry, final, treasury, passages=None):
         if passages is None:
             passages = [0] + [i for i, wall in enumerate(COURTYARD_EXITS, 1) if wall in side]
         side = COURTYARD_EXITS
+    elif kind == TRAINING_HALL:
+        # Keep the original seeded exit at index 1 for saved plans.
+        side = (side, *(wall for wall in COURTYARD_EXITS if wall != side))
     if kind == "living_room":
         if passages is None:
             passages = [0]
@@ -9011,8 +9015,8 @@ def _design_group(entry, rng, color, pantry, final, treasury, passages=None):
         for index, door in enumerate(room["doors"]):
             if index not in passages:
                 door["disabled"] = True
-        if kind in (*FOUR_WAY_COURTYARDS, COURTYARD2_FUNCTION_NAME):
-            room["door_side"] = tuple(wall for i, wall in enumerate(COURTYARD_EXITS, 1) if i in passages)
+        if kind in PLAN_FOUR_WAY_COURTYARDS:
+            room["door_side"] = tuple(wall for i, wall in enumerate(side, 1) if i in passages)
     group = [room]
     if kind == "kitchen":
         if pantry:
@@ -12690,6 +12694,11 @@ def _stair_markers(rooms):
     return markers
 
 
+def _door_point(door, height=0):
+    x, z = (sum(axis)/len(axis) for axis in zip(*_door_cells(door)))
+    return x, height+0.5, z
+
+
 def _preview_passages(rooms, level=None):
     """Open door centres and outward normals, grouped by type and editor selection."""
     passages = defaultdict(list)
@@ -12733,10 +12742,8 @@ def _preview_passages(rooms, level=None):
                 role = "entrance" if index == room.get("maze_entry", 0) else "exit"
             elif room.get("roof_exit") and index == 1:
                 role = "exit"
-            cells = _door_cells(door)
-            x, z = (sum(axis)/len(cells) for axis in zip(*cells))
             height = y + (room.get("rise", 0) if index == 1 else 0)
-            passage = floor, (x, height+0.5, z), DIR_VECTORS[door["dir"]], role
+            passage = floor, _door_point(door, height), DIR_VECTORS[door["dir"]], role
             passages[kind].append(passage)
             if level is not None and key is not None:
                 passages[key].append(passage)
@@ -13836,7 +13843,9 @@ def _window_header(root, ui):
                 "Если места не хватает, редактор на секунду подсветит красным мешающее помещение "
                 "или перекрытый проход. В режиме «План» можно накрыть двор верхним этажом, чтобы сделать лабиринт тёмным. "
                 "Перетащите комнату, лестницу или подпись входа и выхода. "
-                "Под деревом в разделе «Проходы» отметьте нужные двери комнаты или двора. "
+                "Щёлкните по значку прохода на плане или поставьте либо снимите флажок под деревом. "
+                "Серый ромб означает закрытый проход. Второй открытый проход становится выходом. В тренировочной доступно четыре прохода. "
+                "Если открыто три или четыре прохода, все они отмечены голубыми ромбами. "
                 "Последний проход закрыть нельзя. При повороте двери поворачиваются вместе с помещением. "
                 "Двор-лабиринт с двумя проходами нужно пройти по пути к лестнице или выходу. "
                 "Нажмите «Поменять вход и выход», чтобы пройти его в обратном направлении. "
@@ -13851,8 +13860,8 @@ def _window_header(root, ui):
                 "чтобы вернуть последнюю ручную позицию. Если её ещё нет, прицел закрепит текущее место. "
                 "У выделенной комнаты зелёный "
                 "треугольник указывает внутрь, оранжевый — наружу. Ромб означает проход в обе стороны. "
-                "Единственный проход комнаты считается входом. Подпись у лестницы показывает, "
-                "на какой этаж она ведёт. Во внутреннем виде доступны "
+                "Единственный проход комнаты считается входом. Включите «Путь решения», чтобы увидеть, "
+                "на какой этаж ведёт лестница. Во внутреннем виде доступны "
                 "освещение и подсказки для монстров, ловушек, сундуков и стоек для брони. Монстры показаны для обычной сложности. "
                 "Корзина удаляет в том числе автоматические дворы и сокровищницу. Без сокровищницы выход "
                 "сохраняется, а маяк и шахта над ним не строятся. Чтобы вернуть зал, на последнем этаже "
@@ -13884,7 +13893,9 @@ def _window_header(root, ui):
                 "the obstructing room or blocked passage flashes red for one second. "
                 "In Plan mode, cover a courtyard with the floor above to create a dark maze. "
                 "Drag a room, staircase, entrance label or exit label to pin it. "
-                "Under Passages, choose which doors of the selected room or courtyard to keep open. "
+                "Click a passage symbol on the plan or use the checkboxes under Passages. "
+                "A grey diamond marks a closed passage. The second open passage becomes the exit. The training room has four passages. "
+                "With three or four passages open, all open passages show blue diamonds. "
                 "At least one must stay open. The doors rotate with the room. "
                 "You must cross each two-door maze on the way to the stairs or the exit. "
                 "Click Swap entrance and exit to reverse the route through it. "
@@ -13898,7 +13909,7 @@ def _window_header(root, ui):
                 "never set one, the crosshair pins the current position. "
                 "Selected rooms show green triangles pointing in, orange triangles "
                 "pointing out and diamonds for two-way passages. A room’s only doorway counts as an entrance. "
-                "Each staircase label shows which floor it leads to. "
+                "Turn on Solution path to see which floor each staircase leads to. "
                 "Inside view supports lighting and tooltips for mobs, traps, "
                 "chests and armor stands. Mobs are shown at normal difficulty. You can delete automatic courtyards and the "
                 "treasury. Removing the treasury keeps the exit and omits the beacon and its shaft. "
@@ -13954,7 +13965,7 @@ def _window_header(root, ui):
                 "Выберите «Обычный», чтобы оставить стандартные параметры. Если список пуст, генератор подберёт "
                 "монстров по типу помещения. По умолчанию в кладовой появляется один зимогор с луком. В чаше "
                 "фонтана появляются 1–5 утопленников. В Тёмной крепости вместо них вокруг фонтана прыгают магмовые кубы. Чем больше чаша, тем крупнее кубы. Зомби заменяют хоглины и зоглины, зомби-жителей — брутальные пиглины, скелетов — ифриты. На стрельбище при автоматическом подборе появляются 3–5 "
-                "скелетов с луками, а в тренировочном зале — 2–5 скелетов с мечами. При автоматическом подборе в "
+                "скелетов с луками, а в тренировочной — 2–5 скелетов с мечами. При автоматическом подборе в "
                 "каждой лаборатории появляется одна ведьма, а в лабиринте Минотавра — разоритель. Остальных "
                 "участников рейда добавляют вручную.\nУ ведьмы и вызывателя можно добавить несколько атак. Для "
                 "каждого броска ведьма выбирает одно из отмеченных зелий. Удалите все атаки, чтобы вернуть "
@@ -15080,6 +15091,8 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             for i, room in enumerate(rooms):
                 if room["type"] == STAIRCASE_FUNCTION_NAME and _design_stair_base(room, dungeon) != level:
                     rooms[i] = dict(room, y=-FLOOR_HEIGHT)
+                elif room["type"] == "living_room" and len(room["doors"]) == 1:
+                    room["layout_seed"] = value, color
         return plans
 
     def anchor_key(node):
@@ -15678,7 +15691,17 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         # A pantry has its own internal door. Only external connections are editable.
         count = _passage_count(placed["type"])
         doors = placed["doors"][:count]
+        if len(doors) < count and placed["type"] == "living_room":
+            # Locate the optional double door without changing the current interior.
+            value, color = placed["layout_seed"]
+            rng = random.Random(f"{value}:{level}:{key}:living_room")
+            candidate = _design_group(room, rng, color, None, False, False, [0, 1])
+            rotated, = _transform_placements(candidate, candidate[0]["face"], placed["face"], placed["origin"])
+            doors.append(rotated["doors"][1])
+        order = room.passages if room else passages[level].get(key)
         enabled = [i for i, door in enumerate(doors) if door["used"]]
+        if order and set(order) == set(enabled):
+            enabled = order
 
         def change_passages(updated):
             nonlocal layout
@@ -15702,7 +15725,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         def toggle(check, index):
             if check.get_active() == (index in enabled):
                 return
-            updated = sorted(set(enabled) ^ {index})
+            updated = [i for i in enabled if i != index] if index in enabled else [*enabled, index]
             if updated:
                 change_passages(updated)
             else:
@@ -15721,6 +15744,12 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             if enabled == [i]:
                 check.set_sensitive(False)
                 check.set_tooltip_text(tr("Нужен хотя бы один открытый проход.", "Keep at least one passage open."))
+            if i < len(doors):
+                door = doors[i]
+                role = "closed"
+                if i in enabled:
+                    role = None if len(enabled) > 2 else ("entrance" if i == enabled[0] else "exit")
+                view.passage_controls[_door_point(door)] = (*DIR_VECTORS[door["dir"]], role), check
             check.connect("toggled", toggle, i)
             grid.attach(check, 1+i%2, i//2, 1, 1)
         if through:
@@ -15736,6 +15765,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         details.add(widget)
 
     def show_details(room):
+        view.passage_controls = {}
         for child in details.get_children():
             child.destroy()
         paste.set_sensitive(False)

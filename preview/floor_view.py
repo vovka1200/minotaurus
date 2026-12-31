@@ -36,6 +36,7 @@ class FloorView(MazeView):
     other_floors = conflict = ()
     conflict_timer = None
     background_press = None
+    passage_controls = None
     object_drag = None
     object_offset = (0, 0)
     object_targets = None
@@ -391,6 +392,21 @@ class FloorView(MazeView):
         dx, dz = self.floor_delta((u-width/2)/scale, (v-height/2)/scale)
         return cx+dx, cz+dz
 
+    def passage_at(self, area, x, y):
+        if not self.passage_controls:
+            return None
+        width, height = area.get_allocated_width(), area.get_allocated_height()
+        scale = self.scale(width, height)
+        project = self.plane_projection(width, height, scale)
+        distance = min(11, max(6, scale * 0.7)) * 1.3 + 2
+        hit = None
+        for (a, h, b), ((dx, dz, _), check) in self.passage_controls.items():
+            u, v = project(a+dx/2, b+dz/2, h-0.5)
+            delta = math.hypot(x-u, y-v)
+            if delta <= distance:
+                distance, hit = delta, check
+        return hit
+
     def press(self, area, event):
         self.background_press = None
         if event.button == 1 and self.blocks:
@@ -400,6 +416,11 @@ class FloorView(MazeView):
             if double:
                 # GTK already sent the second press as a possible drag.
                 self.dragging = self.origin = self.pressed_monster = None
+            check = self.passage_at(area, event.x, event.y)
+            if check is not None:
+                if not double and check.get_sensitive():
+                    check.clicked()
+                return True
             key = self.marker_at(event.x, event.y)
             if not double and key is None and (hit := self.object_at(event.x, event.y)):
                 point = self.plane(area, event.x, event.y)
@@ -520,6 +541,15 @@ class FloorView(MazeView):
                 self.background_press = None
                 self.select(None)
 
+    def visible_passages(self):
+        visible = self.selected_passages()
+        if self.passage_controls and not self.joined:
+            ox, oz = self.offset
+            for (x, y, z), (direction, _) in self.passage_controls.items():
+                if direction[-1] == "closed":
+                    visible[x+ox, y, z+oz] = direction
+        return visible
+
     def selected_passages(self):
         selected = super().selected_passages()
         # A joined preview already includes the doorway at its new position.
@@ -527,7 +557,10 @@ class FloorView(MazeView):
         for _, point, (dx, dz), role in self.passages.get(self.active, ()):
             x, y, z = point
             selected.pop(point, None)
-            selected[x+ox, y, z+oz] = dx, dz, role
+            direction = dx, dz, role
+            if self.passage_controls and not self.joined and point in self.passage_controls:
+                direction = self.passage_controls[point][0]
+            selected[x+ox, y, z+oz] = direction
         return selected
 
     def draw_monsters(self, cr, angles, scale, width, height):
