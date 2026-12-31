@@ -91,6 +91,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import json
 import math
 import os
@@ -102,9 +103,11 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
-from itertools import combinations, cycle
+from itertools import combinations, cycle, product
 from pathlib import Path
+from time import monotonic
 
 import localization
 from localization import Bindings, Text, tr, translated_table
@@ -165,7 +168,7 @@ DUNGEON_ROOTS = ("crimson_roots", "warped_roots")
 DUNGEON_PLANTS = (*DUNGEON_MUSHROOMS, *DUNGEON_ROOTS, "nether_sprouts")
 PASSABLE_GROUND_COVER = frozenset((None, "short_grass", "tall_grass", "firefly_bush", "nether_wart", *DUNGEON_PLANTS))
 FOUR_WAY_COURTYARDS = (COURTYARD3_FUNCTION_NAME, COURTYARD5_FUNCTION_NAME)
-PLAN_FOUR_WAY_COURTYARDS = (*FOUR_WAY_COURTYARDS, COURTYARD2_FUNCTION_NAME, TRAINING_HALL)
+COURTYARDS_WITH_SIDE_LIST = (*FOUR_WAY_COURTYARDS, COURTYARD_FUNCTION_NAME, COURTYARD2_FUNCTION_NAME, TRAINING_HALL)
 COURTYARD_EXITS = ("far", "left", "right")
 CORRIDOR5_FUNCTION_NAME = "corridor_type5"  # /function minotaurus:corridor_type5
 LIBRARY_FUNCTION_NAME = "library"  # /function minotaurus:library
@@ -207,6 +210,8 @@ MAZE_DEFAULT_FLOORS = len(SPIRAL_STAIRCASE_TYPES) + 1
 GUI_BASE_ROOM_LIMIT = 100
 # Для старта на Y=64 оставляем место под расчистку над верхним двором.
 GUI_MAX_FLOORS = 1 + (319 - 64 - COURTYARD_CLEAR_TOP) // FLOOR_HEIGHT
+MOVE_TIMEOUT_SECONDS = 5
+OPTIMIZE_FLOOR_SECONDS = 30
 LIVING_ROOM_WINDOW_CLEARANCE = 7
 BARRACKS_FUNCTION_NAME = "barracks"
 BARRACKS_WIDTH = 8
@@ -534,6 +539,7 @@ MAZE_COURTYARD_TYPES = {
     MAZE_YARD4_FUNCTION_NAME: "Лабиринт 4",
     MAZE_YARD5_FUNCTION_NAME: "Лабиринт 5 «Заросший»",
 }
+JOINABLE_YARDS = MAZE_COURTYARD_TYPES.keys() - set(ROUTE_MAZES)
 MAZE_CORRIDOR_ROOM_TYPES = (
     "corridor_type1",
     "corridor_type2",
@@ -554,6 +560,7 @@ CORRIDOR4_PAINTING_CORNER_GAP = 1  # минимум блоков от угла �
 CORRIDOR4_PAINTING_GAP = 2  # блоков между картинами
 CORRIDOR5_WIDTHS = (3, 4, 5)  # внутренняя ширина Г-образного коридора типа 5
 CORRIDOR5_LENGTHS = (6, 7, 8, 9)  # длина каждой части до угла
+PLAN_BEND_LENGTHS = range(4, 13)  # в редакторе плечи выбираются независимо
 CORRIDOR5_TURN_SIDES = ("left", "right")  # сторона поворота
 # Вазы под стенами в коридорах шире 3 блоков без двойных дверей
 # (Г-образный коридор типа 5): 0–10 штук.
@@ -1123,11 +1130,14 @@ def generate_commands(
     return generate_maze_commands(seed, face, rooms_count)
 
 
+BEDROOM_WINDOWS = {"far": (5, 0), "right": (3, 2), "left": (3, -2)}
+
+
 def bedroom_structure_commands(
     face: str = "east",
     origin: tuple[int, int] = (0, 0),
     chest_loot: tuple[str, str, int] | None = None,
-    *, interior: bool = True, torches: int = 1,
+    *, interior: bool = True, torches: int = 1, window: str | None = "far",
 ) -> list[str]:
     """Строит саму спальню: оболочку, дверь, окно и мебель.
 
@@ -1149,7 +1159,7 @@ def bedroom_structure_commands(
     if chest_loot is not None:
         weapon, food, food_count = chest_loot
         chest_comment += f" ({weapon}, {food} x{food_count}, shield, torch x{torches})"
-    return [
+    commands = [
         f"# Спальня в направлении {face} от игрока: интерьер 3x3, высота 4",
         "# Подпол, основание и стены (каменный кирпич), деревянный пол, потолок",
         f"fill {p(1, -2, -2)} {p(5, -2, 2)} minecraft:stone_bricks",
@@ -1163,11 +1173,14 @@ def bedroom_structure_commands(
         f"setblock {p(1, 1, 0)} minecraft:oak_door[half=upper,facing={door_facing},hinge=left,open=false,powered=false]",
         "# Факел снаружи справа от двери",
         f"setblock {p(0, 1, 1)} minecraft:wall_torch[facing={exit_facing}] keep",
-        "# Окно из решёток напротив двери, высотой 2 блока",
-        f"setblock {p(5, 1, 0)} minecraft:iron_bars[waterlogged=false]",
-        f"setblock {p(5, 2, 0)} minecraft:iron_bars[waterlogged=false]",
-        *([chest_comment, chest] if interior else []),
     ]
+    if window:
+        f, r = BEDROOM_WINDOWS[window]
+        commands.append("# Окно из решёток высотой 2 блока")
+        commands.extend(f"setblock {p(f, y, r)} minecraft:iron_bars[waterlogged=false]" for y in (1, 2))
+    if interior:
+        commands.extend((chest_comment, chest))
+    return commands
 
 
 def bedroom_cobweb_commands(
@@ -1209,9 +1222,9 @@ def bedroom_clock_commands(
     rng: random.Random | None = None,
     face: str = "east",
     origin: tuple[int, int] = (0, 0),
-    entity_tag: str | None = None,
+    entity_tag: str | None = None, *, right_wall=False,
 ) -> list[str]:
-    """Ставит на левой стене часы в рамке с вероятностью 0.5.
+    """Ставит на боковой стене часы в рамке с вероятностью 0.5.
 
     Рамка — сущность item_frame. Чтобы не использовать макро-функцию,
     summon выполняется в точном центре нужного блока после align xyz,
@@ -1221,10 +1234,10 @@ def bedroom_clock_commands(
     точку вызова, и Minecraft пересчитывает её block_pos и привязку к стене.
     """
     storage = f"{NAMESPACE}:{BEDROOM_FUNCTION_NAME}"
-    facing = RIGHT_DIRECTIONS[face]
+    facing = LEFT_DIRECTIONS[face] if right_wall else RIGHT_DIRECTIONS[face]
     facing_byte = FACING_BYTE_IDS[facing]
     center = rel_block_center(
-        face, 3, 2, -1, FRAME_CENTER_OFFSETS[facing], origin
+        face, 3, 2, 1 if right_wall else -1, FRAME_CENTER_OFFSETS[facing], origin
     )
     tags = f',Tags:["{entity_tag}"]' if entity_tag else ""
     summon = (
@@ -1234,7 +1247,7 @@ def bedroom_clock_commands(
         f"Facing:{facing_byte}b,"
         f'Item:{{id:"minecraft:clock",count:1}}{tags}}}'
     )
-    commands = [f"# Часы в рамке на левой стене (Facing: {facing})"]
+    commands = [f"# Часы в рамке на боковой стене (Facing: {facing})"]
     if rng is not None:
         if rng.random() < 0.5:
             commands.append(summon)
@@ -1844,7 +1857,7 @@ def corridor_structure_commands(
     length: int,
     origin: tuple[int, int] = (0, 0),
     door_side: str | None = None,
-    rng: random.Random | None = None, lava=False,
+    rng: random.Random | None = None, lava=False, *, side_doors=(),
 ) -> list[str]:
     """Строит коридор типа 1 (или типа 3 при заданной door_side).
 
@@ -1856,10 +1869,21 @@ def corridor_structure_commands(
     узких стен (1 блок шириной, 2 высотой). Если door_side задана
     ("left" или "right"), в середине соответствующей длинной стены
     делается открытый боковой проход без двери и без факела (1 блок
-    шириной, 2 высотой) — коридор типа 3.
+    шириной, 2 высотой) — коридор типа 3. Если заданы side_doors,
+    боковые проёмы берутся из плана вместо единственного центрального.
     """
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
     commands = corridor_shell_commands(face, length, origin, half_width=1, rng=rng, lava=lava)
+    if side_doors:
+        # The editor can join several branches to one straight section. Use
+        # the transformed door cells so the openings rotate with the building.
+        for direction, wall_r in ((LEFT_DIRECTIONS[face], -2), (RIGHT_DIRECTIONS[face], 2)):
+            if not any(d["dir"] == direction for d in side_doors):
+                commands += wall_openings(face, origin, 2, wall_r, length)
+        for door in side_doors:
+            x, z = door["cell"]
+            commands.extend(f"setblock ~{x} ~{y} ~{z} minecraft:air" for y in (0, 1))
+        return commands
     for side, wall_r in (("left", -2), ("right", 2)):
         if side != door_side:
             commands += wall_openings(face, origin, 2, wall_r, length)
@@ -2057,7 +2081,7 @@ def corridor_vase_commands(
 
 
 def corridor5_vase_candidates(
-    width: int, length: int, turn_side: str, lava=False
+    width: int, length: int, turn_side: str, lava=False, *, second_length=None
 ) -> list[tuple[int, int]]:
     """Клетки пола под стенами Г-образного коридора типа 5.
 
@@ -2067,7 +2091,7 @@ def corridor5_vase_candidates(
     """
     if width <= CORRIDOR_VASE_MIN_WIDTH_EXCLUSIVE:
         return []
-    g = corridor5_geometry(width, length, turn_side)
+    g = corridor5_geometry(width, length, turn_side, second_length)
 
     def rect_cells(rect: tuple[int, int, int, int]) -> set[tuple[int, int]]:
         f0, f1, r0, r1 = rect
@@ -2146,24 +2170,35 @@ def generate_corridor_commands(
 
 
 CORRIDOR2_SIZES = range(3, 8)
+# Narrow gaps with staggered doors need room along the wall, not across it.
+PLAN_JUNCTION_SIZES = [(n, n) for n in CORRIDOR2_SIZES] + [
+    (width, length) for length in (4, 5, 6) for width in range(length+1, 11)]
+MAX_JUNCTION_SPAN = max(w for w, _ in PLAN_JUNCTION_SIZES) + 1
+
+
+def _junction_positions(size, width=None):
+    """Distances from the left or near corner along the four local walls."""
+    lo, _ = library_r_extents(width or size)
+    mid = corridor_door_forward(size) - 1
+    return (1-lo, 1-lo, mid, mid)
 
 
 def corridor_type2_structure_commands(
     face: str = "east", origin: tuple[int, int] = (0, 0), size: int = 3,
-    rng: random.Random | None = None, lava=False,
+    rng: random.Random | None = None, lava=False, *, positions=None, width=None,
 ) -> list[str]:
-    """Квадратный перекрёсток с четырьмя проёмами 1×2."""
+    """Перекрёсток с четырьмя проёмами 1×2."""
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
-    lo, hi = library_r_extents(size)
+    lo, hi = library_r_extents(width or size)
     far = size + 2
-    mid = corridor_door_forward(size)
+    near, back, left, right = positions or _junction_positions(size, width)
     commands = [
-        f"# Коридор типа 2 в направлении {face}: {size}x{size}x4",
+        f"# Коридор типа 2 в направлении {face}: {width or size}x{size}x4",
         f"fill {p(1, -2, lo-1)} {p(far, 4, hi+1)} minecraft:stone_bricks",
         f"fill {p(2, -1, lo)} {p(far-1, -1, hi)} minecraft:oak_planks",
         f"fill {p(2, 0, lo)} {p(far-1, 3, hi)} minecraft:air",
     ]
-    for f, r in ((1, 0), (far, 0), (mid, lo-1), (mid, hi+1)):
+    for f, r in ((1, lo-1+near), (far, lo-1+back), (left+1, lo-1), (right+1, hi+1)):
         for y in (0, 1):
             commands.append(f"setblock {p(f, y, r)} minecraft:air")
     return commands + straight_corridor_lighting_and_trap(rng, face, origin, far - 1, (lo, hi), lava)
@@ -2173,11 +2208,11 @@ def corridor_type2_cobweb_commands(
     rng: random.Random | None = None,
     face: str = "east",
     origin: tuple[int, int] = (0, 0),
-    size: int = 3,
+    size: int = 3, *, width=None,
 ) -> list[str]:
     """Паутина на потолке вне центра."""
     storage = f"{NAMESPACE}:{CORRIDOR2_FUNCTION_NAME}"
-    lo, hi = library_r_extents(size)
+    lo, hi = library_r_extents(width or size)
     cells = [
         (fwd, right)
         for fwd in range(2, size + 2)
@@ -2365,19 +2400,21 @@ def corridor5_r_extents(width: int) -> tuple[int, int]:
 
 
 def corridor5_geometry(
-    width: int, length: int, turn_side: str
+    width: int, length: int, turn_side: str, second_length: int | None = None
 ) -> dict:
     """Геометрия Г-образного коридора типа 5 в локальных клетках (f, r).
 
     Основная часть идёт вперёд (f), повёрнутая — в сторону turn_side
-    ("left"/"right"). Обе части имеют внутреннюю ширину width и длину
-    length до угла и перекрываются угловым квадратом width x width:
+    ("left"/"right"). Обе части имеют внутреннюю ширину width и
+    перекрываются угловым квадратом width x width:
     основная часть — f=2..length+1, r=rmin..rmax; повёрнутая начинается
     в последних width клетках основной части (f=f_corner..f_far) и идёт
-    в сторону поворота на length клеток по r (включая угловой квадрат).
+    в сторону поворота на second_length клеток по r (по умолчанию length).
     Возвращает прямоугольники оболочки/интерьера, координаты выходного
     проёма, стены и клетку угла длинных стен (внешнего угла поворота).
     """
+    if second_length is None:
+        second_length = length
     rmin, rmax = corridor5_r_extents(width)
     rw_min, rw_max = rmin - 1, rmax + 1
     outer_far = length + 2
@@ -2387,7 +2424,7 @@ def corridor5_geometry(
     a_outer = (1, outer_far, rw_min, rw_max)
     a_interior = (2, f_far, rmin, rmax)
     if turn_side == "right":
-        b_far_r = rmin + length - 1
+        b_far_r = rmin + second_length - 1
         wall_r = b_far_r + 1
         b_outer = (f_corner - 1, outer_far, rmax + 1, wall_r)
         b_interior = (f_corner, f_far, rmin, b_far_r)
@@ -2396,7 +2433,7 @@ def corridor5_geometry(
         # (f_far, rmin), соседняя по двум стенам с угловым блоком.
         long_walls_corner = (f_far, rmin)
     else:
-        b_far_r = rmax - length + 1
+        b_far_r = rmax - second_length + 1
         wall_r = b_far_r - 1
         b_outer = (f_corner - 1, outer_far, wall_r, rmin - 1)
         b_interior = (f_corner, f_far, b_far_r, rmax)
@@ -2416,6 +2453,7 @@ def corridor5_geometry(
         "f_corner": f_corner,
         "f_center": f_center,
         "b_far_r": b_far_r,
+        "second_length": second_length,
         "wall_r": wall_r,
         "a_outer": a_outer,
         "a_interior": a_interior,
@@ -2432,7 +2470,7 @@ def corridor5_structure_commands(
     origin: tuple[int, int] = (0, 0),
     width: int = 3,
     turn_side: str = "right",
-    rng: random.Random | None = None, lava=False,
+    rng: random.Random | None = None, lava=False, *, second_length=None,
 ) -> list[str]:
     """Строит оболочку Г-образного коридора типа 5.
 
@@ -2441,7 +2479,8 @@ def corridor5_structure_commands(
     досок, стены и потолок из каменного кирпича, высота интерьера 4.
     Вход и выход — проёмы 1 блок шириной и 2 высотой.
     """
-    g = corridor5_geometry(width, length, turn_side)
+    g = corridor5_geometry(width, length, turn_side, second_length)
+    second_length = g["second_length"]
     p = lambda f, u, r: rel(face, f, u, r, origin)  # noqa: E731
 
     def rect(rect_tuple: tuple[int, int, int, int], u0: int, u1: int, block: str) -> str:
@@ -2484,14 +2523,14 @@ def corridor5_structure_commands(
     outer_r = g["rw_min"] if turn_side == "right" else g["rw_max"]
     first_r = min(g["long_walls_corner"][1], g["b_far_r"])
     commands += wall_openings(face, origin, 2, outer_r, length)
-    commands += wall_openings(face, origin, g["outer_far"], first_r, length, across=True)
+    commands += wall_openings(face, origin, g["outer_far"], first_r, second_length, across=True)
     # Две внутренние стены поворота имеют один общий угловой блок.
     inner_r = g["rw_max"] if turn_side == "right" else g["rw_min"]
     inner_length = length - width
     commands += wall_openings(face, origin, 2, inner_r, inner_length)
     commands += wall_openings(
         face, origin, g["f_corner"] - 1, inner_r + 1 if turn_side == "right" else g["b_far_r"],
-        inner_length - 1, across=True,
+        second_length - width - 1, across=True,
     )
     return commands + corridor_lighting_and_trap(
         rng, face, origin, length, p(exit_f, 2, g["b_far_r"]), exit_torch_facing,
@@ -2701,7 +2740,7 @@ def chiseled_bookshelf_states(slots: list[int]) -> str:
 
 
 def roll_library_layout(
-    rng: random.Random, width: int, length: int
+    rng: random.Random, width: int, length: int, *, window_walls=None
 ) -> dict:
     """Планирует внутреннее оформление библиотеки (относительные клетки)."""
     if width not in LIBRARY_SIZES or length not in LIBRARY_SIZES:
@@ -2714,6 +2753,8 @@ def roll_library_layout(
     # Окна из решёток: 0–3, по одному в центре стены (кроме стены с дверью).
     window_count = rng.randint(0, 3)
     windows = rng.sample(["far", "left", "right"], window_count)
+    if window_walls is not None:
+        windows = list(window_walls)
 
     # Книжные шкафы вдоль всех стен до потолка; не загораживают дверь и окна.
     window_spots = {
@@ -3358,7 +3399,7 @@ def _fuel_nbt(coal):
     return f'{{Items:[{chest_item_snbt("coal", coal, 1)}]}}' if coal else ""
 
 
-def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None) -> dict:
+def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None, *, window_walls=None) -> dict:
     """Планирует окна, печи, сундуки, верстаки, бочки и плиту на кухне."""
     length, width = KITCHEN_LENGTH, KITCHEN_WIDTH
     rmin, rmax = kitchen_r_extents(width)
@@ -3369,6 +3410,9 @@ def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None) -> d
     # стены с дверью).
     window_count = rng.randint(KITCHEN_WINDOW_MIN, KITCHEN_WINDOW_MAX)
     windows = rng.sample([wall for wall in KITCHEN_WALLS if wall != pantry_side], window_count)
+    # Even an enclosed kitchen needs a workbench and space for its cauldron.
+    if window_walls:
+        windows = list(window_walls)
 
     # На обоих концах каждой глухой стены ставим печи.
     # У смежных стен одна печь общая.
@@ -3487,7 +3531,7 @@ def roll_kitchen_layout(rng: random.Random, pantry_side: str | None = None) -> d
     return {
         "width": width,
         "length": length,
-        "windows": windows,
+        "windows": windows if window_walls is None else list(window_walls),
         "furnaces": furnaces,
         "fuel": _furnace_fuel(rng, furnaces),
         "chests": chests,
@@ -3827,7 +3871,7 @@ def barracks_structure_commands(
             head, facing = left, LEFT_DIRECTIONS[face]
         else:
             head, facing = right, RIGHT_DIRECTIONS[face]
-        if side == layout["window_side"]:
+        if side == layout.get("window_sides", {}).get(f, layout["window_side"]):
             wall = head + side
             commands.append(
                 f"fill {p(f, 1, wall)} {p(f, 2, wall)} minecraft:iron_bars"
@@ -4246,18 +4290,20 @@ def _yard_door_frame(p, cell, step, facing, brick):
     return commands
 
 
-def _yard_doors(p, face, exit_cell, brick, *, reverse=False):
-    f, r = exit_cell
-    if r == 0:
-        facing, step = face, (1, 0)
-    elif r < 0:
-        facing, step = LEFT_DIRECTIONS[face], (0, -1)
-    else:
-        facing, step = RIGHT_DIRECTIONS[face], (0, 1)
-    entry, inward, approach = (1, 0), face, (1, 0)
-    if reverse:
-        entry, inward, approach = exit_cell, OPPOSITE_DIRECTIONS[facing], (-step[0], -step[1])
-        exit_cell, facing, step = (1, 0), OPPOSITE_DIRECTIONS[face], (-1, 0)
+def _yard_doors(p, face, entry, exit_cell, brick):
+    def outward(cell):
+        f, r = cell
+        if f == 1:
+            return OPPOSITE_DIRECTIONS[face], (-1, 0)
+        if r == 0:
+            return face, (1, 0)
+        if r < 0:
+            return LEFT_DIRECTIONS[face], (0, -1)
+        return RIGHT_DIRECTIONS[face], (0, 1)
+
+    facing, step = outward(exit_cell)
+    back, (df, dr) = outward(entry)
+    inward, approach = OPPOSITE_DIRECTIONS[back], (-df, -dr)
     f, r = entry
     df, dr = approach
     return [
@@ -4663,7 +4709,7 @@ def roll_living_room_layout(
     width: int,
     length: int,
     flag_color: str | None = None,
-    *, allow_balcony: bool = True, require_extra_door: bool = False,
+    *, allow_balcony: bool = True, require_extra_door: bool = False, window_walls=None,
 ) -> dict:
     """Планирует окна, дверь, шкафы, свечи, горшки, рамки, флаги и картины."""
     if flag_color is None:
@@ -4674,6 +4720,8 @@ def roll_living_room_layout(
         extra_door = rng.choice(available)
         available.remove(extra_door)
     walls = rng.sample(available, rng.randint(1, len(available)))
+    if window_walls is not None:
+        walls = list(window_walls)
 
     # Свечи обычного цвета: 0–2 штуки, по 1–4 в блоке, на двух
     # центральных еловых досках стола.
@@ -4815,7 +4863,7 @@ def roll_living_room_layout(
     # даже когда на первом этаже вместо балкона остаётся окно.
     if "far" in walls:
         balcony = "far"
-    elif len(walls) > 1 or rng.random() < LIVING_ROOM_BALCONY_CHANCE:
+    elif walls and (len(walls) > 1 or rng.random() < LIVING_ROOM_BALCONY_CHANCE):
         balcony = rng.choice(walls)
     if not allow_balcony:
         balcony = None
@@ -5304,7 +5352,7 @@ def _yard_air_rectangles(f0, f1, r0, r1, limits):
 
 def courtyard_structure_commands(
     face: str, origin: tuple[int, int], length: int, width: int,
-    side: CourtyardSides, kind: str = COURTYARD_FUNCTION_NAME, *, dungeon=False, clearance=None,
+    side: CourtyardSides, kind: str = COURTYARD_FUNCTION_NAME, *, dungeon=False, clearance=None, openings=None,
 ) -> list[str]:
     def p(f, y, r):
         return rel(face, f, y, r, origin)
@@ -5325,7 +5373,9 @@ def courtyard_structure_commands(
         else:
             for a, b, c, d, top in _yard_air_rectangles(f0, f1, r0, r1, clearance):
                 commands.append(f"fill {p(a, 0, c)} {p(b, top, d)} minecraft:air")
-    for f, r in [(1, 0), *exits]:
+    if openings is None:
+        openings = [(1, 0), *exits]
+    for f, r in openings:
         commands.append(f"fill {p(f, 0, r)} {p(f, 1, r)} minecraft:air")
     if kind == MINOTAUR_YARD and not dungeon:
         return [YARD_MASONRY_START, *commands, YARD_MASONRY_END]
@@ -5504,13 +5554,14 @@ def _hedge_tree(rows, cols, entrance, exit_nodes, rng):
     return route, thresholds, branches
 
 
-def _overgrown_bushes(route, branches, corner, width, height, rng, interior):
+def _overgrown_bushes(route, branches, corner, width, height, rng, interior, *, allow_tunnels=True):
     """Заросли между узлами с проходимой в обе стороны серединой."""
-    branch = rng.choice(branches)
+    branch = rng.choice(branches) if allow_tunnels else None
+    hatch = direction = None
     jump_count = 3 * max(1, len(route) // 3)
     obstacles = rng.sample(route, min(len(route), jump_count + int(interior)))
-    tunnels = [branch]
-    if interior:
+    tunnels = [branch] if branch else []
+    if interior and allow_tunnels:
         tunnels.append(obstacles.pop())
     # Если весь основной путь занят, оставшиеся кусты ставим в ответвлениях.
     if len(obstacles) < jump_count:
@@ -5573,7 +5624,7 @@ def _yard_lichen(p, face, lawn, free, rng):
     return commands
 
 
-def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True, dungeon=False):
+def hedge_maze_commands(p, bounds, doors, rng, kind, *, face, interior=True, dungeon=False):
     f0, f1, r0, r1 = bounds
     width, thickness, height = HEDGE_MAZES[kind]
     step = width + thickness
@@ -5623,9 +5674,15 @@ def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True,
             stride = cols
         return (node, node + stride) if gap >= width else (node,)
 
-    doors = ((1, 0), exit_cell)
     main, thresholds, branches = _hedge_tree(
         rows, cols, door_nodes(*doors[0]), door_nodes(*doors[1]), rng)
+    extra_thresholds = set()
+    for door in doors[2:]:
+        nodes = door_nodes(*door)
+        if len(nodes) == 2:
+            extra_thresholds.add(nodes)
+            extra_thresholds.add(nodes[::-1])
+            thresholds.append(nodes)
     for a, b in main + thresholds + branches:
         connect(*corner(a), *corner(b))
 
@@ -5642,7 +5699,14 @@ def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True,
     commands = [f"setblock {p(f, -1, r)} {path}" for f, r in sorted(paving)]
     overgrown = kind == MAZE_YARD5_FUNCTION_NAME
     if overgrown:
-        bushes, hatch, direction = _overgrown_bushes(main, branches, corner, width, height, rng, interior)
+        # An extra door can land on an existing path between two nodes.
+        # Keep that stretch free of jump obstacles and crawl tunnels.
+        if extra_thresholds:
+            main = [edge for edge in main if edge not in extra_thresholds]
+            branches = [edge for edge in branches if edge not in extra_thresholds]
+        # Only two-door mazes have designated trapdoor supplies on both sides.
+        bushes, hatch, direction = _overgrown_bushes(
+            main, branches, corner, width, height, rng, interior, allow_tunnels=len(doors) == 2)
     leaf = f"minecraft:{leaves}_leaves[persistent=true]"
 
     def barrier(f, r, levels):
@@ -5731,6 +5795,8 @@ def hedge_maze_commands(p, bounds, exit_cell, rng, kind, *, face, interior=True,
         return commands
     for (f, r), levels in bushes.items():
         barrier(f, r, levels)
+    if hatch is None:
+        return commands
     f, r = hatch
     commands.append(f"setblock {p(f, 1, r)} minecraft:oak_trapdoor"
                     f"[facing={rotate_facing(face, direction)},half=bottom,open=false]")
@@ -5921,7 +5987,7 @@ def _minotaur_worn_grass(bounds, masonry, gravel, rng):
     return worn
 
 
-def _minotaur_damage(p, bounds, walls, rng, face, *, dungeon, interior, exit_cell):
+def _minotaur_damage(p, bounds, walls, rng, face, *, dungeon, interior, openings):
     f0, f1, r0, r1 = bounds
     brick = "deepslate_brick" if dungeon else "stone_brick"
     commands = []
@@ -5930,7 +5996,7 @@ def _minotaur_damage(p, bounds, walls, rng, face, *, dungeon, interior, exit_cel
     available = {(f, r) for f in range(f0, f1+1) for r in range(r0, r1+1)
                  if (f-f0) % 6 in (0, 3) and (r-r0) % 6 in (0, 3)}
     available.difference_update((f, r) for f in (f0, f1) for r in (r0, r1))
-    approaches = {(f+df, r+dr) for f, r in ((1, 0), exit_cell) for df, dr in DIR_VECTORS.values()}
+    approaches = {(f+df, r+dr) for f, r in openings for df, dr in DIR_VECTORS.values()}
     available.difference_update(approaches)
     corners, edges = [], []
     for f, r in sorted(walls):
@@ -6061,7 +6127,7 @@ def _minotaur_damage(p, bounds, walls, rng, face, *, dungeon, interior, exit_cel
     perimeter = {(f, r) for f in (f0-1, f1+1) for r in range(r0, r1+1)}
     perimeter.update((f, r) for r in (r0-1, r1+1) for f in range(f0, f1+1))
     # Лишайник не крепится к узорным косякам из ступеней.
-    for f, r in ((1, 0), exit_cell):
+    for f, r in openings:
         perimeter.discard((f, r))
         perimeter.difference_update((f+df, r+dr) for df, dr in DIR_VECTORS.values())
     perimeter.discard((1, 2))  # Бочка с запасным факелом в отдельном дворе.
@@ -6111,7 +6177,7 @@ def _minotaur_damage(p, bounds, walls, rng, face, *, dungeon, interior, exit_cel
     if dungeon:
         spikes, stalagmites = _minotaur_dripstone(p, bounds, walls, available, occupied, copy.copy(rng))
         commands += spikes
-    commands += _minotaur_plants(p, bounds, masonry, occupied, gravel | worn, exit_cell, rng,
+    commands += _minotaur_plants(p, bounds, masonry, occupied, gravel | worn, openings, rng,
                                  dungeon, stalagmites)
     return commands
 
@@ -6143,7 +6209,7 @@ def _minotaur_dripstone(p, bounds, walls, corners, occupied, rng):
     return commands, set(sites)
 
 
-def _minotaur_plants(p, bounds, walls, occupied, bare_ground, exit_cell, rng, dungeon, stalagmites):
+def _minotaur_plants(p, bounds, walls, occupied, bare_ground, openings, rng, dungeon, stalagmites):
     """Засаживаем края площадок, оставляя проходы и место боя свободными."""
     f0, f1, r0, r1 = bounds
     accents = DUNGEON_MUSHROOMS if dungeon else ("poppy", "dandelion", "cornflower", "oxeye_daisy")
@@ -6157,7 +6223,7 @@ def _minotaur_plants(p, bounds, walls, occupied, bare_ground, exit_cell, rng, du
             if (f, r) in bare_ground or (f, 0, r) in occupied:
                 continue
             neighbours = {(f+df, r+dr) for df, dr in DIR_VECTORS.values()}
-            if (1, 0) in neighbours or exit_cell in neighbours:
+            if any(cell in neighbours for cell in openings):
                 continue
             roll = rng.random()
             chance = 0.08
@@ -6268,11 +6334,11 @@ def _minotaur_lichen(p, bounds, walls, damaged, occupied, candles, rng, face, du
     return commands
 
 
-def minotaur_yard_commands(p, bounds, exit_cell, rng, face, interior, dungeon, *, dead_end=False, reverse=False):
+def minotaur_yard_commands(p, bounds, openings, rng, face, interior, dungeon):
     f0, f1, r0, r1 = bounds
     ground = "mycelium" if dungeon else "grass_block"
     commands = [f"fill {p(f0, -1, r0)} {p(f1, -1, r1)} minecraft:{ground}"]
-    for f, r in [(1, 0), exit_cell]:
+    for f, r in openings:
         commands.append(f"setblock {p(f, -1, r)} minecraft:{ground}")
 
     walls = set()
@@ -6283,10 +6349,10 @@ def minotaur_yard_commands(p, bounds, exit_cell, rng, face, interior, dungeon, *
         walls.update((f0+i, r0+j) for i in range(a, b+1) for j in range(c, d+1))
 
     commands += _minotaur_damage(p, bounds, walls, rng, face, dungeon=dungeon, interior=interior,
-                                 exit_cell=exit_cell)
+                                 openings=openings)
     if interior:
         # A single opening must allow both entry and return without a key.
-        doors = [] if dead_end else _yard_doors(p, face, exit_cell, masonry.removesuffix("s"), reverse=reverse)
+        doors = _yard_doors(p, face, *openings, masonry.removesuffix("s")) if len(openings) == 2 else []
         commands += doors
         if dungeon:
             # Общий проём может содержать и сланец двора, и материал коридора.
@@ -6393,7 +6459,7 @@ def _fortress_ground(commands, inner, face, origin, rng):
 def courtyard_ground_commands(
     face: str, origin: tuple[int, int], length: int, width: int,
     side: CourtyardSides, rng: random.Random, kind: str = COURTYARD_FUNCTION_NAME,
-    *, interior: bool = True, dungeon=False, closed=(), reverse=False, clearance=None, dark_fortress=False,
+    *, interior: bool = True, dungeon=False, openings=None, clearance=None, dark_fortress=False,
 ) -> list[str]:
     def p(f, y, r):
         return rel(face, f, y, r, origin)
@@ -6404,9 +6470,10 @@ def courtyard_ground_commands(
     def finish(commands):
         return _fortress_ground(commands, inner, face, origin, rng) if dark_fortress else commands
 
+    if openings is None:
+        openings = [(1, 0), *exits]
     if kind == MINOTAUR_YARD:
-        return finish(minotaur_yard_commands(p, inner[0], exits[0], rng, face, interior, dungeon,
-                                      dead_end=bool(closed), reverse=reverse))
+        return finish(minotaur_yard_commands(p, inner[0], openings, rng, face, interior, dungeon))
     mid = exits[0][0] if kind == COURTYARD4_FUNCTION_NAME else corridor_door_forward(length)
     ground = "mycelium" if dungeon else "grass_block"
     commands = [
@@ -6414,7 +6481,15 @@ def courtyard_ground_commands(
         for f0, f1, r0, r1 in inner
     ]
     if kind in HEDGE_MAZES:
-        return finish(commands + hedge_maze_commands(p, inner[0], exits[0], rng, kind, face=face, interior=interior, dungeon=dungeon))
+        if len(openings) == 1:
+            # Generate a route to a blind end inside the opposite wall.
+            f, r = openings[0]
+            if r == 0:
+                blind = (end if f == 1 else 1, 0)
+            else:
+                blind = (f, rmax+1 if r < 0 else rmin-1)
+            openings = [openings[0], blind]
+        return finish(commands + hedge_maze_commands(p, inner[0], openings, rng, kind, face=face, interior=interior, dungeon=dungeon))
     # Сохраняем последовательность случайных чисел для декора и следующих дворов.
     path = rng.choice(("minecraft:dirt_path", "minecraft:gravel"))
     if dungeon:
@@ -6423,11 +6498,12 @@ def courtyard_ground_commands(
         path = "minecraft:dirt_path"
     if kind == SHOOTING_RANGE:
         commands.extend(shooting_range_commands(p, face, inner[0], path, interior, dungeon=dungeon))
-    elif 0 not in closed:
+    elif (1, 0) in openings:
         commands.append(f"fill {p(1, -1, 0)} {p(mid, -1, 0)} {path}")
-    if kind not in PLAN_FOUR_WAY_COURTYARDS and 1 in closed:
-        exits = []
     sides = courtyard_sides(side)
+    if kind == COURTYARD4_FUNCTION_NAME and openings:
+        exits = [point for point in openings if point != (1, 0)]
+        sides = tuple("far" if r == 0 else "left" if r < 0 else "right" for _, r in exits)
     for exit_f, exit_r in exits:
         commands.append(f"fill {p(mid, -1, 0)} {p(exit_f, -1, exit_r)} {path}")
     occupied = set()
@@ -6448,6 +6524,14 @@ def courtyard_ground_commands(
     lichen_cells = lawn - occupied if kind == TRAINING_HALL else lawn
     if kind == SHOOTING_RANGE:
         _, _, left, right = inner[0]
+        for f, r in openings:
+            if f == 1:
+                continue
+            commands.append(f"fill {p(3, -1, 0)} {p(3, -1, r)} {path}")
+            occupied.update((3, z) for z in range(min(0, r), max(0, r)+1))
+            if f == end:
+                commands.append(f"fill {p(3, -1, r)} {p(f, -1, r)} {path}")
+                occupied.update((x, r) for x in range(3, f))
         # Оставляем линии огня и подходы к дорожкам свободными.
         occupied.update((f, r) for f, r in lawn
                      if (f == 2 and abs(r) <= 1) or (f >= 3 and left < r < right))
@@ -6459,10 +6543,11 @@ def courtyard_ground_commands(
         corners = [(f, r) for f, r in sorted(lawn - occupied)
                    if sum((f+df, r+dr) not in lawn for df, dr in DIR_VECTORS.values()) == 2]
         fireflies.update(decor.sample(corners, min(len(corners), 2)))
+
     for f, r in sorted(lawn - occupied):
         if kind == COURTYARD5_FUNCTION_NAME and 2 < f < end - 1 and rmin < r < rmax:
             continue
-        if r == 0 and ((f <= mid and 0 not in closed) or (f >= mid and "far" in sides)):
+        if r == 0 and ((f <= mid and (1, 0) in openings) or (f >= mid and "far" in sides)):
             continue
         if f == mid and ("left" if r < 0 else "right") in sides:
             continue
@@ -6544,6 +6629,7 @@ def _room_geometry(
     living_layout: dict | None = None,
     turn_side: str | None = None,
     window_side: int = -1,
+    *, second_length=None, positions=None,
 ) -> dict:
     """Геометрия комнаты в мировых координатах (сетка x,z, y не учитывается).
 
@@ -6583,13 +6669,14 @@ def _room_geometry(
         rmin, rmax = -2, 2
         rw_min, rw_max = -3, 3
     elif room_type in ("corridor_type5", COURTYARD4_FUNCTION_NAME):
-        corridor5 = corridor5_geometry(width, length, turn_side)
+        corridor5 = corridor5_geometry(width, length, turn_side, second_length)
         outer_far = corridor5["outer_far"]
         rmin, rmax = corridor5["rmin"], corridor5["rmax"]
         rw_min, rw_max = corridor5["rw_min"], corridor5["rw_max"]
     elif room_type in ("library", "corridor_type2"):
         if room_type == "corridor_type2":
-            length = width = length or 3
+            length = length or 3
+            width = width or length
         outer_far = length + 2
         rmin, rmax = library_r_extents(width)
         rw_min, rw_max = rmin - 1, rmax + 1
@@ -6784,9 +6871,11 @@ def _room_geometry(
                 }
             )
     elif room_type == "corridor_type2":
+        near, back, left, right = positions or _junction_positions(length, width)
+        doors[0]["cell"] = cell(1, rw_min + near)
         doors.append(
             {
-                "cell": cell(outer_far, 0),
+                "cell": cell(outer_far, rw_min + back),
                 "dir": face,
                 "wall": {cell(outer_far, r) for r in near_wall_range},
                 "used": False,
@@ -6795,7 +6884,7 @@ def _room_geometry(
         )
         doors.append(
             {
-                "cell": cell(corridor_door_forward(length), rw_min),
+                "cell": cell(1 + left, rw_min),
                 "dir": LEFT_DIRECTIONS[face],
                 "wall": {cell(f, rw_min) for f in range(1, outer_far + 1)},
                 "used": False,
@@ -6804,7 +6893,7 @@ def _room_geometry(
         )
         doors.append(
             {
-                "cell": cell(corridor_door_forward(length), rw_max),
+                "cell": cell(1 + right, rw_max),
                 "dir": RIGHT_DIRECTIONS[face],
                 "wall": {cell(f, rw_max) for f in range(1, outer_far + 1)},
                 "used": False,
@@ -6881,6 +6970,9 @@ def _room_geometry(
         "origin": origin,
         "length": length,
         "width": width,
+        **({"second_length": second_length} if second_length is not None and second_length != length else {}),
+        **({"door_positions": tuple(positions)}
+           if positions and tuple(positions) != _junction_positions(length, width) else {}),
         "door_side": (
             door_side
             if room_type in ("corridor_type3", "corridor_type4", *MAZE_COURTYARD_TYPES)
@@ -7022,7 +7114,8 @@ def _room_roll(rng, local, roll, *args, **kwargs):
     return default if local is None else roll(local, *args, **kwargs)
 
 
-def _attach_pantry(placements, index, reserved, rng, *, kitchen_rng=None, pantry_rng=None) -> bool:
+def _attach_pantry(placements, index, reserved, rng, *, kitchen_rng=None, pantry_rng=None,
+                   window_walls=None) -> bool:
     """Проверяем обе боковые стены кухни, освобождая место её окна под дверь."""
     kitchen = placements[index]
     face = kitchen["face"]
@@ -7047,7 +7140,7 @@ def _attach_pantry(placements, index, reserved, rng, *, kitchen_rng=None, pantry
             continue
         kitchen["protected"] = protected
         kitchen["doors"] = parent["doors"]
-        kitchen["kitchen"] = _room_roll(rng, kitchen_rng, roll_kitchen_layout, side)
+        kitchen["kitchen"] = _room_roll(rng, kitchen_rng, roll_kitchen_layout, side, window_walls=window_walls)
         pantry["pantry"] = _room_roll(rng, pantry_rng, roll_pantry_layout)
         _commit_room(placements, index, -1, pantry)
         return True
@@ -8139,7 +8232,7 @@ def _room_structure_commands(
         return courtyard_structure_commands(
             face, origin, placement["length"], placement["width"],
             placement["door_side"], room_type, dungeon=placement.get("dungeon", False),
-            clearance=placement.get("clearance"),
+            clearance=placement.get("clearance"), openings=_yard_openings(placement),
         )
     if room_type == BRIDGE2_FUNCTION_NAME:
         return generate_bridge_type2_commands(face, origin, placement["length"])
@@ -8164,11 +8257,12 @@ def _room_structure_commands(
         return (
             bedroom_structure_commands(
                 face, origin, placement.get("chest_loot"), interior=interior,
-                torches=placement.get("torches", 1),
+                torches=placement.get("torches", 1), window=placement.get("bedroom_window", "far"),
             )
             + decor(
                 bedroom_cobweb_commands(rng, face, origin)
-                + bedroom_clock_commands(rng, face, origin, MAZE_ENTITY_TAG)
+                + bedroom_clock_commands(rng, face, origin, MAZE_ENTITY_TAG,
+                                         right_wall=placement.get("bedroom_window") == "left")
                 + bedroom_bed_commands(placement["bed_color"], face, origin)
                 + bedroom_crate_commands(rng, face, origin)
                 + bedroom_armor_commands(
@@ -8227,7 +8321,8 @@ def _room_structure_commands(
     if room_type == "corridor_type3":
         length = placement["length"]
         return corridor_structure_commands(
-            face, length, origin, placement.get("door_side"), rng=rng, lava=lava
+            face, length, origin, placement.get("door_side"), rng=rng, lava=lava,
+            side_doors=placement.get("doors", ())[2:],
         ) + decor(corridor_cobweb_commands(
             face,
             length,
@@ -8254,11 +8349,12 @@ def _room_structure_commands(
         width = placement["width"]
         turn_side = placement.get("turn_side") or "right"
         layout_rng = rng if rng is not None else random.Random()
-        candidates = corridor5_vase_candidates(width, length, turn_side, lava=lava)
+        second = placement.get("second_length")
+        candidates = corridor5_vase_candidates(width, length, turn_side, lava=lava, second_length=second)
         if placement.get("roof_approach") in candidates:
             candidates.remove(placement["roof_approach"])
         return corridor5_structure_commands(
-            face, length, origin, width=width, turn_side=turn_side, rng=rng, lava=lava
+            face, length, origin, width=width, turn_side=turn_side, rng=rng, lava=lava, second_length=second
         ) + decor(corridor_vase_commands(
             face,
             roll_corridor_vases(
@@ -8266,12 +8362,14 @@ def _room_structure_commands(
             ),
             origin,
         ))
-    return _corridor2_commands(rng, face, origin, placement["length"], interior=interior, lava=lava)
+    return _corridor2_commands(rng, face, origin, placement["length"], interior=interior, lava=lava,
+                               positions=placement.get("door_positions"), width=placement.get("width"))
 
 
-def _corridor2_commands(rng, face, origin, size, *, interior=True, lava=False):
-    commands = corridor_type2_structure_commands(face, origin, size, rng=rng, lava=lava)
-    webs = corridor_type2_cobweb_commands(rng, face, origin, size)
+def _corridor2_commands(rng, face, origin, size, *, interior=True, lava=False, positions=None, width=None):
+    commands = corridor_type2_structure_commands(face, origin, size, rng=rng, lava=lava,
+                                                positions=positions, width=width)
+    webs = corridor_type2_cobweb_commands(rng, face, origin, size, width=width)
     return commands + webs if interior else commands
 
 
@@ -8778,7 +8876,7 @@ def distribute_trapdoors(rooms, *, dungeon=False):
         if kind == MAZE_YARD5_FUNCTION_NAME:
             if len(doors) != 2:
                 continue
-            if room.get("maze_entry"):
+            if _maze_reversed(room):
                 doors.reverse()
             gates.extend((level + 1, side, door)
                          for side, door in zip(("до", "после"), doors))
@@ -8853,18 +8951,115 @@ def _auto_yard_keys(room_count):
 
 
 def _passage_count(kind):
-    if kind in PLAN_FOUR_WAY_COURTYARDS:
+    if kind in MAZE_COURTYARD_TYPES:
         return 4
-    if kind == "living_room" or (kind in MAZE_COURTYARD_TYPES and kind != SHOOTING_RANGE):
+    if kind == "living_room":
         return 2
     return 1
+
+
+_CORRIDOR_NAMES = translated_table(lambda: {
+    CORRIDOR_FUNCTION_NAME: Text("Прямой коридор", "Straight corridor"),
+    CORRIDOR2_FUNCTION_NAME: Text("Перекрёсток", "Junction"),
+    CORRIDOR3_FUNCTION_NAME: Text("Коридор с боковыми проходами", "Corridor with side openings"),
+    CORRIDOR4_FUNCTION_NAME: Text("Коридор с двойной дверью", "Double-door corridor"),
+    CORRIDOR5_FUNCTION_NAME: Text("Г-образный коридор", "L-shaped corridor"),
+})
+
+
+def _corridor_sizes(kind):
+    if kind == CORRIDOR2_FUNCTION_NAME:
+        return PLAN_JUNCTION_SIZES
+    if kind == CORRIDOR4_FUNCTION_NAME:
+        return [(CORRIDOR4_WIDTH, n) for n in (4, *CORRIDOR4_LENGTHS)]
+    if kind == CORRIDOR5_FUNCTION_NAME:
+        # Preserve the original two-number representation for equal arms.
+        return [(w, a) if a == b else (w, a, b)
+                for w, a, b in product(CORRIDOR5_WIDTHS, PLAN_BEND_LENGTHS, PLAN_BEND_LENGTHS)
+                if min(a, b) > w]
+    return [(3, n) for n in range(CORRIDOR_MIN_LENGTH, CORRIDOR_MAX_LENGTH+1)]
+
+
+def _corridor_center(room):
+    x, z, u, v = _maze_bounds([room])
+    return (x+u)//2, (z+v)//2
+
+
+def _corridor_spec(room):
+    """Keep only local dimensions and openings. Never save generated blocks."""
+    kind, face = room["type"], room["face"]
+    width = room.get("width") or (5 if kind == CORRIDOR4_FUNCTION_NAME else 3)
+    sides = []
+    if kind == CORRIDOR3_FUNCTION_NAME:
+        x, z = room["doors"][0]["cell"]
+        dx, dz = DIR_VECTORS[face]
+        for door in room["doors"][2:]:
+            u, v = door["cell"]
+            side = "left" if door["dir"] == LEFT_DIRECTIONS[face] else "right"
+            sides.append([side, (u-x)*dx + (v-z)*dz])
+    size = [width, room["length"]]
+    if "second_length" in room:
+        size.append(room["second_length"])
+    return dict(type=kind, size=size, face=face,
+                position=list(_corridor_center(room)), sides=sides,
+                side=room.get("turn_side") or room.get("door_side") or "right",
+                **({"positions": list(room["door_positions"])} if "door_positions" in room else {}),
+                enabled=[i for i, d in enumerate(room["doors"]) if d["used"]])
+
+
+def _fixed_corridor(spec, level, key):
+    if not isinstance(spec, dict):
+        raise ValueError(tr("Неверные параметры коридора.", "Invalid corridor settings."))
+    kind, size, face = (spec.get(k) for k in ("type", "size", "face"))
+    point, side = spec.get("position"), spec.get("side", "right")
+    sides, enabled = spec.get("sides", []), spec.get("enabled")
+    if (not isinstance(kind, str) or kind not in _CORRIDOR_NAMES or face not in DIR_ORDER
+            or not isinstance(size, (tuple, list)) or any(type(n) is not int for n in size)
+            or tuple(size) not in _corridor_sizes(kind) or side not in ("left", "right")
+            or not isinstance(point, (tuple, list)) or len(point) != 2
+            or any(type(n) is not int or abs(n) > 512 for n in point)
+            or not isinstance(spec.get("automatic", False), bool)
+            or not isinstance(sides, list) or bool(sides) != (kind == CORRIDOR3_FUNCTION_NAME)):
+        raise ValueError(tr("Этаж {0}. Проверьте тип, размер и координаты коридора (±512).",
+                            "Floor {0}. Check the corridor type, size and coordinates (±512).").format(level+1))
+    width, length = size[:2]
+    positions = spec.get("positions")
+    if "positions" in spec and (kind != CORRIDOR2_FUNCTION_NAME or not isinstance(positions, list)
+                                or len(positions) != 4 or any(type(n) is not int or not 2 <= n < size[i//2]
+                                                            for i, n in enumerate(positions))):
+        raise ValueError(tr("Оставьте проёмы перекрёстка хотя бы в двух блоках от углов.",
+                            "Keep junction openings at least two blocks from corners."))
+    room = _room_geometry(kind, face, (0, 0), length, width, door_side=side, turn_side=side,
+                          second_length=size[2] if len(size) == 3 else None, positions=positions)
+    if sides:
+        room["doors"] = room["doors"][:2]
+        for entry in sides:
+            if (not isinstance(entry, list) or len(entry) != 2 or entry[0] not in ("left", "right")
+                    or type(entry[1]) is not int or not 2 <= entry[1] < length or sides.count(entry) > 1):
+                raise ValueError(tr("Боковые проходы должны быть разными и отстоять от торцов хотя бы на 2 блока.",
+                                    "Side openings must be distinct and at least 2 blocks from either end."))
+            direction = (LEFT_DIRECTIONS if entry[0] == "left" else RIGHT_DIRECTIONS)[face]
+            _add_side_opening(room, _advance(room["doors"][0]["cell"], face, entry[1]), direction)
+    if (not isinstance(enabled, list) or not enabled
+            or any(type(i) is not int or not 0 <= i < len(room["doors"]) for i in enabled)
+            or len(set(enabled)) != len(enabled)):
+        raise ValueError(tr("Оставьте хотя бы один проход в коридоре.", "Keep at least one corridor opening."))
+    x, z = _corridor_center(room)
+    room, = _transform_placements([room], face, face, (point[0]-x, point[1]-z))
+    for i, door in enumerate(room["doors"]):
+        door["used"] = False
+        if i not in enabled:
+            door["disabled"] = True
+    room.update(design_key=(level, key), anchor=tuple(point), fixed=True)
+    return room
 
 
 class DesignedPlan(list):
     """Room rows with optional X/Z anchors and orientations for each floor's objects."""
 
     def __init__(self, floors, positions, auto_yards=None, treasury=True, facings=None, stair_keys=None,
-                 passages=None, saved_positions=None, room_seeds=None, object_moves=None):
+                 passages=None, saved_positions=None, room_seeds=None, object_moves=None, corridors=None,
+                 yard_axes=None, optimized_routes=None):
         super().__init__(floors)
         plan_count(self)
         if not isinstance(treasury, bool):
@@ -8890,6 +9085,9 @@ class DesignedPlan(list):
         self.passages = [{} for _ in self] if passages is None else passages
         if not isinstance(self.passages, list) or len(self.passages) != len(self):
             raise ValueError(tr("Неверные настройки проходов", "Invalid passage settings"))
+        self.yard_axes = [{} for _ in self] if yard_axes is None else yard_axes
+        if not isinstance(self.yard_axes, list) or len(self.yard_axes) != len(self):
+            raise ValueError(tr("Неверные направления дворов", "Invalid courtyard axes"))
         self.room_seeds = [{} for _ in self] if room_seeds is None else room_seeds
         if not isinstance(self.room_seeds, list) or len(self.room_seeds) != len(self):
             raise ValueError(tr("Неверные сиды комнат", "Invalid room seeds"))
@@ -8921,6 +9119,11 @@ class DesignedPlan(list):
         for level, pins in enumerate(positions):
             entries = [row[0] for row in self[level] for _ in range(row[2])]
             keys = {str(i) for i in range(len(entries))}
+            axes = self.yard_axes[level]
+            if (not isinstance(axes, dict) or not keys.issuperset(axes)
+                    or any(entries[int(key)] not in (COURTYARD_FUNCTION_NAME, COURTYARD2_FUNCTION_NAME)
+                           or axis not in ("width", "length") for key, axis in axes.items())):
+                raise ValueError(tr("Неверные направления дворов", "Invalid courtyard axes"))
             seeds = self.room_seeds[level]
             if (not isinstance(seeds, dict) or not (keys | yard_keys).issuperset(seeds)
                     or any(type(value) is not int for value in seeds.values())):
@@ -8958,18 +9161,33 @@ class DesignedPlan(list):
                 if (not isinstance(point, (list, tuple)) or len(point) != 2 or
                         not all(type(v) is int and abs(v) <= 512 for v in point)):
                     raise ValueError(tr("Координаты должны быть в пределах ±512", "Coordinates must be within ±512"))
+        self.corridors = [{} for _ in self] if corridors is None else corridors
+        if not isinstance(self.corridors, list) or len(self.corridors) != len(self):
+            raise ValueError(tr("Неверный список коридоров.", "Invalid corridor list."))
+        for level, items in enumerate(self.corridors):
+            if not isinstance(items, dict) or any(not isinstance(k, str) or not re.fullmatch(
+                    r"corridor:[1-9][0-9]*", k) for k in items):
+                raise ValueError(tr("Неверный список коридоров.", "Invalid corridor list."))
+            for key, spec in items.items():
+                _fixed_corridor(spec, level, key)
         self.positions = positions
+        self.optimized_routes = [None for _ in self] if optimized_routes is None else optimized_routes
+        if (not isinstance(self.optimized_routes, list) or len(self.optimized_routes) != len(self)
+                or any(r is not None and not _valid_route(r) for r in self.optimized_routes)):
+            raise ValueError(tr("Неверные параметры оптимизации коридоров.", "Invalid corridor optimization settings."))
 
 
 def _plan_payload(plan):
     if isinstance(plan, DesignedPlan):
         return dict(floors=list(plan), positions=plan.positions, auto_yards=plan.auto_yards,
                     treasury=plan.treasury, facings=plan.facings, stair_keys=plan.stair_keys,
-                    passages=plan.passages, room_seeds=plan.room_seeds, object_moves=plan.object_moves)
+                    passages=plan.passages, room_seeds=plan.room_seeds, object_moves=plan.object_moves,
+                    corridors=plan.corridors, yard_axes=plan.yard_axes,
+                    **({"optimized_routes": plan.optimized_routes} if any(plan.optimized_routes) else {}))
     return plan
 
 
-def _design_dimensions(kind, size, rng, room_seed=None):
+def _design_dimensions(kind, size, rng, room_seed=None, yard_axis=None):
     face = rng.choice(DIR_ORDER)
     side = None
     if kind in MAZE_COURTYARD_TYPES:
@@ -8981,6 +9199,10 @@ def _design_dimensions(kind, size, rng, room_seed=None):
             if size:
                 options = [option for option in options if option[:2] == (length, width)]
             length, width, side = random.Random(room_seed).choice(options)
+        # The menu merges both orientations. Preserve the long side chosen
+        # in the editor without changing the seeded door or old saved plans.
+        if size and yard_axis:
+            length, width = size if yard_axis == "width" else size[::-1]
     elif kind in ROOM_SIZES:
         width, length = size or rng.choice(ROOM_SIZES[kind])
         if size is None and room_seed is not None:
@@ -8990,10 +9212,48 @@ def _design_dimensions(kind, size, rng, room_seed=None):
     return face, length, width, side
 
 
-def _design_group(entry, rng, color, pantry, final, treasury, passages=None):
+def _maze_reversed(room):
+    return room.get("maze_entry", 0) > room.get("maze_exit", 1)
+
+
+def _yard_openings(room):
+    points = [_object_point(room, door["cell"], local=True)
+              for door in room["doors"] if not door.get("disabled")]
+    if _maze_reversed(room):
+        points.reverse()
+    return points
+
+
+def _extra_yard_doors(room):
+    """Keep the original doors first so saved passage indices stay valid."""
+    kind, length, width, side = (room[k] for k in ("type", "length", "width", "door_side"))
+    face = room["face"]
+    far = length + 2
+    if kind == SHOOTING_RANGE:
+        left, right = -side-1, width-side
+        # The outer strip alongside the first fence leads past the targets.
+        extra = [(far, left+1, face), (3, left, LEFT_DIRECTIONS[face]),
+                 (3, right, RIGHT_DIRECTIONS[face])]
+    elif kind == COURTYARD4_FUNCTION_NAME:
+        shape = corridor5_geometry(width, length, side)
+        opposite = "rw_min" if side == "right" else "rw_max"
+        extra = [(far, 0, face), (shape["exit_door"][0], shape[opposite],
+                                  OPPOSITE_DIRECTIONS[room["doors"][1]["dir"]])]
+    else:
+        extra = [(*courtyard_exit(length, width, wall), direction)
+                 for wall, direction in zip(COURTYARD_EXITS, (face, LEFT_DIRECTIONS[face], RIGHT_DIRECTIONS[face]))
+                 if wall != side]
+    for f, r, direction in extra:
+        point = _object_point(room, (f, r))
+        dx, dz = DIR_VECTORS[direction]
+        wall = {pos for pos in room["footprint"] if (pos[0]-point[0])*dx + (pos[1]-point[1])*dz == 0}
+        room["doors"].append(dict(cell=point, dir=direction, wall=wall, used=False, role=None))
+
+
+def _design_group(entry, rng, color, pantry, final, treasury, passages=None, *, window_walls=None):
     """Build at the origin first so even asymmetric rooms can be packed by their bounds."""
     kind = entry.kind
-    face, length, width, side = _design_dimensions(kind, entry.size, rng, entry.seed)
+    face, length, width, side = _design_dimensions(kind, entry.size, rng, entry.seed, entry.yard_axis)
     local = random.Random(f"{entry.seed}:interior") if entry.seed is not None else None
     living = None
     if kind == COURTYARD2_FUNCTION_NAME:
@@ -9002,30 +9262,37 @@ def _design_group(entry, rng, color, pantry, final, treasury, passages=None):
         if passages is None:
             passages = [0] + [i for i, wall in enumerate(COURTYARD_EXITS, 1) if wall in side]
         side = COURTYARD_EXITS
-    elif kind == TRAINING_HALL:
+    elif kind in (TRAINING_HALL, COURTYARD_FUNCTION_NAME):
+        if kind == COURTYARD_FUNCTION_NAME and passages is None:
+            passages = [0, 1]
         # Keep the original seeded exit at index 1 for saved plans.
         side = (side, *(wall for wall in COURTYARD_EXITS if wall != side))
     if kind == "living_room":
         if passages is None:
             passages = [0]
         living = _room_roll(rng, local, roll_living_room_layout, width, length, color,
-                            allow_balcony=False, require_extra_door=1 in passages)
+                            allow_balcony=False, require_extra_door=1 in passages, window_walls=window_walls)
     room = _room_geometry(kind, face, (0, 0), length, width, side, living)
+    if kind in MAZE_COURTYARD_TYPES and len(room["doors"]) < 4:
+        if passages is None:
+            passages = list(range(len(room["doors"])))
+        _extra_yard_doors(room)
     if passages is not None:
         for index, door in enumerate(room["doors"]):
             if index not in passages:
                 door["disabled"] = True
-        if kind in PLAN_FOUR_WAY_COURTYARDS:
+        if kind in COURTYARDS_WITH_SIDE_LIST:
             room["door_side"] = tuple(wall for i, wall in enumerate(side, 1) if i in passages)
     group = [room]
     if kind == "kitchen":
         if pantry:
             pantry_rng = random.Random(pantry.seed) if pantry.seed is not None else None
-            _attach_pantry(group, 0, set(), rng, kitchen_rng=local, pantry_rng=pantry_rng)
+            _attach_pantry(group, 0, set(), rng, kitchen_rng=local, pantry_rng=pantry_rng,
+                           window_walls=window_walls)
         else:
-            room[kind] = _room_roll(rng, local, roll_kitchen_layout)
+            room[kind] = _room_roll(rng, local, roll_kitchen_layout, window_walls=window_walls)
     elif kind == "library":
-        room[kind] = _room_roll(rng, local, roll_library_layout, width, length)
+        room[kind] = _room_roll(rng, local, roll_library_layout, width, length, window_walls=window_walls)
     elif kind == "warehouse":
         room[kind] = _room_roll(rng, local, roll_warehouse_layout, width, length)
     elif kind == "living_room":
@@ -9034,11 +9301,11 @@ def _design_group(entry, rng, color, pantry, final, treasury, passages=None):
         room[kind] = _room_roll(rng, local, roll_barracks_layout, length, -1, color)
     elif kind == "armory":
         room[kind] = _room_roll(rng, local, roll_armory_layout)
-    if kind in ROUTE_MAZES and passages == [1, 0]:
-        room["maze_entry"] = 1
+    if kind in ROUTE_MAZES and len(passages) == 2:
+        room["maze_entry"], room["maze_exit"] = passages
     if final:
         # The exit stays behind the Minotaur even without a treasury.
-        end = 1 - room.get("maze_entry", 0)
+        end = room["maze_exit"]
         link = _attach_candidate(room, end, "corridor_type1", CORRIDOR_MIN_LENGTH, group)
         _commit_room(group, 0, end, link)
         if treasury:
@@ -9050,9 +9317,32 @@ def _design_group(entry, rng, color, pantry, final, treasury, passages=None):
     return group
 
 
+class _MoveTimeout(TimeoutError):
+    """Abort the whole edit, including any alternative corridor layouts."""
+
+
+# Interactive geometry edits have a deadline. All routing retries share it.
+_move_deadline = ContextVar("move_deadline", default=None)
+_optimization_cancel = ContextVar("optimization_cancel", default=None)
+
+
+class _OptimizationCancelled(Exception):
+    pass
+
+
+def _check_move_time(*_):
+    cancel = _optimization_cancel.get()
+    if cancel is not None and cancel.is_set():
+        raise _OptimizationCancelled
+    deadline = _move_deadline.get()
+    if deadline is not None and monotonic() >= deadline:
+        raise _MoveTimeout
+
+
 def _design_slots(rng):
     # Expanding squares keep automatic rooms close to the centre.
     for radius in range(4, 513, 4):
+        _check_move_time()
         for _ in range(12):
             x, z = radius, rng.randint(-radius, radius)
             yield _rotate_cell((x, z), rng.randrange(4))
@@ -9064,8 +9354,206 @@ class _PlacementError(ValueError):
     def __init__(self, message, keys, cells=(), level=None):
         super().__init__(message)
         self.keys = keys
-        self.cells = cells
+        self.cells = set(cells)
         self.level = level
+
+
+def _placement_name(room):
+    kind = room["type"]
+    if kind == STAIRCASE_FUNCTION_NAME:
+        return tr("Лестница", "Stairs")
+    if kind == "treasury":
+        return tr("Сокровищница", "Treasury")
+    if kind in ROOM_LABELS:
+        return ROOM_LABELS[kind].capitalize()
+    if any(d["role"] == "entrance" for d in room["doors"]):
+        return tr("Вход", "Entrance")
+    if any(d["role"] == "exit" for d in room["doors"]):
+        return tr("Выход", "Exit")
+    return tr("Коридор", "Corridor")
+
+
+def _placement_conflict(level, room, other):
+    """Explain the same checks as _can_place_room, including which opening was covered."""
+    title = tr("Этаж {0} — {1} ↔ {2}. ", "Floor {0} — {1} ↔ {2}. ").format(
+        level+1, _placement_name(room), _placement_name(other))
+    overlap = room["interior"] & other["footprint"] | room["footprint"] & other["interior"]
+    if overlap:
+        return title + tr("Помещения пересекаются около X={0}, Z={1}. "
+                          "Совмещать можно только наружные стены.",
+                          "The rooms overlap near X={0}, Z={1}. Only exterior walls can be shared.").format(*min(overlap))
+    for source, neighbour in ((room, other), (other, room)):
+        for door in source["doors"]:
+            if not door.get("disabled") and (cells := set(_door_cells(door)) & neighbour["footprint"]):
+                return title + tr("Перекрыт дверной проём помещения «{0}» в X={1}, Z={2}. "
+                                  "Сдвиньте соседнюю стену или поверните помещение.",
+                                  "The doorway of {0} at X={1}, Z={2} is blocked. "
+                                  "Move the adjacent wall or rotate the room.").format(_placement_name(source), *min(cells))
+        cells = source["protected"] & neighbour["footprint"]
+        if not cells:
+            continue
+        if any(d["role"] for d in source["doors"]):
+            reason = tr("Освободите площадку перед проёмом «{0}» в X={1}, Z={2}.",
+                        "Clear the area in front of {0} at X={1}, Z={2}.")
+        elif cells & source.get("balcony_cells", set()):
+            reason = tr("Занято место для балкона помещения «{0}» в X={1}, Z={2}.",
+                        "The balcony of {0} is blocked at X={1}, Z={2}.")
+        else:
+            clearance = {"barracks": BARRACKS_WINDOW_CLEARANCE,
+                         "living_room": LIVING_ROOM_WINDOW_CLEARANCE}.get(source["type"], 1)
+            reason = tr("У помещения «{0}» загорожено окно около X={1}, Z={2}.",
+                        "A window of {0} is blocked near X={1}, Z={2}.")
+            hint = (tr("Оставьте перед окном один свободный блок.", "Leave one block clear outside the window.")
+                    if clearance == 1 else tr("Оставьте перед окном {0} свободных блоков.",
+                                              "Leave {0} blocks clear outside the window.").format(clearance))
+            return title + reason.format(_placement_name(source), *min(cells)) + " " + hint
+        return title + reason.format(_placement_name(source), *min(cells))
+    return title + tr("Освободите место у стены.", "Leave space by the wall.")
+
+
+_WINDOW_ROOMS = {"bedroom", "barracks", "library", "kitchen", "living_room"}
+
+
+def _fit_room_windows(room, neighbours):
+    """Reserve only real openings. Return new wall choices if furniture must be rebuilt."""
+    kind = room["type"]
+    length, width = room["length"], room["width"]
+    protected = room["protected"] = set()
+
+    def zone(wall, centers, clearance):
+        df, dr = {"far": (1, 0), "left": (0, -1), "right": (0, 1)}[wall]
+        return {_object_point(room, (f+df*d, r+dr*d)) for f, r in centers for d in range(clearance+1)}
+
+    def clear(cells):
+        return all(cells.isdisjoint(r["footprint"]) for r in neighbours if r is not room)
+
+    if kind == "barracks":
+        # Prefer a single row of windows. If neither wall is free throughout,
+        # keep a window above each bed pair that has at least one clear side.
+        lo, hi = warehouse_r_extents(width)
+        rows = {}
+        for f in range(3, length+1, 2):
+            rows[f] = {}
+            for side, wall, r in ((-1, "left", lo-1), (1, "right", hi+1)):
+                cells = zone(wall, [(f, r)], BARRACKS_WINDOW_CLEARANCE)
+                if clear(cells):
+                    rows[f][side] = cells
+        layout = room[kind]
+        side = max((-1, 1), key=lambda s: sum(s in choices for choices in rows.values()))
+        layout["window_side"] = side
+        layout["window_sides"] = {}
+        for f, choices in rows.items():
+            chosen = side if side in choices else next(iter(choices), None)
+            if chosen != side:
+                layout["window_sides"][f] = chosen
+            if chosen is not None:
+                protected.update(choices[chosen])
+        return
+
+    if kind == "bedroom":
+        for wall, center in BEDROOM_WINDOWS.items():
+            cells = zone(wall, [center], 1)
+            if clear(cells):
+                room["bedroom_window"] = wall
+                protected.update(cells)
+                return
+        room["bedroom_window"] = None
+        return
+
+    if kind == "living_room":
+        centers = living_room_wall_centers(length, width)
+        clearance = LIVING_ROOM_WINDOW_CLEARANCE
+    else:
+        lo, hi = library_r_extents(width)
+        middle = corridor_door_forward(length)
+        centers = {"far": [(length+2, 0)], "left": [(middle, lo-1)], "right": [(middle, hi+1)]}
+        clearance = 1
+    doors = {cell for d in room["doors"] for cell in _door_cells(d)}
+    available = {}
+    for wall, points in centers.items():
+        cells = zone(wall, points, clearance)
+        if cells.isdisjoint(doors) and clear(cells):
+            available[wall] = cells
+    original = room[kind]["windows"]
+    selected = [wall for wall in original if wall in available]
+    spare = [wall for wall in available if wall not in selected]
+    selected.extend(spare[:len(original)-len(selected)])
+    for wall in selected:
+        protected.update(available[wall])
+    if selected != original:
+        return selected
+
+
+def _fit_floor_windows(plan, level, rooms, seed, color, corridors=()):
+    neighbours = [*rooms, *corridors]
+    entries = None
+    for room in rooms:
+        kind = room["type"]
+        if kind not in _WINDOW_ROOMS:
+            continue
+        walls = _fit_room_windows(room, neighbours)
+        if walls is None:
+            continue
+        # Replay only this room's seed so shelves, workbenches and paintings
+        # follow the new openings without changing other rooms or their doors.
+        _, key = room["design_key"]
+        if entries is None:
+            entries = _editable_floor(plan[level])
+        entry = entries[int(key)]
+        entry.seed = plan.room_seeds[level].get(key)
+        pantry = _PlanRoom("pantry") if kind == "kitchen" and len(room["doors"]) > 1 else None
+        rng = random.Random(f"{seed}:{level}:{key}:{kind}")
+        group = _design_group(entry, rng, color, pantry, False, False,
+                              plan.passages[level].get(key), window_walls=walls)
+        room[kind] = group[0][kind]
+
+
+def _join_courtyards(room, other):
+    """Share only an open, opposing pair in an otherwise unobstructed wall."""
+    if room["type"] not in JOINABLE_YARDS or other["type"] not in JOINABLE_YARDS:
+        return False
+    for door in room["doors"]:
+        if door["used"] or door.get("disabled"):
+            continue
+        for mate in other["doors"]:
+            if (mate["used"] or mate.get("disabled") or mate["cell"] != door["cell"]
+                    or mate["dir"] != OPPOSITE_DIRECTIONS[door["dir"]]):
+                continue
+            if _can_place_room(room, [other], shared_door=door):
+                door["used"] = mate["used"] = True
+                return True
+    return False
+
+
+def _group_joined_yards(rooms, level):
+    # A chain of directly connected courtyards needs an external opening.
+    # Keep all its exits on one leg of the route through mandatory mazes.
+    at = defaultdict(list)
+    for room in rooms:
+        if room["type"] in JOINABLE_YARDS:
+            for door in room["doors"]:
+                if door["used"]:
+                    at[door["cell"]].append(room)
+    while at:
+        first = next(iter(at.values()))[0]
+        group = first["design_key"]
+        pending = [first]
+        keys = set()
+        external = False
+        for room in pending:
+            if room["design_key"] in keys:
+                continue
+            keys.add(room["design_key"])
+            room["yard_group"] = group
+            for door in room["doors"]:
+                if door["used"]:
+                    pending.extend(at.pop(door["cell"], ()))
+                elif not door.get("disabled"):
+                    external = True
+        if not external:
+            message = tr("Этаж {0}. Откройте хотя бы один проход из соединённых дворов в коридор.",
+                         "Floor {0}. Open at least one passage from the joined courtyards to a corridor.")
+            raise _PlacementError(message.format(level+1), keys, level=level)
 
 
 def _design_rooms(plan, seed, color, dungeon, attempt=0):
@@ -9079,6 +9567,7 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
                 entries[int(key)].seed = value
         pantries = [r for r in entries if r.kind == "pantry"]
         for index, entry in enumerate(entries):
+            entry.yard_axis = plan.yard_axes[level].get(str(index))
             if entry.kind == "pantry":
                 continue
             pantry = pantries.pop(0) if entry.kind == "kitchen" and pantries else None
@@ -9132,7 +9621,13 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
         group = _design_group(entry, rng, color, pantry, entry is final, plan.treasury, passages)
         if kind in MAZE_COURTYARD_TYPES:
             # Corridor lengths and other yards must not affect the paths inside this yard.
-            group[0]["room_seed"] = entry.seed if entry.seed is not None else f"{seed}:{owner}:{key}:ground"
+            ground_seed = entry.seed if entry.seed is not None else f"{seed}:{owner}:{key}:ground"
+            if kind in ROUTE_MAZES and passages and passages != [0, 1]:
+                # Only a through maze has a direction. Reopening the same doors
+                # restores its layout without changing the room size or rotation.
+                indices = passages if len(passages) == 2 else sorted(passages)
+                ground_seed = f"{ground_seed}:passages:{indices}"
+            group[0]["room_seed"] = ground_seed
         elif kind in ("bedroom", "forge", "laboratory") and entry.seed is not None:
             group[0]["room_seed"] = entry.seed
         if group[-1]["type"] == "treasury":
@@ -9144,7 +9639,7 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
             # Replace the fixed link behind the arena with a separate routed passage.
             end = group[-1]
             group = group[:1]
-            outlet = 1 - group[0].get("maze_entry", 0)
+            outlet = group[0]["maze_exit"]
             group[0]["doors"][outlet]["used"] = end["doors"][0]["used"] = False
             groups.append((last, "exit", [end], rng, False))
         groups.append((owner, key, group, rng, entry is final))
@@ -9152,10 +9647,20 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
     occupied = [[] for _ in plan]
     groups.sort(key=lambda item: item[1] not in plan.positions[item[0]])
     for owner, key, group, rng, arena in groups:
+        _check_move_time()
         kind = group[0]["type"]
         face = plan.facings[owner].get(key)
         if face and face != group[0]["face"]:
             group = _transform_placements(group, group[0]["face"], face, (0, 0))
+        x0, z0, x1, z1 = _maze_bounds(group[:1])
+        cx, cz = (x0+x1)//2, (z0+z1)//2
+        pin = plan.positions[owner].get(key)
+        if pin and key in ("entrance", "exit"):
+            # Portal pins are door coordinates, even when the exit includes a vault.
+            cx, cz = next(d["cell"] for d in group[0]["doors"] if d["role"] == key)
+        # Windows adapt to neighbours once all pinned footprints are known.
+        if pin and kind in _WINDOW_ROOMS:
+            group[0]["protected"] = set()
         level = len(plan)-1 if kind == MINOTAUR_YARD else owner
         levels = [level]
         staircase = kind == STAIRCASE_FUNCTION_NAME
@@ -9164,12 +9669,6 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
         if key == "entrance" or any(r["type"] == "treasury" for r in group):
             # Keep upper floors clear of the entrance approach and beacon shaft.
             levels = range(len(plan))
-        x0, z0, x1, z1 = _maze_bounds(group[:1])
-        cx, cz = (x0+x1)//2, (z0+z1)//2
-        pin = plan.positions[owner].get(key)
-        if pin and key in ("entrance", "exit"):
-            # Portal pins are door coordinates, even when the exit includes a vault.
-            cx, cz = next(d["cell"] for d in group[0]["doors"] if d["role"] == key)
         left, top, right, bottom = _maze_bounds(
             {"footprint": r["footprint"] | r["protected"]} for r in group
         )
@@ -9190,20 +9689,29 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
                 break
         else:
             i, other = conflict
+            neighbour = next(g[0] for a, k, g, *_ in groups if (a, k) == other)
             raise _PlacementError(
-                tr("Этаж {0} — нет места для помещения. Проверьте свободное место на других этажах.",
-                   "Floor {0} — no room for placement. Check clearance on other floors.").format(i+1),
+                tr("Этаж {0} — {1} (этаж {2}) и {3} (этаж {4}). "
+                   "Пересекаются зоны, зарезервированные на нескольких этажах. "
+                   "Проверьте место для лестницы, входа или шахты маяка.",
+                   "Floor {0} — {1} (floor {2}) and {3} (floor {4}). "
+                   "Their reserved areas overlap across floors. Check the stairs, entrance or beacon shaft.").format(
+                       i+1, _placement_name(group[0]), level+1, _placement_name(neighbour), other[0]+1),
                 {(owner, key), other})
         shifted = _transform_placements(group, "east", "east", (dx, dz))
         if pin:
             for i in room_levels:
                 if not all(_can_place_room(room, floors[i]) for room in shifted):
-                    keys = {r["design_key"] for r in floors[i] if "design_key" in r
-                            and any(not _can_place_room(room, [r]) for room in shifted)}
-                    raise _PlacementError(
-                        tr("Этаж {0} — помещения пересекаются или перекрывают дверь или окно.",
-                           "Floor {0} — rooms overlap or block a door or window.").format(i+1),
-                        keys | {(owner, key)})
+                    conflicts = []
+                    for room in shifted:
+                        for other in floors[i]:
+                            if _can_place_room(room, [other]) or _join_courtyards(room, other):
+                                continue
+                            conflicts.append((room, other))
+                    if not conflicts:
+                        continue
+                    keys = {r["design_key"] for _, r in conflicts if "design_key" in r}
+                    raise _PlacementError(_placement_conflict(i, *conflicts[0]), keys | {(owner, key)})
         for i in levels:
             occupied[i].append((*bounds, i != level and not staircase, (owner, key)))
         for room in shifted:
@@ -9213,7 +9721,7 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
             elif room is shifted[0] or room["type"] == "pantry":
                 room.update(design_key=(owner, key), anchor=(x, z))
         if arena and separate_exit:
-            shifted[0]["exit_branch"] = 1 - shifted[0].get("maze_entry", 0)
+            shifted[0]["exit_branch"] = shifted[0]["maze_exit"]
         if key == "exit" and final is not None:
             shifted[0]["exit_branch"] = 0
         floors[level].extend(shifted)
@@ -9235,16 +9743,33 @@ def _design_rooms(plan, seed, color, dungeon, attempt=0):
             for door in room["doors"]:
                 if door["role"] and room["type"] != "treasury":
                     room.update(design_key=(level, door["role"]), anchor=door["cell"])
+    for level, rooms in enumerate(floors):
+        _group_joined_yards(rooms, level)
+        if not _edited_floor(plan, level):
+            continue
+        if dungeon:
+            for room in rooms:
+                if room["type"] in _WINDOW_ROOMS:
+                    room["protected"] = set()
+        else:
+            _fit_floor_windows(plan, level, rooms, seed, color)
     return floors, occupied
 
 
+def _edited_floor(plan, level):
+    return bool(plan.positions[level] or (level and any(
+        key in plan.positions[level-1] for key in plan.stair_keys[level-1])))
+
+
 class _NoPassage(_PlacementError):
-    def __init__(self, cells, level=None, keys=()):
-        message = tr("Нет места для коридора. Раздвиньте помещения у дверей.",
-                     "No room for a corridor. Leave more space by the doors.")
+    def __init__(self, cells, level=None, keys=(), detail=""):
+        self.detail = detail
+        message = tr("Нет места для коридора.", "No room for a corridor.")
         if level is not None:
-            message = tr("Этаж {0} — нет места для коридора. Раздвиньте помещения у дверей.",
-                         "Floor {0} — no room for a corridor. Leave more space by the doors.").format(level+1)
+            message = tr("Этаж {0} — нет места для коридора.",
+                         "Floor {0} — no room for a corridor.").format(level+1)
+        if detail:
+            message += " " + detail
         super().__init__(message, keys, cells, level)
 
 
@@ -9259,18 +9784,24 @@ def _around(cells, radius):
     return {(x+a, z+b) for x, z in cells for a in offsets for b in offsets}
 
 
-def _passage_path(start, goals, blocked, target, limits, start_face):
+def _passage_path(start, goals, blocked, target, limits, start_face, occupied, *,
+                  track_direction=False, allow_short=False, search_limit=None):
     """A* between centres of standard 3×3 sections, including their shared walls."""
     import heapq
 
-    # Centres four blocks apart share a wall. A longer span has to fit at least
-    # one straight section (three blocks inside, plus a wall). 8..11 and 4
-    # generate every possible longer span without stretching any template.
+    # Centres four blocks apart share a wall. A separate straight needs at least
+    # eight. A final step of 5..7 can fit if a junction later absorbs the gap.
     left, top, right, bottom = limits
+    # On the editor's first pass any extra block costs more than all the
+    # turns in a simple path. Keep the bend-averse search for fallback routes.
+    unit = (right-left+1)*(bottom-top+1) if allow_short else 1
     tx, tz = target
-    previous = {start: None}
-    costs = {start: 0}
-    queue = [(0, 0, start)]
+    obstacles = blocked | occupied
+    retry = not track_direction and not search_limit
+    first = (*start, *DIR_VECTORS[start_face]) if track_direction else start
+    previous = {first: None}
+    costs = {first: 0}
+    queue = [(0, 0, first)]
 
     def clear_path(path):
         # A detour to match offset doorways can double back over its own first span.
@@ -9284,11 +9815,12 @@ def _passage_path(start, goals, blocked, target, limits, start_face):
             used.update(_around(cells, 3))
         return True
 
-    while queue:
+    while queue and (not search_limit or len(previous) < search_limit):
+        _check_move_time()
         _, cost, point = heapq.heappop(queue)
         if costs[point] != cost:
             continue
-        x, z = point
+        x, z = point[:2]
         parent = previous[point]
         # A bend needs a separate junction, whereas straight steps merge.
         incoming = (x-parent[0], z-parent[1]) if parent else DIR_VECTORS[start_face]
@@ -9296,32 +9828,52 @@ def _passage_path(start, goals, blocked, target, limits, start_face):
             alignment = incoming[0]*dx + incoming[1]*dz
             if alignment < 0:
                 continue
-            turn = 0 if alignment else 8
+            turn = 0 if alignment else (1 if allow_short else 8)
             for n in range(12):
                 step = x+n*dx, z+n*dz
-                if n and (step in blocked or not (left <= step[0] <= right and top <= step[1] <= bottom)):
+                if n and (step in obstacles or not (left <= step[0] <= right and top <= step[1] <= bottom)):
                     break
-                if n == 0 or 4 <= n <= 7:
-                    # The last four blocks connect flush to the destination section.
+                if n <= 7 and (allow_short or n == 0 or n >= 4):
+                    # A flush connection may enter the network buffer, never a room or another approach.
                     goal = step[0]+4*dx, step[1]+4*dz
-                    if goal in goals:
+                    if goal in goals and all((step[0]+i*dx, step[1]+i*dz) not in blocked
+                                             for i in (1, 2, 3)):
                         path = [goal]
                         node = point
                         while node is not None:
-                            path.append(node)
+                            path.append(node[:2])
                             node = previous[node]
                         if clear_path(path):
                             return path
-                if n != 4 and n < 8:
+                        if 0 < n < 4:
+                            # A rejected shortcut must not change the standard search.
+                            continue
+                        if retry:
+                            # A cheaper arrival from the wrong side can force a loop.
+                            # Keep alternate arrival directions only on this retry.
+                            retry = False
+                            try:
+                                return _passage_path(start, goals, blocked, target, limits, start_face,
+                                                     occupied, track_direction=True, allow_short=allow_short)
+                            except _NoPassage:
+                                pass  # Keep looking for a different goal in the original search.
+                # A short first leg can share a type 3 section with its turn.
+                if n < 4 or (4 < n < 8 and not (allow_short and parent is None and alignment)):
                     continue
-                new = cost+n+1+turn
+                new = cost + (n*unit if allow_short else n+1) + turn
+                if track_direction:
+                    step = (*step, dx, dz)
                 if new >= costs.get(step, math.inf):
                     continue
                 costs[step] = new
                 previous[step] = point
                 distance = abs(tx-step[0])+abs(tz-step[1])
-                heapq.heappush(queue, (new+distance, new, step))
-    raise _NoPassage(_around((start, target), 2))
+                heapq.heappush(queue, (new+distance*unit, new, step))
+    raise _NoPassage(_around((start, target), 2), detail=tr(
+        "Не найден свободный путь от {0} к сети проходов около {1}. "
+        "Освободите место для прохода шириной 3 блока.",
+        "No clear path from {0} to the passages near {1}. "
+        "Leave room for a 3-block-wide passage.").format(start, target))
 
 
 def _span_count(distance):
@@ -9343,26 +9895,254 @@ def _straight_sections(wall, direction, distance):
         wall = _advance(wall, direction, length+1)
 
 
-def _passage_sections(ports, blocked, limits, clearance=3):
+def _align_passage_ends(links, blocked):
+    """Extend a door approach to meet the line between two facing doors."""
+    for along, axis in enumerate(("east", "south")):
+        across = 1-along
+        starts, ends = {}, {}
+        for point, exits in links.items():
+            line, pos = point[across], point[along]
+            if OPPOSITE_DIRECTIONS[axis] in exits:
+                starts[line] = min(starts.get(line, pos), pos)
+            if axis in exits:
+                ends[line] = max(ends.get(line, pos), pos)
+        for node, exits in links.items():
+            if len(exits) != 1:
+                continue
+            face, = exits
+            if not DIR_VECTORS[face][across]:
+                continue
+            # Keep the crossing and the door within one standard section.
+            tail = []
+            for distance in range(1, CORRIDOR_MAX_LENGTH-2):
+                crossing = _advance(node, face, -distance)
+                if crossing in links or crossing in blocked:
+                    break
+                tail.append(_advance(node, face, 1-distance))
+                line = crossing[across]
+                if (line in starts and line in ends
+                        and starts[line]+4 <= node[along] <= ends[line]-4):
+                    return node, crossing, face, tail
+
+
+def _straight_distance(a, b, blocked, maximum=None):
+    """Wall-to-wall span if a straight passage fits between opposing doors."""
+    wall, face = a["cell"], a["dir"]
+    x, z = b["cell"]
+    distance = abs(x-wall[0]) + abs(z-wall[1])
+    if (distance >= CORRIDOR_MIN_LENGTH+1 and (maximum is None or distance <= maximum)
+            and b["dir"] == OPPOSITE_DIRECTIONS[face] and _advance(wall, face, distance) == (x, z)
+            and all(_advance(wall, face, n) not in blocked for n in range(2, distance-1))):
+        return distance
+
+
+def _junction_for_ports(ports, blocked):
+    """Fit opposite and side doors to one junction, leaving room at the corners."""
+    walls = {d["dir"]: d["cell"] for d in ports}
+    if len(walls) != len(ports):
+        return
+    xs, zs = zip(*walls.values())
+    if max(max(xs)-min(xs), max(zs)-min(zs)) > MAX_JUNCTION_SPAN:
+        return
+
+    def origins(axis, low, high, span):
+        # A facing door fixes its wall. A side door constrains the usable
+        # interval along that wall without forcing it to be centred.
+        starts, ends = [], []
+        for face, point in walls.items():
+            if face in (low, high):
+                start = end = point[axis] if face == low else point[axis]-span
+            else:
+                start, end = point[axis]-span+2, point[axis]-2
+            starts.append(start)
+            ends.append(end)
+        return range(max(starts), min(ends)+1)
+
+    for width, length in PLAN_JUNCTION_SIZES:
+        for face in (("east",) if width == length else ("east", "south")):
+            w, h = (length, width) if face == "east" else (width, length)
+            for x, z in product(origins(0, "east", "west", w+1), origins(1, "south", "north", h+1)):
+                if any((x+i, z+j) in blocked for i in range(2, w) for j in range(2, h)):
+                    continue
+                faces = (face, OPPOSITE_DIRECTIONS[face], RIGHT_DIRECTIONS[face], LEFT_DIRECTIONS[face])
+                positions = list(_junction_positions(length, width))
+                corner = (x, z) if face == "east" else (x+w+1, z)
+                origin = _advance(_advance(corner, face, -1), RIGHT_DIRECTIONS[face], positions[0])
+                for i, direction in enumerate(faces):
+                    if direction in walls:
+                        u, v = walls[direction]
+                        dx, dz = DIR_VECTORS[RIGHT_DIRECTIONS[face] if i < 2 else face]
+                        positions[i] = (u-corner[0])*dx + (v-corner[1])*dz
+                part = _room_geometry(CORRIDOR2_FUNCTION_NAME, face, origin, length, width, positions=positions)
+                for direction, door in zip(faces, part["doors"]):
+                    door["used"] = direction in walls
+                return part
+
+
+def _direct_bend(a, b, along, across, blocked):
+    """Turn once at the intersection of the two door axes."""
+    if min(along, across) < 2:
+        return
+    if any(_advance(d["cell"], d["dir"], n) in blocked
+           for d, span in ((a, along), (b, across)) for n in range(2, span+1)):
+        return
+    if along == 2:
+        a, b, along, across = b, a, across, along
+    face = a["dir"]
+    side = OPPOSITE_DIRECTIONS[b["dir"]]
+    if across == 2:
+        # A capped type 3 has its side opening exactly two blocks from the end.
+        corner = _advance(a["cell"], face, along)
+        parts = _straight_with_branches(a["cell"], face, along+2, [(corner, side)])
+        parts[-1]["doors"][1]["used"] = False
+        return parts
+
+    def extension(distance):
+        # A width-three arm includes the block beyond the turning axis.
+        extra = distance + 1 - max(PLAN_BEND_LENGTHS)
+        return max(CORRIDOR_MIN_LENGTH+1, extra) if extra > 0 else 0
+
+    first, last = extension(along), extension(across)
+    wall = _advance(a["cell"], face, first)
+    turn = "left" if LEFT_DIRECTIONS[face] == side else "right"
+    bend = _room_geometry(CORRIDOR5_FUNCTION_NAME, face, _advance(wall, face, -1),
+                          along-first+1, 3, turn_side=turn, second_length=across-last+1)
+    for door in bend["doors"]:
+        door["used"] = True
+    return [*_straight_sections(a["cell"], face, first), bend,
+            *_straight_sections(bend["doors"][1]["cell"], side, last)]
+
+
+def _offset_passage(a, b, along, side, offset, blocked):
+    """Use opposite side openings of a transverse corridor with capped ends."""
+    if along < 4 or not offset:
+        return
+    # Try the two ends first. A middle position can avoid a blocked turn.
+    span = along-4
+    if 0 < span < CORRIDOR_MIN_LENGTH+1:
+        return
+    face = a["dir"]
+    # Find the first obstacle on each axis once, even if many transverse
+    # positions need checking on a long run.
+    def reach(door):
+        for n in range(span+1):
+            if _advance(door["cell"], door["dir"], n+2) in blocked:
+                return n-1
+        return span
+
+    left, right = reach(a), reach(b)
+    if left + right < span:
+        return
+    for first in (0, span, *range(4, span-3)):
+        last = span-first
+        if first > left or last > right:
+            continue
+        _check_move_time()
+        start = _advance(a["cell"], face, first+2)
+        end = _advance(start, side, offset)
+        if any(_advance(start, side, n) in blocked for n in range(1, offset)):
+            continue
+        cross = _straight_with_branches(_advance(start, side, -2), side, offset+4,
+                                        [(start, b["dir"]), (end, face)])
+        cross[0]["doors"][0]["used"] = cross[-1]["doors"][1]["used"] = False
+        return [*_straight_sections(a["cell"], face, first), *cross,
+                *_straight_sections(_advance(end, face, 2), face, last)]
+
+
+def _shared_passage(ports, blocked):
+    """Connect a row of doors, including staggered pairs too close for junctions."""
+    approaches = [(_advance(d["cell"], d["dir"], 2), d["dir"]) for d in ports]
+    for axis, face in enumerate(("east", "south")):
+        across = 1-axis
+        if any(p[across] != approaches[0][0][across] for p, _ in approaches):
+            continue
+        first = min(p for p, _ in approaches)
+        last = max(p for p, _ in approaches)
+        if first == last:
+            return
+        reverse = OPPOSITE_DIRECTIONS[face]
+        if any((d == face and p != first) or (d == reverse and p != last) for p, d in approaches):
+            return
+        span = last[axis]-first[axis]
+        if any(_advance(first, face, n) in blocked for n in range(span+1)):
+            return
+        branches = [(p, OPPOSITE_DIRECTIONS[d]) for p, d in approaches if d not in (face, reverse)]
+        try:
+            parts = _straight_with_branches(_advance(first, face, -2), face, span+4, branches)
+        except _NoPassage:
+            return  # A side door fell on a seam between sections.
+        parts[0]["doors"][0]["used"] = (first, face) in approaches
+        parts[-1]["doors"][1]["used"] = (last, reverse) in approaches
+        return parts
+
+
+def _compact_passage(ports, blocked):
+    if len(ports) == 2:
+        a, b = ports
+        face = a["dir"]
+        x, z = a["cell"]
+        u, v = b["cell"]
+        dx, dz = DIR_VECTORS[face]
+        along = (u-x)*dx + (v-z)*dz
+        across = (v-z)*dx - (u-x)*dz
+        side = (RIGHT_DIRECTIONS if across > 0 else LEFT_DIRECTIONS)[face]
+        if b["dir"] == OPPOSITE_DIRECTIONS[side]:
+            parts = _direct_bend(a, b, along, abs(across), blocked)
+        elif b["dir"] == OPPOSITE_DIRECTIONS[face] and across:
+            parts = _offset_passage(a, b, along, side, abs(across), blocked)
+        else:
+            return
+        if parts:
+            return parts
+    elif len(ports) > 2 and (parts := _shared_passage(ports, blocked)):
+        return parts
+    if 2 <= len(ports) <= 4 and (part := _junction_for_ports(ports, blocked)):
+        return [part]
+
+
+def _passage_sections(ports, blocked, limits, clearance=3, short_links=None, search_limit=None, *,
+                      hall_ends=(), compact=True):
     """Connect door approaches, then use the actual corridor templates at each junction."""
     if len(ports) == 2:
         # Facing doors don't require a 3×3 junction at each end. In particular
         # a short gap may fit one straight section but not two junctions.
         a, b = ports
-        wall, face = a["cell"], a["dir"]
-        x, z = b["cell"]
-        distance = abs(x-wall[0]) + abs(z-wall[1])
-        if (distance >= CORRIDOR_MIN_LENGTH+1 and b["dir"] == OPPOSITE_DIRECTIONS[face]
-                and _advance(wall, face, distance) == (x, z)
-                and all(_advance(wall, face, n) not in blocked for n in range(2, distance-1))):
-            return list(_straight_sections(wall, face, distance))
+        if distance := _straight_distance(a, b, blocked):
+            return list(_straight_sections(a["cell"], a["dir"], distance))
+    if compact and (parts := _compact_passage(ports, blocked)):
+        return parts
     links = defaultdict(dict)
     for door in ports:
         node = _advance(door["cell"], door["dir"], 2)
         if node in blocked:
-            raise _NoPassage(_around((node,), 2))
+            raise _NoPassage(_around((node,), 2), detail=tr(
+                "Перед дверью в X={0}, Z={1} не помещается проход шириной 3 блока.",
+                "There is no space for a 3-block-wide passage outside the door at X={0}, Z={1}.").format(*door["cell"]))
         links[node][OPPOSITE_DIRECTIONS[door["dir"]]] = None
 
+    # A 1..3 block gap cannot hold a separate section. Let the straight
+    # continue to the door and put the side openings at the crossing instead.
+    extension = None
+    if short_links is not None and len(links) >= 3:
+        extension = _align_passage_ends(links, blocked)
+        if extension:
+            node, crossing, face, tail = extension
+            short_links.append((node, crossing))
+            reserved = _around(tail, 3) - _around([crossing], 3)
+            if not reserved.isdisjoint(links.keys() - {node}):
+                raise _NoPassage(reserved)
+            blocked = blocked | reserved
+            links = defaultdict(dict, ((crossing if p == node else p, exits) for p, exits in links.items()))
+
+    # A single junction can serve coincident approaches. Distinct junctions
+    # need at least four blocks between centres to share only a wall.
+    for a, b in combinations(links, 2):
+        if max(abs(a[0]-b[0]), abs(a[1]-b[1])) < 4:
+            raise _NoPassage(_around((a, b), 2), detail=tr(
+                "Центры проходов {0} и {1} слишком близко. Совместите их или разнесите "
+                "хотя бы на 4 блока по X или Z.",
+                "Passage centres {0} and {1} are too close. Align them or separate them "
+                "by at least 4 blocks along X or Z.").format(a, b))
     pending = list(links)
     connected = {pending.pop(0)}
     occupied = _around(connected, 3)
@@ -9371,14 +10151,21 @@ def _passage_sections(ports, blocked, limits, clearance=3):
             (abs(x-u)+abs(z-v), (x, z), (u, v)) for x, z in pending for u, v in connected)
         pending.remove(start)
         if start in occupied:
-            raise _NoPassage(_around((start, target), 2))
-        obstacles = blocked | occupied | _around(pending, clearance)
+            raise _NoPassage(_around((start, target), 2), detail=tr(
+                "Подход к двери в X={0}, Z={1} пересекает соседний проход. "
+                "Совместите двери по одной оси или раздвиньте их.",
+                "The approach at X={0}, Z={1} overlaps a nearby passage. "
+                "Align the doors or move them farther apart.").format(*start))
+        obstacles = blocked | _around(pending, clearance) if pending else blocked
         start_face = OPPOSITE_DIRECTIONS[next(iter(links[start]))]
-        path = _passage_path(start, connected, obstacles, target, limits, start_face)
+        path = _passage_path(start, connected, obstacles, target, limits, start_face, occupied,
+                             allow_short=short_links is not None, search_limit=search_limit)
         for a, b in zip(path, path[1:]):
             x, z = a
             u, v = b
             length = abs(x-u)+abs(z-v)
+            if short_links is not None and 4 < length < 8:
+                short_links.append((a, b))
             direction = ((u-x)//length, (v-z)//length)
             face = next(name for name, vector in DIR_VECTORS.items() if vector == direction)
             reverse = OPPOSITE_DIRECTIONS[face]
@@ -9389,40 +10176,155 @@ def _passage_sections(ports, blocked, limits, clearance=3):
             connected.add(b)
             occupied.update(_around((_advance(a, face, n) for n in range(1, length+1)), 3))
 
-    return _passage_templates(links)
+    if extension:
+        node, crossing, face, _ = extension
+        links[crossing][face] = node
+        links[node] = {OPPOSITE_DIRECTIONS[face]: crossing, face: None}
+
+    if short_links is None or not any(len(exits) >= 3 for exits in links.values()):
+        return _passage_templates(links, hall_ends=hall_ends)
+
+    # A crossing can belong to either of the two continuous runs. Keep the
+    # ordinary junctions as candidates when a cut would fall on a side door.
+    choices = []
+    crossings = [node for node, exits in links.items() if len(exits) == 4]
+    axes = ("east", "south")
+    variants = product(axes, repeat=len(crossings)) if len(crossings) <= 3 else (
+        (axis,)*len(crossings) for axis in axes)
+    for directions in variants:
+        try:
+            choices.append(_passage_templates(links, dict(zip(crossings, directions)), hall_ends=hall_ends))
+        except _NoPassage:
+            pass
+    try:
+        choices.append(_passage_templates(links, hall_ends=hall_ends))
+    except _NoPassage:
+        if not choices:
+            raise
+    return min(choices, key=_corridor_score)
 
 
-def _passage_templates(links):
+def _corridor_score(parts):
+    """Measure routes between open doors, excluding dead space behind a turn."""
+    distance = turns = 0
+    footprint = set()
+    for part in parts:
+        footprint.update(part["footprint"])
+        doors = [d for d in part["doors"] if d["used"]]
+        if len(doors) == 2:
+            a, b = doors
+            x, z = a["cell"]
+            u, v = b["cell"]
+            if b.get("extra_cells"):
+                # The last opening of a type 4 spans two blocks.
+                distance += min(abs(x-i)+abs(z-j) for i, j in _door_cells(b))
+            else:
+                distance += abs(x-u) + abs(z-v)
+            if a["dir"] != OPPOSITE_DIRECTIONS[b["dir"]]:
+                turns += 1
+            elif x != u and z != v:
+                turns += 2
+        elif len(doors) > 2:
+            # Count a shared run once, plus each spur from its centre line.
+            xs, zs = zip(*(d["cell"] for d in doors))
+            distance += max(xs)-min(xs) + max(zs)-min(zs)
+            if part["type"] == CORRIDOR3_FUNCTION_NAME:
+                sides = [d["dir"] for d in part["doors"][2:] if d["used"]]
+                distance += 2*(len(sides)-len(set(sides)))
+    return distance, turns, len(footprint), len(parts)
+
+
+def _straight_with_branches(wall, direction, distance, branches):
+    """Use the same footprint as a straight, with side doors clear of end walls."""
+    sections = list(_straight_sections(wall, direction, distance))
+    for node, side in branches:
+        cell = _advance(node, side, 2)
+        part = next((r for r in sections if cell in r["footprint"]
+                     and _advance(node, direction, -1) in r["interior"]
+                     and _advance(node, direction, 1) in r["interior"]), None)
+        if part is None:
+            raise _NoPassage(_around((cell,), 2))
+        _add_side_opening(part, node, side)
+    return sections
+
+
+def _add_side_opening(part, node, side):
+    direction = part["face"]
+    if part["type"] == CORRIDOR_FUNCTION_NAME:
+        part["type"] = CORRIDOR3_FUNCTION_NAME
+        part["door_side"] = "left" if side == LEFT_DIRECTIONS[direction] else "right"
+    edge = _advance(part["doors"][0]["cell"], side, 2)
+    part["doors"].append(dict(cell=_advance(node, side, 2), dir=side, used=True, role=None,
+                              wall={_advance(edge, direction, i) for i in range(part["length"]+2)}))
+
+
+def _short_approach_turn(node, exits, links, runs, hall_ends):
+    """Absorb a short straight ending at a door into the adjoining corner."""
+    for direction, neighbour in exits.items():
+        if neighbour is None or links[neighbour] != {OPPOSITE_DIRECTIONS[direction]: node, direction: None}:
+            continue
+        span = abs(node[0]-neighbour[0]) + abs(node[1]-neighbour[1])
+        # Double-door halls can change length. Do not favour a longer hall
+        # merely because it leaves a gap small enough to merge with the turn.
+        if not 5 <= span <= 7 or _advance(neighbour, direction, 2) in hall_ends:
+            continue
+        wall = _advance(node, direction, 2)
+        finish = runs.pop(wall)
+        del runs[finish]
+        # Keep the same footprint, with a solid end wall beyond the turn.
+        side, = exits.keys() - {direction}
+        part, = _straight_with_branches(_advance(node, direction, -2), direction, span+4, [(node, side)])
+        part["doors"][0]["used"] = False
+        return part
+
+
+def _passage_templates(links, through=None, *, hall_ends=()):
     # Each straight run is indexed at both ends so a junction may absorb
     # part of either run without disturbing the junction at its far end.
     runs = {}
+    branches = {}
     junctions = []
+    axes = {}
     for node, exits in links.items():
         face = next((d for d in DIR_ORDER if d in exits and OPPOSITE_DIRECTIONS[d] in exits), None)
-        # Merge consecutive straight sections all the way to the room's wall.
-        straight = face and len(exits) == 2
-        if straight:
-            if exits[OPPOSITE_DIRECTIONS[face]] is not None:
-                continue
+        if face and (len(exits) == 2 or through is not None):
+            axes[node] = through[node] if len(exits) == 4 else face
         else:
             junctions.append((node, face or "east", exits))
+    for node, exits in links.items():
         for direction in ("east", "south"):
-            if direction not in exits or (not straight and exits[direction] is None):
+            if direction not in exits:
+                continue
+            straight = axes.get(node) == direction
+            if straight and exits[OPPOSITE_DIRECTIONS[direction]] is not None:
+                continue
+            if not straight and exits[direction] is None:
                 continue
             wall = _advance(node, direction, -2 if straight else 2)
             end = node
-            while links[end][direction] is not None:
-                end = links[end][direction]
-                if len(links[end]) != 2 or direction not in links[end]:
+            sides = []
+            while True:
+                if axes.get(end) == direction:
+                    sides.extend((end, side) for side in links[end]
+                                 if side not in (direction, OPPOSITE_DIRECTIONS[direction]))
+                if links[end][direction] is None:
                     break
-            at_room = len(links[end]) == 2 and direction in links[end] and links[end][direction] is None
+                end = links[end][direction]
+                if axes.get(end) != direction:
+                    break
+            at_room = axes.get(end) == direction
             finish = _advance(end, direction, 2 if at_room else -2)
             if wall != finish:
                 runs[wall] = finish
                 runs[finish] = wall
+                if sides:
+                    branches[wall] = sides
 
     sections = []
     for node, face, exits in junctions:
+        if len(exits) == 2 and (turn := _short_approach_turn(node, exits, links, runs, hall_ends)):
+            sections.append(turn)
+            continue
         length = 3
         kind, side = CORRIDOR2_FUNCTION_NAME, None
         if len(exits) == 3:
@@ -9438,7 +10340,14 @@ def _passage_templates(links):
         if wall < finish:
             direction = "east" if wall[0] != finish[0] else "south"
             distance = finish[0]-wall[0] + finish[1]-wall[1]
-            sections.extend(_straight_sections(wall, direction, distance))
+            # A short link is legal only if merging runs or extending a type 3
+            # has removed the gap. Never build a one- or two-block corridor.
+            if distance < CORRIDOR_MIN_LENGTH+1:
+                raise _NoPassage(_around((wall, finish), 2))
+            if wall in branches:
+                sections.extend(_straight_with_branches(wall, direction, distance, branches[wall]))
+            else:
+                sections.extend(_straight_sections(wall, direction, distance))
     return sections
 
 
@@ -9468,20 +10377,67 @@ def _extend_junction(node, face, runs):
     return length
 
 
-def _route_sections(ports, level):
+def _link_nearby_yards(ports, blocked, short_links):
+    """Try a straight where two facing junctions would overlap or touch."""
+    yards = [openings for room, openings in ports if room["type"] in JOINABLE_YARDS]
+    parts = []
+    for left, right in combinations(yards, 2):
+        # Keep at least one external opening for the combined branch.
+        if not left or not right or len(left) + len(right) <= 2:
+            continue
+        for a, b in product(left, right):
+            distance = _straight_distance(a, b, blocked, maximum=8)
+            # At four blocks one junction fits, at eight two share a wall.
+            # Keep those options in case another door needs a side branch.
+            alternative = distance in (4, 8)
+            if not distance or (alternative and short_links is None):
+                continue
+            part, = _straight_sections(a["cell"], a["dir"], distance)
+            parts.append(part)
+            blocked.update(_around(part["footprint"], 1))
+            if alternative:
+                short_links.append((a["cell"], b["cell"]))
+            # Carry all external doors forward together so another yard can
+            # join the chain without bypassing a mandatory maze.
+            left.remove(a)
+            right.remove(b)
+            right.extend(left)
+            left.clear()
+            break
+    return parts
+
+
+def _nearby_maze_link(maze_ports, openings):
+    """Find opposing doors that fit a single corridor in a three-block gap."""
+    candidates = []
+    for (door, section), other in product(maze_ports, openings):
+        if door["dir"] != OPPOSITE_DIRECTIONS[other["dir"]]:
+            continue
+        a = _advance(door["cell"], door["dir"], 2)
+        b = _advance(other["cell"], other["dir"], 2)
+        axis = 0 if door["dir"] in ("east", "west") else 1
+        offset = abs(a[1-axis] - b[1-axis])
+        if a[axis] == b[axis] and offset+3 <= CORRIDOR_MAX_LENGTH:
+            candidates.append((offset, door, section, other))
+    return min(candidates, key=lambda c: c[0], default=None)
+
+
+def _route_sections(ports, level, short_links=None, *, via_yards=False):
     """Split the floor at each two-door maze. Keep every other room in one section."""
     start, finish, yards, branches = [], [], [], []
     for room, openings in ports:
+        if not openings:
+            continue
         kind = room["type"]
         if kind in ROUTE_MAZES and len(openings) == 2:
-            entry = room.get("maze_entry", 0)
+            entry = int(_maze_reversed(room))
             yards.append((kind, openings[entry], openings[1-entry]))
         elif kind == STAIRCASE_FUNCTION_NAME:
             (finish if room["design_key"][0] == level else start).extend(openings)
         elif any(d["role"] == "entrance" for d in room["doors"]):
             start.extend(openings)
         elif (kind == "treasury" or any(d["role"] == "exit" for d in room["doors"])
-              or (kind == MINOTAUR_YARD and not any(d.get("disabled") for d in room["doors"]))):
+              or (kind == MINOTAUR_YARD and sum(not d.get("disabled") for d in room["doors"]) == 2)):
             # The final arena already has its own link to the exit.
             finish.extend(openings)
         else:
@@ -9494,26 +10450,200 @@ def _route_sections(ports, level):
                    for u, v in (d["cell"] for d in b))
 
     sections = [start]
+    maze_ports = []
     stores = [doors for kind, doors in branches if kind == "warehouse"]
     while yards:
         yard = min(yards, key=lambda item: distance(sections[-1], [item[1]]))
         yards.remove(yard)
         kind, entry, outlet = yard
         sections[-1].append(entry)
+        maze_ports.append((entry, sections[-1]))
         if kind == MAZE_YARD5_FUNCTION_NAME and stores:
             store = min(stores, key=lambda doors: distance(doors, sections[-1]))
             stores.remove(store)
             branches.remove(("warehouse", store))
             sections[-1].extend(store)
         sections.append([outlet])
+        maze_ports.append((outlet, sections[-1]))
     sections[-1].extend(finish)
-    for _, openings in branches:
+    links = []
+    for kind, openings in branches:
+        # In a three-block gap, offset doors can share one transverse
+        # corridor. A different door of the yard may be closer to a room
+        # on the wrong side of the maze. Keep the whole yard on this leg.
+        if short_links is not None and kind in JOINABLE_YARDS and len(openings) > 1:
+            if link := _nearby_maze_link(maze_ports, openings):
+                _, door, section, other = link
+                maze_ports.remove((door, section))
+                section.remove(door)
+                section.extend(d for d in openings if d is not other)
+                links.append([door, other])
+                short_links.append((door["cell"], other["cell"]))
+                continue
         min(sections, key=lambda section: distance(section, openings)).extend(openings)
-    return sections
+    if via_yards:
+        # A courtyard (or a chain of joined yards) already connects its
+        # openings. Try reaching the maze through it instead of routing a
+        # second path around it. Never move a yard across a mandatory maze.
+        for door, section in maze_ports:
+            if len(section) < 4:
+                continue
+            candidates = []
+            for kind, openings in branches:
+                if kind in JOINABLE_YARDS:
+                    available = [d for d in openings if d in section]
+                    if len(available) >= 2:
+                        candidates.extend(available)
+            if candidates:
+                other = min(candidates, key=lambda d: distance([door], [d]))
+                section.remove(door)
+                section.remove(other)
+                links.append([door, other])
+    return sections + links
 
 
-def _design_corridors(rooms, bounds, rng, bend_chance, clearance, level):
-    """Fit room approaches first. Double doors use type 4, bends use type 5."""
+def _fixed_connections(rooms, reserved, doors, level):
+    """Group touching corridors. A shared opening is already connected."""
+    fixed = [r for r in rooms if r.get("fixed")]
+    if not fixed:
+        return None
+    groups = {r["design_key"]: i for i, r in enumerate(fixed)}
+    pairs = {}
+    for room in fixed:
+        cells = room["footprint"] & reserved
+        if cells:
+            raise _NoPassage(cells, detail=tr(
+                "Закреплённый коридор перекрывает место для входа, окна или шахты маяка.",
+                "A locked corridor covers space reserved for an entrance, window or beacon shaft."))
+        for other in rooms:
+            if room is other:
+                continue
+            overlap = (room["interior"] & other["footprint"]) | (other["interior"] & room["footprint"])
+            if overlap:
+                raise _PlacementError(tr("Этаж {0}. Закреплённый коридор пересекает «{1}» в X={2}, Z={3}.",
+                                         "Floor {0}. A locked corridor overlaps {1} at X={2}, Z={3}.").format(
+                    level+1, _placement_name(other), *min(overlap)),
+                    {room["design_key"], other["design_key"]}, overlap, level)
+    for room, _, door in doors:
+        cells = set(_door_cells(door))
+        for other in rooms if room.get("fixed") else fixed:
+            if room is other or cells.isdisjoint(other["footprint"]):
+                continue
+            mate = next((d for r, _, d in doors if r is other and d["dir"] == OPPOSITE_DIRECTIONS[door["dir"]]
+                         and set(_door_cells(d)) == cells), None)
+            if mate is None:
+                raise _NoPassage(cells, detail=tr(
+                    "В X={0}, Z={1} проход упирается в стену. Совместите проёмы или откройте проход напротив.",
+                    "The opening at X={0}, Z={1} meets a wall. Align the openings or open the opposite side.").format(
+                        *door["cell"]))
+            if other.get("fixed"):
+                pairs[id(door)] = other["design_key"]
+                if room.get("fixed"):
+                    old, new = groups[room["design_key"]], groups[other["design_key"]]
+                    groups = {k: new if v == old else v for k, v in groups.items()}
+            else:
+                pairs[id(door)] = room["design_key"]
+    return groups, pairs
+
+
+def _fixed_sections(sections, network, free, split):
+    """Connect each locked component within one leg of the mandatory maze route."""
+    groups, pairs = network
+    targets = {}
+    remaining = [[] for _ in sections]
+    for i, section in enumerate(sections):
+        for door in section:
+            if id(door) not in pairs:
+                remaining[i].append(door)
+                continue
+            group = groups[pairs[id(door)]]
+            if targets.setdefault(group, i) != i:
+                raise _NoPassage(_door_cells(door), detail=tr(
+                    "Закреплённый коридор обходит обязательный двор-лабиринт.",
+                    "A locked corridor bypasses a required courtyard maze."))
+
+    def distance(a, b):
+        x, z = a["cell"]
+        u, v = b["cell"]
+        return abs(x-u)+abs(z-v)
+
+    attached = [set() for _ in sections]
+    for group in sorted(set(groups.values())):
+        ends = free[group]
+        i = targets.get(group)
+        if i is None:
+            if not ends:
+                raise _NoPassage((), detail=tr("У закреплённых коридоров нет выхода к комнатам.",
+                                               "The locked corridors have no opening to the rooms."))
+            i = min(range(len(sections)), key=lambda j: min(
+                (distance(a, b) for a in ends for b in sections[j]), default=math.inf))
+        attached[i].add(group)
+
+    result = []
+    for other, components in zip(remaining, attached):
+        if not components:
+            result.append(other)
+            continue
+        for group in sorted(components):
+            if not free[group] and (other or len(components) > 1):
+                raise _NoPassage((), detail=tr(
+                    "Все проходы закреплённого коридора заняты. Откройте ещё один для остальных комнат.",
+                    "All locked corridor openings are occupied. Open another for the remaining rooms."))
+        # Two pinned sections may have a short straight link between them.
+        # Reserve it separately so the router needn't join it to a third door.
+        groups_left = [free[g].copy() for g in sorted(components)]
+        while split and len(groups_left) > 1:
+            links = ((distance(a, b), i, j, a, b)
+                     for i, left in enumerate(groups_left)
+                     for j, right in enumerate(groups_left) if j > i
+                     and (len(left)+len(right) > 2 or (len(groups_left) == 2 and not other))
+                     for a in left for b in right
+                     if a["dir"] == OPPOSITE_DIRECTIONS[b["dir"]]
+                     and distance(a, b) > CORRIDOR_MIN_LENGTH
+                     and _advance(a["cell"], a["dir"], distance(a, b)) == b["cell"])
+            link = min(links, key=lambda l: l[0], default=None)
+            if link is None:
+                break
+            _, i, j, a, b = link
+            result.append([a, b])
+            groups_left[i].extend(groups_left.pop(j))
+            groups_left[i].remove(a)
+            groups_left[i].remove(b)
+        ends = [d for group in groups_left for d in group]
+        if not ends:
+            continue
+        if len(ends)+len(other) < 2:
+            raise _NoPassage(_door_cells(ends[0]), detail=tr(
+                "Лишний проход ведёт наружу. Закройте его или добавьте помещение.",
+                "An unconnected opening leads outside. Close it or add another room."))
+        # When both ends of a locked straight are free, route each side
+        # independently instead of building a second path around the straight.
+        if split and len(groups_left) == 1 and 1 < len(ends) <= len(other):
+            branches = [[end] for end in ends]
+            for branch in branches:
+                door = min(other, key=lambda d: distance(branch[0], d))
+                other.remove(door)
+                branch.append(door)
+            for door in other:
+                min(branches, key=lambda b: distance(b[0], door)).append(door)
+            # Facing openings five to seven blocks apart fit one straight,
+            # but their approach centres are too close for two junctions.
+            # Keep each branch's natural order and reroute only the excess.
+            available = [b for b in branches if _straight_distance(b[0], b[1], (), maximum=7) not in (5, 6, 7)]
+            if available:
+                for branch in branches:
+                    if branch not in available:
+                        for door in branch[2:]:
+                            min(available, key=lambda b: distance(b[0], door)).append(door)
+                        del branch[2:]
+            result.extend(branches)
+        else:
+            result.append(other + ends)
+    return result
+
+
+def _corridor_inputs(rooms, bounds):
+    """Collect fixed obstacles and doorways once per floor."""
     reserved = {(x, z) for a, b, c, d, other, _ in bounds if other
                 for x in range(a, c+1) for z in range(b, d+1)}
     solid = {cell for r in rooms for cell in r["footprint"]}
@@ -9530,21 +10660,77 @@ def _design_corridors(rooms, bounds, rng, bend_chance, clearance, level):
                 continue
             doors.append((room, i, door))
 
+    return solid, reserved, doors, _around(solid, 1) | _around(reserved, 2)
+
+
+def _door_hall(door, length):
+    """Align the double door with the middle of the long wall of a type 4."""
+    face = LEFT_DIRECTIONS[door["dir"]]
+    template = _room_geometry(CORRIDOR4_FUNCTION_NAME, face, (0, 0), length, door_side="left")
+    x, z = min(_door_cells(door))
+    u, v = min(_door_cells(template["doors"][2]))
+    hall = _room_geometry(CORRIDOR4_FUNCTION_NAME, face, (x-u, z-v), length, door_side="left")
+    hall["doors"][2]["used"] = True
+    return hall
+
+
+def _hall_options(door, solid, reserved, obstacles, landings=None):
+    options = []
+    blocked = set()
+    for length in (*CORRIDOR4_LENGTHS, 4):
+        # Only try the compact landing in tight spaces. Adding another pair
+        # of ends to every staircase multiplies the hall combinations.
+        if length == 4 and options:
+            break
+        hall = _door_hall(door, length)
+        if hall["interior"] & solid or hall["footprint"] & reserved:
+            blocked.update(hall["footprint"])
+            continue
+        for end in range(2):
+            port = hall["doors"][end]
+            node = _advance(port["cell"], port["dir"], 2)
+            landing = (port["cell"], OPPOSITE_DIRECTIONS[port["dir"]])
+            flush = landings and landing in landings
+            if not flush and node in obstacles:
+                blocked.update(_around((node,), 2))
+                continue
+            # Each candidate retains its own set of open doors.
+            doors = [d.copy() for d in hall["doors"]]
+            doors[end]["used"] = True
+            if flush:
+                return [(dict(hall, doors=doors), end)]
+            options.append((dict(hall, doors=doors), end))
+    if not options:
+        raise _NoPassage(blocked, detail=tr(
+            "У двойной двери в X={0}, Z={1} нет места для секции типа 4 с доступным выходом. "
+            "Освободите место перед дверью и у одного из торцов секции.",
+            "The double door at X={0}, Z={1} needs a type 4 corridor with an accessible end. "
+            "Clear the doorway and one end of the corridor.").format(*door["cell"]))
+    return options
+
+
+def _design_corridors(rooms, inputs, rng, bend_chance, clearance, level, halls=None, reverse=False,
+                      from_exit=False, short_links=None, search_limit=None, network=None, split=False, start=0,
+                      via_yards=False):
+    solid, reserved, doors, obstacles = inputs
+    solid = solid.copy()
+    choices = iter(halls) if halls is not None else None
     parts, ports, branch = [], [], []
+    free = defaultdict(list)
+    joined = {}
+    paired = network[1] if network else {}
     for room, index, door in doors:
         port = door
-        if door.get("extra_cells"):
-            # Align the two leaves with the middle of the long wall of a type 4.
-            face = LEFT_DIRECTIONS[door["dir"]]
-            length = rng.choice(CORRIDOR4_LENGTHS)
-            hall = _room_geometry(CORRIDOR4_FUNCTION_NAME, face, (0, 0), length, door_side="left")
-            x, z = min(_door_cells(door))
-            u, v = min(_door_cells(hall["doors"][2]))
-            hall = _room_geometry(CORRIDOR4_FUNCTION_NAME, face, (x-u, z-v), length, door_side="left")
+        if id(door) in paired and room.get("fixed"):
+            continue
+        if door.get("extra_cells") and id(door) not in paired:
+            if choices is None:
+                hall = _door_hall(door, rng.choice(CORRIDOR4_LENGTHS))
+            else:
+                hall, end = next(choices)
             if hall["interior"] & solid or hall["footprint"] & reserved:
                 raise _NoPassage(hall["footprint"])
-            port = hall["doors"][rng.randrange(2)]
-            hall["doors"][2]["used"] = True
+            port = hall["doors"][rng.randrange(2) if choices is None else end]
             parts.append(hall)
             solid.update(hall["footprint"])
         elif (bend_chance and room["type"] in (*MAZE_ROOM_TYPES, *MAZE_COURTYARD_TYPES)
@@ -9564,67 +10750,478 @@ def _design_corridors(rooms, bounds, rng, bend_chance, clearance, level):
                 break
         if port is not door:
             port["used"] = True
-        if index == room.get("exit_branch"):
+        if room.get("fixed"):
+            free[network[0][room["design_key"]]].append(port)
+        elif index == room.get("exit_branch"):
             branch.append(port)
+        elif "yard_group" in room:
+            group = room["yard_group"]
+            if group not in joined:
+                joined[group] = []
+                ports.append((room, joined[group]))
+            joined[group].append(port)
         else:
             if not ports or ports[-1][0] is not room:
                 ports.append((room, []))
             ports[-1][1].append(port)
 
-    blocked = _around(solid, 1) | _around(reserved, 2)
+    blocked = obstacles | _around((cell for part in parts for cell in part["footprint"]), 1)
+    if halls is not None:
+        parts.extend(_link_nearby_yards(ports, blocked, short_links))
     left, top, right, bottom = _maze_bounds([{"footprint": blocked}])
     limits = left-16, top-16, right+16, bottom+16
-    sections = _route_sections(ports, level)
-    if clearance > 3:
+    sections = _route_sections(ports, level, short_links, via_yards=via_yards)
+    if halls is None and clearance > 3:
         for section in sections:
             rng.shuffle(section)
         rng.shuffle(sections)
+    elif from_exit:
+        # A passage laid first may cut off a later pair of maze openings.
+        sections.reverse()
     if branch:
         sections.insert(0, branch)
+    if network:
+        # A hall against a locked corridor already has its connection. Route
+        # the remaining openings instead of putting a junction inside the hall.
+        groups, pairs = network
+        attached = {d["cell"]: (r["design_key"], d) for r, _, d in doors
+                    if r.get("fixed") and id(d) not in pairs and not d.get("extra_cells")}
+        pairs = pairs.copy()
+        for section in sections:
+            for port in section:
+                if port["cell"] in attached:
+                    key, mate = attached[port["cell"]]
+                    pairs[id(port)] = key
+                    free[groups[key]].remove(mate)
+        sections = _fixed_sections(sections, (groups, pairs), free, split)
+    hall_ends = {d["cell"] for part in parts if part["type"] == CORRIDOR4_FUNCTION_NAME
+                 for d in part["doors"][:2] if d["used"]}
     for i, section in enumerate(sections):
+        if reverse:
+            section.reverse()
+        if start and len(section) > 2:
+            index = start % len(section)
+            section = section[index:] + section[:index]
         # Reserve the approaches of the remaining sections before routing this one.
         approaches = _around((_advance(d["cell"], d["dir"], 2)
                               for later in sections[i+1:] for d in later), clearance)
-        passage = _passage_sections(section, blocked | approaches, limits, clearance)
+        passage = _passage_sections(section, blocked | approaches, limits, clearance, short_links, search_limit,
+                                    hall_ends=hall_ends, compact=halls is not None)
         parts.extend(passage)
         if i+1 < len(sections):
             blocked.update(_around((cell for r in passage for cell in r["footprint"]), 1))
     for part in parts:
         part.update(y=0, floor_y=0)
-    return parts, [door for _, _, door in doors]
+    return parts
 
 
-def _design_layout(plan, seed, color, dungeon):
-    for attempt in range(4):
+def _routing_options(inputs, network):
+    solid, reserved, doors, obstacles = inputs
+    paired = network[1] if network else {}
+    landings = {(d["cell"], d["dir"]) for r, _, d in doors if r.get("fixed")
+                and id(d) not in paired and not d.get("extra_cells")}
+    return [_hall_options(d, solid, reserved, obstacles, landings) for _, _, d in doors
+            if d.get("extra_cells") and id(d) not in paired]
+
+
+def _best_design_corridors(rooms, bounds, level, rng=None):
+    """Use seeded variety on automatic floors and fixed routing choices on edited floors."""
+    inputs = _corridor_inputs(rooms, bounds)
+    doors = [door for _, _, door in inputs[2]]
+    network = _fixed_connections(rooms, inputs[1], inputs[2], level)
+    best = None
+    failure = None
+
+    def consider(chance, clearance, halls=None, reverse=False, from_exit=False, search_limit=None):
+        nonlocal best, failure
+        # On edited floors also try joining a branch close to a junction. Only
+        # repeat the search with standard spans if a short link changed a path.
+        for split in ((True, False) if network else (False,)):
+            try_spans(chance, clearance, halls, reverse, from_exit, search_limit, split)
+
+    def try_spans(chance, clearance, halls, reverse, from_exit, search_limit, split):
+        nonlocal best, failure
+        for short_links in (([], None) if rng is None else (None,)):
+            _check_move_time()
+            try:
+                parts = _design_corridors(rooms, inputs, rng, chance, clearance, level, halls, reverse,
+                                          from_exit, short_links, search_limit, network, split)
+            except _NoPassage as error:
+                if not search_limit and not short_links and not chance and clearance == 3 and failure is None:
+                    failure = error.cells, error.detail
+            else:
+                score = _corridor_score(parts)
+                if best is None or score < best[0]:
+                    best = score, parts, halls
+            if not short_links:
+                break
+
+    if rng is not None:
+        for chance, clearance in ((0.5, 3), (0, 3), (0.25, 5), (0, 6)):
+            consider(chance, clearance)
+            if best:
+                break
+    else:
+        # Fixed order also breaks equal scores independently of the seed.
+        options = _routing_options(inputs, network)
+        mazes = [r for r in rooms if r["type"] in ROUTE_MAZES]
+        # Only a through maze splits the route into sections whose order matters.
+        directions = (False, True) if any("maze_entry" in r for r in mazes) else (False,)
+        count = math.prod(map(len, options))
+        variants = 2 * len(CORRIDOR4_LENGTHS)
+        # Even a dead-end maze can require a long detour around its walls.
+        # Try both ends of the shortest halls before varying every length.
+        if mazes and count > variants:
+            shortest = [[option for option in group if option[0]["length"] == group[0][0]["length"]]
+                        for group in options]
+            if math.prod(map(len, shortest)) <= 8:
+                for from_exit in directions:
+                    for halls in product(*shortest):
+                        for reverse in (False, True):
+                            consider(0, 3, halls, reverse, from_exit, search_limit=4096)
+                    if best:
+                        return best[1], doors
+        orders = [(3, from_exit) for from_exit in directions] + [(5, False), (6, False)]
+        for clearance, from_exit in orders:
+            if count <= variants ** 3:
+                # With three halls the best combination can require changing
+                # every hall at once. Bound the work per path, not by wall time.
+                for halls in product(*options):
+                    for reverse in (False, True):
+                        consider(0, clearance, halls, reverse, from_exit,
+                                 search_limit=512 if count > variants ** 2 else None)
+            if best:
+                break
+            if count <= variants ** 2:
+                continue
+            # With more combinations, allow a deeper search per hall instead
+            # of trying every combination. Retry without a cap if none connected.
+            for search_limit in ((3072, None) if count > variants ** 3 else (None,)):
+                # Start with individually usable openings, then optimise one hall at a time.
+                halls = tuple(group[0] for group in options)
+                for i, group in enumerate(options):
+                    for option in group:
+                        if best and halls is best[2] and option is halls[i]:
+                            continue
+                        trial = halls[:i] + (option,) + halls[i+1:]
+                        for reverse in (False, True):
+                            consider(0, clearance, trial, reverse, from_exit, search_limit=search_limit)
+                    if best:
+                        halls = best[2]
+                if best:
+                    break
+            if best:
+                break
+    if not best:
+        cells, detail = failure
+        raise _NoPassage(cells, detail=detail)
+    return best[1], doors
+
+
+def _route_edited_floor(plan, level, rooms, bounds, seed, color):
+    """Keep windows where possible, but never reject a valid passage for a window."""
+    try:
+        return _best_design_corridors(rooms, bounds, level)
+    except _NoPassage:
+        windowed = [r for r in rooms if r["type"] in _WINDOW_ROOMS and r["protected"]]
+        if not windowed:
+            raise
+    for room in windowed:
+        room["protected"] = set()
+    parts, doors = _best_design_corridors(rooms, bounds, level)
+    _fit_floor_windows(plan, level, rooms, seed, color, parts)
+    return parts, doors
+
+
+def _route_fixed_floor(plan, level, rooms, bounds, seed, color, dungeon, attempt):
+    specs = plan.corridors[level]
+    fixed = [_fixed_corridor(spec, level, key) for key, spec in specs.items()]
+    # Locking sections of a valid layout must leave all their neighbours in
+    # place. Reuse that layout if it still satisfies every fixed constraint.
+    pinned = {k: s for k, s in specs.items() if s.get("automatic")}
+    if pinned:
+        trial = copy.deepcopy(rooms)
+        original_rooms = trial.copy()
+        manual = {k: s for k, s in specs.items() if k not in pinned}
+        try:
+            if manual:
+                base = copy.copy(plan)
+                base.corridors = plan.corridors.copy()
+                base.corridors[level] = manual
+                parts, doors = _route_fixed_floor(base, level, trial, bounds, seed, color, dungeon, attempt)
+            elif _edited_floor(plan, level):
+                parts, doors = _route_edited_floor(plan, level, trial, bounds, seed, color)
+            else:
+                parts, doors = _best_design_corridors(trial, bounds, level,
+                                                      random.Random(f"{seed}:corridors:{level}:{attempt}"))
+        except _PlacementError:
+            pass
+        else:
+            matches = {_corridor_center(p): p for p in parts}
+            if all(tuple(s["position"]) in matches
+                   and _corridor_spec(matches[tuple(s["position"])]) == {k: v for k, v in s.items() if k != "automatic"}
+                   for s in pinned.values()) and len({tuple(s["position"]) for s in pinned.values()}) == len(pinned):
+                for room in fixed:
+                    if room["design_key"][1] in pinned:
+                        matches[room["anchor"]].update(design_key=room["design_key"], anchor=room["anchor"], fixed=True)
+                # Preserve the shared shaft object across floors.
+                for original, candidate in zip(rooms, original_rooms):
+                    original.update(candidate)
+                rooms[:0] = trial[:len(manual)]
+                return parts, doors
+    rooms[:0] = fixed
+    if not _edited_floor(plan, level) and not dungeon:
+        _fit_floor_windows(plan, level, rooms, seed, color)
+    return _route_edited_floor(plan, level, rooms, bounds, seed, color)
+
+
+class _DesignedLayout(list):
+    """Keep the successful placement attempt and its replaceable sections for the editor."""
+
+    def __init__(self, floors, attempt):
+        super().__init__(floors)
+        self.attempt = attempt
+        self.routed = []
+
+    def for_preview(self):
+        # Keep the routed floors before the preview adds supplies, door roles
+        # and per-floor stair heights. Geometry stays shared and read-only.
+        preview = _DesignedLayout([], self.attempt)
+        preview.source = self
+        preview.routed = self.routed
+        for floor in self:
+            rooms = []
+            for room in floor:
+                item = dict(room, doors=[d.copy() for d in room["doors"]])
+                kind = room["type"]
+                if kind in ("armory", "library", "warehouse", "kitchen"):
+                    item[kind] = copy.deepcopy(room[kind])
+                rooms.append(item)
+            preview.append(rooms)
+        return preview
+
+
+def _route_signature(rooms, bounds, fixed, dungeon):
+    # Ignore furniture and other floors unless they affect this floor's obstacles.
+    data = [(r["type"], r.get("design_key"), r["origin"], r["face"], r.get("width"), r.get("length"),
+             r.get("maze_entry"), r.get("exit_branch"), sorted(r["protected"]),
+             [(d["cell"], d["dir"], d.get("disabled", False), d["role"]) for d in r["doors"]])
+            for r in rooms]
+    raw = json.dumps([data, [b for b in bounds if b[4]], fixed, dungeon], sort_keys=True)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _valid_route(route):
+    return (isinstance(route, dict) and isinstance(route.get("signature"), str)
+            and isinstance(route.get("locks"), list) and all(isinstance(k, str) for k in route["locks"])
+            and isinstance(route.get("halls"), list)
+            and all(type(n) is int and n >= 0 for n in route["halls"])
+            and type(route.get("start")) is int and route["start"] >= 0
+            and type(route.get("via_yards", False)) is bool
+            and type(route.get("clearance")) is int and route["clearance"] in (3, 5, 6)
+            and all(type(route.get(key)) is bool for key in
+                    ("reverse", "from_exit", "short", "split", "refit")))
+
+
+def _route_setup(rooms, bounds, fixed, level, refit):
+    # Locked sections always remain obstacles, even if originally automatic.
+    work = [_fixed_corridor(spec, level, key) for key, spec in fixed.items()]
+    work.extend(dict(r, protected=set()) if refit and r["type"] in _WINDOW_ROOMS else r for r in rooms)
+    inputs = _corridor_inputs(work, bounds)
+    network = _fixed_connections(work, inputs[1], inputs[2], level)
+    return work, inputs, network, _routing_options(inputs, network)
+
+
+def _try_route(setup, level, route):
+    work, inputs, network, options = setup
+    if len(route["halls"]) != len(options) or any(i >= len(group) for i, group in zip(route["halls"], options)):
+        raise _NoPassage(())
+    halls = [group[i] for i, group in zip(route["halls"], options)]
+    return _design_corridors(work, inputs, None, 0, route["clearance"], level, halls,
+                             route["reverse"], route["from_exit"], [] if route["short"] else None,
+                             4096, network, route["split"], start=route["start"],
+                             via_yards=route.get("via_yards", False))
+
+
+def _restore_route(plan, level, rooms, bounds, seed, color, dungeon):
+    route = plan.optimized_routes[level]
+    if not route:
+        return
+    # Locking an optimized section should not move its neighbours. Replay
+    # the search with the original locks, then match any newly pinned parts.
+    fixed = {k: s for k, s in plan.corridors[level].items() if k in route["locks"]}
+    if route["signature"] != _route_signature(rooms, bounds, fixed, dungeon):
+        return
+    try:
+        setup = _route_setup(rooms, bounds, fixed, level, route["refit"])
+        parts = _try_route(setup, level, route)
+    except _PlacementError:
+        # A future change to the templates can invalidate a saved choice.
+        return
+    for key, spec in plan.corridors[level].items():
+        if key in fixed:
+            continue
+        part = next((p for p in parts if not p.get("fixed") and _corridor_center(p) == tuple(spec["position"])), None)
+        if (not spec.get("automatic") or not part
+                or _corridor_spec(part) != {k: v for k, v in spec.items() if k != "automatic"}):
+            return
+        part.update(design_key=(level, key), anchor=tuple(spec["position"]), fixed=True)
+    work, inputs, _, _ = setup
+    if route["refit"]:
+        _fit_floor_windows(plan, level, work, seed, color, parts)
+    rooms[:] = work
+    return parts, [door for _, _, door in inputs[2]]
+
+
+def _route_score(parts):
+    # For a connected graph, twice the cycle count differs from the sum
+    # of degree minus two only by a constant. All room and locked doors stay fixed.
+    cycles = sum(sum(d["used"] for d in p["doors"]) - 2 for p in parts)
+    length, turns, _, count = _corridor_score(parts)
+    return cycles, length, turns, count
+
+
+def _window_score(rooms):
+    return -sum(len(r["protected"] & r["footprint"]) for r in rooms if r["type"] in _WINDOW_ROOMS)
+
+
+def _route_trials(setup, refit):
+    work, inputs, network, options = setup
+    directions = (False, True) if any("maze_entry" in r for r in work) else (False,)
+    splits = (True, False) if network else (False,)
+    through_yard = len(directions) > 1 and any(r["type"] in JOINABLE_YARDS for r in work)
+    # Explore both ends of each hall before varying several lengths at once.
+    choices = [range(len(group)) for group in options]
+    first = (0,) * len(options)
+    singles = [first] + [first[:i] + (n,) + first[i+1:] for i, group in enumerate(choices) for n in group if n]
+    starts = range(min(12, len(inputs[2]))) if len(inputs[2]) > 2 else (0,)
+    for start in starts:
+        for clearance in (3, 5, 6) if len(directions) > 1 or len(inputs[2]) > 3 else (3,):
+            for halls in singles if start or clearance != 3 else _hall_trials(singles, choices):
+                for reverse, from_exit, split, short in product((False, True), directions, splits, (True, False)):
+                    trial = dict(halls=list(halls), clearance=clearance, start=start, reverse=reverse,
+                                 from_exit=from_exit, short=short, split=split, refit=refit)
+                    if through_yard and short:
+                        yield dict(trial, via_yards=True)
+                    yield trial
+
+
+def _hall_trials(singles, choices):
+    yield from singles
+    for indices in product(*choices):
+        if sum(i != 0 for i in indices) > 1:
+            yield indices
+
+
+def _optimize_floor(plan, level, rooms, bounds, layout, seed, color, dungeon):
+    fixed = plan.corridors[level]
+    best = _route_score(layout.routed[level]) + (_window_score(layout[level]),)
+    winner = None
+    searches = []
+    try:
+        for refit in (False, True):
+            _check_move_time()
+            if refit and (dungeon or not any(r["type"] in _WINDOW_ROOMS and r["protected"] for r in rooms)):
+                continue
+            try:
+                setup = _route_setup(rooms, bounds, fixed, level, refit)
+            except _PlacementError:
+                continue
+            searches.append((setup, _route_trials(setup, refit)))
+        # Interleave window-preserving and window-refitting candidates.
+        while searches:
+            for setup, trials in searches.copy():
+                _check_move_time()
+                trial = next(trials, None)
+                if trial is None:
+                    searches.remove((setup, trials))
+                    continue
+                try:
+                    parts = _try_route(setup, level, trial)
+                except _NoPassage:
+                    continue
+                score = _route_score(parts)
+                if score > best[:4]:
+                    continue
+                fitted = setup[0]
+                if trial["refit"]:
+                    fitted = copy.deepcopy(fitted)
+                    _fit_floor_windows(plan, level, fitted, seed, color, parts)
+                score += (_window_score(fitted),)
+                if score < best:
+                    winner, best = trial, score
+    except _MoveTimeout:
+        pass  # Use the best complete route found within this floor's budget.
+    if winner:
+        winner["locks"] = list(fixed)
+        winner["signature"] = _route_signature(rooms, bounds, fixed, dungeon)
+    return winner
+
+
+def _optimized_plan(plan, layout, levels, seed, color, dungeon, progress, seconds=OPTIMIZE_FLOOR_SECONDS):
+    """Return a separate plan. Cancellation must never commit a partial batch."""
+    result = copy.copy(plan)
+    result.optimized_routes = plan.optimized_routes.copy()
+    rooms, bounds = _design_rooms(plan, seed, color, dungeon, layout.attempt)
+    for level in levels:
+        _check_move_time()
+        progress(level)
+        token = _move_deadline.set(monotonic() + seconds)
+        try:
+            winner = _optimize_floor(plan, level, rooms[level], bounds[level], layout, seed, color, dungeon)
+        finally:
+            _move_deadline.reset(token)
+        if winner:
+            result.optimized_routes[level] = winner
+    _check_move_time()
+    return result
+
+
+def _design_layout(plan, seed, color, dungeon, *, previous=None, changed=None):
+    attempts = (previous.attempt,) if previous is not None else range(4)
+    for attempt in attempts:
+        _check_move_time()
         floors, occupied = _design_rooms(plan, seed, color, dungeon, attempt)
+        floors = _DesignedLayout(floors, attempt)
         try:
             for i, rooms in enumerate(floors):
-                rng = random.Random(f"{seed}:corridors:{i}:{attempt}")
-                # On edited floors compare actual template counts before marking doors.
-                edited = bool(plan.positions[i] or (i and any(key in plan.positions[i-1]
-                                                              for key in plan.stair_keys[i-1])))
-                best = None
-                blocked = set()
-                for chance, clearance in ((0.5, 3), (0, 3), (0.25, 5), (0, 6)):
-                    try:
-                        parts, doors = _design_corridors(rooms, occupied[i], rng, chance, clearance, i)
-                    except _NoPassage as error:
-                        # Diagnose the direct route, without random bends or extra clearance.
-                        if not chance and clearance == 3:
-                            blocked = error.cells
-                        continue
-                    score = len(parts), sum(part["length"] for part in parts)
-                    if best is None or score < best[0]:
-                        best = score, parts, doors
-                    if not edited or chance == 0:
-                        break
-                if best is None:
+                if previous is not None and i not in changed:
+                    # A new corridor above a courtyard may change its roof.
+                    # Retain the layout and recompute only the clearance below.
+                    floors[i] = [r.copy() if r["type"] in MAZE_COURTYARD_TYPES else r for r in previous[i]]
+                    for room in floors[i]:
+                        if room["type"] in MAZE_COURTYARD_TYPES:
+                            room.pop("clearance", None)
+                    floors.routed.append(previous.routed[i])
+                    continue
+                try:
+                    restored = _restore_route(plan, i, rooms, occupied[i], seed, color, dungeon)
+                    if restored:
+                        parts, doors = restored
+                    elif plan.corridors[i]:
+                        parts, doors = _route_fixed_floor(plan, i, rooms, occupied[i], seed, color, dungeon, attempt)
+                    elif _edited_floor(plan, i):
+                        parts, doors = _route_edited_floor(plan, i, rooms, occupied[i], seed, color)
+                    else:
+                        rng = random.Random(f"{seed}:corridors:{i}:{attempt}")
+                        parts, doors = _best_design_corridors(rooms, occupied[i], i, rng)
+                except _NoPassage as error:
+                    blocked = error.cells
                     keys = {r["design_key"] for r in rooms if "design_key" in r
                             and (blocked & r["footprint"] or blocked & r["protected"])}
-                    keys.update(key for a, b, c, d, other, key in occupied[i] if other
-                                and any(a <= x <= c and b <= z <= d for x, z in blocked))
-                    raise _NoPassage(blocked, i, keys)
-                _, parts, doors = best
+                    reserved = {key for a, b, c, d, other, key in occupied[i] if other
+                                and any(a <= x <= c and b <= z <= d for x, z in blocked)}
+                    names = [_placement_name(r) for r in rooms if r.get("design_key") in keys]
+                    detail = error.detail or tr(
+                        "Не удалось соединить проходы. Раздвиньте помещения у дверей.",
+                        "Could not connect the passages. Leave more room by the doors.")
+                    if names:
+                        detail += tr(" Рядом — {0}.", " Nearby — {0}.").format(", ".join(names))
+                    for owner, key in sorted(reserved):
+                        name = tr("Вход", "Entrance") if key == "entrance" else tr("Шахта маяка", "Beacon shaft")
+                        detail += tr(" Здесь зарезервировано место под «{0}» с этажа {1}.",
+                                     " Space here is reserved for {0} on floor {1}.").format(name, owner+1)
+                    raise _NoPassage(blocked, i, keys | reserved, detail)
                 for door in doors:
                     door["used"] = True
                 # Rooms finish their own doorways after the adjoining corridor walls.
@@ -9632,12 +11229,13 @@ def _design_layout(plan, seed, color, dungeon):
                     if "design_key" in room:
                         owner, key = room["design_key"]
                         room["object_moves"] = plan.object_moves[owner].get(key, {})
+                floors.routed.append([p for p in parts if not p.get("fixed")])
                 rooms[:0] = parts
             if not dungeon:
                 _courtyard_clearance(floors)
             return floors
         except _NoPassage:
-            if attempt == 3:
+            if previous is not None or attempt == 3:
                 raise
 
 
@@ -9791,7 +11389,8 @@ def _finish_maze_plan(plans, transitions, layout_rng, resolved_flag_color, seed,
     placements = [room for plan in (plans if dungeon else reversed(plans)) for room in plan]
     required = {*MAZE_CORRIDOR_ROOM_TYPES, *transitions}
     if designed:
-        required = {"corridor_type1"}
+        # A manually connected floor may consist entirely of bends and junctions.
+        required = set()
         if room_plan.treasury:
             required.add("treasury")
         if floors > 1:
@@ -9953,7 +11552,8 @@ def _transform_placements(
                 "living_room": placement.get("living_room"),
             }
         )
-        for key in ("stair_number", "maze_entry", "room_seed", "clearance"):
+        for key in ("stair_number", "maze_entry", "maze_exit", "room_seed", "clearance", "bedroom_window",
+                    "second_length", "door_positions"):
             if key in placement:
                 transformed[-1][key] = placement[key]
     return transformed
@@ -10318,6 +11918,7 @@ def _maze_room_commands(
         return room["type"] == MINOTAUR_YARD
 
     for index, placement in sorted(enumerate(placements, start=1), key=build_last):
+        _check_move_time()
         if placement["type"] == "living_room":
             if has_jukebox:
                 layout = {**placement["living_room"], "music_disc": None}
@@ -10362,8 +11963,7 @@ def _maze_room_commands(
             room["face"], room["origin"], room["length"], room["width"],
             room["door_side"], rng, room["type"], interior=interior,
             dungeon=room.get("dungeon", False),
-            closed={i for i, door in enumerate(room["doors"]) if door.get("disabled")},
-            reverse=bool(room.get("maze_entry")),
+            openings=_yard_openings(room),
             clearance=room.get("clearance"), dark_fortress=lava,
         )
         if interior and "object_moves" in room:
@@ -11879,7 +13479,7 @@ def _spare_torches(placements, monsters):
     needed = int(any(room["type"] == "treasury" for room in placements))
     for room in reversed(placements):
         if room["type"] == MINOTAUR_YARD:
-            needed += not any(d.get("disabled") for d in room.get("doors", ()))
+            needed += sum(not d.get("disabled") for d in room.get("doors", ())) == 2
             if monsters and _has_minotaur(room):
                 needed = max(0, needed - 2)
     return needed
@@ -12707,7 +14307,7 @@ def _preview_passages(rooms, level=None):
                    for door in room["doors"]}
     for room in rooms:
         kind = room["type"]
-        key = room.get("design_key")
+        key = room.get("design_key", room.get("editor_key"))
         if level is not None and kind == "treasury":
             key = level, "exit"
         y = room.get("y", 0)
@@ -12738,7 +14338,7 @@ def _preview_passages(rooms, level=None):
             if len(openings) == 1:
                 # The sole door leads into the room, even at the maze's final destination.
                 role = "entrance"
-            elif kind in ROUTE_MAZES:
+            elif kind in ROUTE_MAZES and len(openings) == 2:
                 role = "entrance" if index == room.get("maze_entry", 0) else "exit"
             elif room.get("roof_exit") and index == 1:
                 role = "exit"
@@ -12924,7 +14524,8 @@ def _demaze_commands(
                 continue
             footprint = placement["footprint"]
             if placement["type"] == CORRIDOR5_FUNCTION_NAME:
-                shape = corridor5_geometry(placement["width"], placement["length"], placement["turn_side"])
+                shape = corridor5_geometry(placement["width"], placement["length"], placement["turn_side"],
+                                           placement.get("second_length"))
                 for f0, f1, r0, r1 in (shape["a_outer"], shape["b_outer"]):
                     start = rel(placement["face"], f0, bottom, r0, placement["origin"])
                     end = rel(placement["face"], f1, top, r1, placement["origin"])
@@ -13793,7 +15394,9 @@ def _window_header(root, ui):
                 "Две кнопки справа от экспорта отменяют (Ctrl+Z) и повторяют (Ctrl+Shift+Z или Ctrl+Y) "
                 "изменения на главной панели. Она помнит до 100 шагов отдельно от редактора плана. "
                 "Сохранение или удаление плана очищает историю настроек.\n\n"
-                "В режиме «План» выберите план из списка. Кнопка «+» создаёт план, карандаш открывает редактор, "
+                "В режиме «План» выберите план из списка. Нажмите «+», чтобы создать пустой план "
+                "или план по текущим настройкам режима «Случайно». В пустом плане дверь спальни находится посередине "
+                "прямого коридора между входом и выходом. Карандаш открывает редактор, "
                 "корзина удаляет план. В режиме «Случайно» укажите число этажей и минимум комнат на весь лабиринт"
                 " (от {0} до {1} в зависимости от числа этажей). Перетащите ползунок или введите "
                 "число справа и нажмите Enter. На каждом этаже будет ровно одна спальня. Ширина"
@@ -13807,7 +15410,9 @@ def _window_header(root, ui):
                 "Use Undo (Ctrl+Z) and Redo (Ctrl+Shift+Z or Ctrl+Y) to the right of Export to ZIP to step through the last "
                 "100 changes on the main panel. This history is separate from the plan editor and clears "
                 "when you save or delete a plan.\n\n"
-                "Choose Plan to use a saved layout. Use + to add a plan, the pencil to edit it or the trash icon "
+                "Choose Plan to use a saved layout. Click + to start with an empty plan or use the current "
+                "Random mode settings. In an empty plan, a bedroom opens halfway along the straight corridor between the entrance and exit. "
+                "Use the pencil to edit a plan or the trash icon "
                 "to delete it. In Random mode choose the floor count and minimum number of rooms ({0}–{1}, "
                 "depending on floor count). Drag the slider or type a number on the right and press Enter. "
                 "Each floor has one bedroom. Library width and length are chosen "
@@ -13829,6 +15434,7 @@ def _window_header(root, ui):
                 "в списке неактивен. Для остальных комнат нажмите на размер "
                 "и выберите ширину и длину или «Случайный». На рамке выбранной комнаты потяните мышью "
                 "за верхнюю кнопку с диагональной стрелкой. Рамка меняется с допустимым шагом. "
+                "У двора с арками и двора с проходами направление длинной стороны сохраняется. "
                 "Отпустите кнопку мыши, чтобы применить размер и закрепить комнату. Щелчок открывает меню "
                 "размеров. Если для комнаты или коридоров мало места, "
                 "редактор оставит прежний размер и превью и покажет причину.\n\n"
@@ -13844,18 +15450,47 @@ def _window_header(root, ui):
                 "или перекрытый проход. В режиме «План» можно накрыть двор верхним этажом, чтобы сделать лабиринт тёмным. "
                 "Перетащите комнату, лестницу или подпись входа и выхода. "
                 "Щёлкните по значку прохода на плане или поставьте либо снимите флажок под деревом. "
-                "Серый ромб означает закрытый проход. Второй открытый проход становится выходом. В тренировочной доступно четыре прохода. "
+                "Серый ромб означает закрытый проход. Второй открытый проход становится выходом. В каждом дворе доступны четыре прохода, по одному с каждой стороны. "
                 "Если открыто три или четыре прохода, все они отмечены голубыми ромбами. "
                 "Последний проход закрыть нельзя. При повороте двери поворачиваются вместе с помещением. "
+                "Чтобы соединить два обычных двора без коридора, совместите открытые проходы в общей стене. "
+                "Если между стенами свободно от 3 до 7 блоков, редактор может соединить проёмы на одной оси прямым коридором. "
+                "Оставьте хотя бы один выход из группы дворов к остальным помещениям этажа. "
+                "Если между обычным двором и проходным лабиринтом свободны 3 блока, редактор может соединить смещённые проёмы коридором с боковыми дверями. "
+                "При изменении проходов или обмене входа и выхода лабиринт внутри двора строится заново. "
                 "Двор-лабиринт с двумя проходами нужно пройти по пути к лестнице или выходу. "
                 "Нажмите «Поменять вход и выход», чтобы пройти его в обратном направлении. "
+                "Если закрыть выход из лабиринта, двор станет тупиком, а путь к лестнице или выходу с этажа пройдёт в обход. "
                 "Сокровищница перемещается вместе с выходом. На любом этаже, кроме последнего, нажмите "
                 "«Добавить лестницу», чтобы добавить переход на следующий этаж. Удалять лестницы можно с обеих "
                 "сторон, пока остаётся хотя бы одна. Стрелки в противоположных углах рамки поворачивают "
                 "помещение на 90° и закрепляют его на месте. Так же можно повернуть вход и выход. "
-                "После переноса редактор старается соединить комнаты "
-                "меньшим числом коридоров типов 1–5, удлиняя прямые участки. Подведите комнату по прямому "
+                "Комнаты могут иметь общую стену. Если окно перекрыто, редактор переносит его на свободную "
+                "стену или убирает, когда места нет. Редактор сравнивает длину путей между проёмами, "
+                "затем число поворотов, занятую площадь и число секций. На этажах с закреплёнными "
+                "помещениями в длинном коридоре может быть несколько боковых проходов с одной или обеих сторон. "
+                "Короткий подход к двери и поворот могут занимать одну секцию с боковым проходом. "
+                "Добавьте коридор через «Добавить комнату» или выделите секцию на плане. "
+                "Замок в углу рамки закрепляет или отпускает её. После снятия замка редактор может заменить секцию. "
+                "Добавление, перемещение, поворот, изменение размера и переключение прохода закрепляют секцию. "
+                "Нажмите на значок прохода или флажок, чтобы открыть или закрыть его. Оставьте хотя бы один открытым. "
+                "Чтобы добавить проход, нажмите на боковую стену выделенного прямого коридора. "
+                "Чтобы сдвинуть проём перекрёстка, нажмите на другое место той же стены хотя бы в двух блоках от угла. "
+                "У Г-образного коридора в меню размера выберите ширину и длину каждого плеча от 4 до 12 блоков. "
+                "Оба плеча должны быть длиннее ширины. Перетаскивание угла рамки сохраняет ширину. "
+                "Кнопка «Оптимизировать коридоры» обрабатывает только этаж, видимый в превью. "
+                "Для всего плана выберите «Оптимизировать все этажи» в меню рядом. "
+                "Окно прогресса показывает текущий этаж и время поиска. На каждый этаж отводится до {1} с. "
+                "Комнаты, лестницы, их проходы и закреплённые секции остаются на месте. "
+                "Чтобы убрать петлю, редактор может проложить путь к лабиринту через соединённые дворы. "
+                "«Отмена» останавливает весь поиск без изменений. Ctrl+Z отменяет готовый результат целиком. "
+                "Если поле сида пустое, при улучшении редактор впишет сид превью. Сохраните план, чтобы повторить маршрут при генерации. "
+                "Подведите комнату по прямому "
                 "коридору к перекрёстку. Дверь совместится с проходом, и лишний коридор исчезнет. "
+                "Если расчёт при перемещении или повороте занимает больше {0} с, редактор отменяет "
+                "изменение и показывает уведомление. Это правило действует и при добавлении комнаты или двора, "
+                "притягивании к перекрёстку, смене размера, сида комнаты или проходов. "
+                "Во время расчёта над деревом плана виден индикатор занятости. Любой щелчок в редакторе закрывает уведомление. "
                 "В дереве нажмите на перекрещённые стрелки, чтобы выбрать случайную позицию, или на прицел, "
                 "чтобы вернуть последнюю ручную позицию. Если её ещё нет, прицел закрепит текущее место. "
                 "У выделенной комнаты зелёный "
@@ -13878,7 +15513,8 @@ def _window_header(root, ui):
                 "The type is fixed once added. The ▾ in the tree is disabled for fixed-size rooms. "
                 "For other rooms, click the size to choose "
                 "dimensions or Random. Drag the diagonal arrow at the top of the room outline to snap to available "
-                "sizes. Release to apply the size and pin the room. Click the arrow to open the size menu. "
+                "sizes. Arched courtyards and courtyards with passages keep their long side in the same direction. "
+                "Release to apply the size and pin the room. Click the arrow to open the size menu. "
                 "If there is too little space for the room or its corridors, "
                 "the editor keeps the previous size and preview and explains why.\n\n"
                 "Click the shuffle arrows at the bottom of the outline to change the room or courtyard seed. "
@@ -13894,17 +15530,47 @@ def _window_header(root, ui):
                 "In Plan mode, cover a courtyard with the floor above to create a dark maze. "
                 "Drag a room, staircase, entrance label or exit label to pin it. "
                 "Click a passage symbol on the plan or use the checkboxes under Passages. "
-                "A grey diamond marks a closed passage. The second open passage becomes the exit. The training room has four passages. "
+                "A grey diamond marks a closed passage. The second open passage becomes the exit. Every courtyard has four possible passages, one on each side. "
                 "With three or four passages open, all open passages show blue diamonds. "
                 "At least one must stay open. The doors rotate with the room. "
+                "To connect two ordinary courtyards directly, align their openings in a shared wall. "
+                "With 3 to 7 clear blocks between the walls, the editor can connect aligned openings with a straight corridor. "
+                "Keep at least one opening from the group to the rest of the floor. "
+                "With 3 clear blocks between a courtyard and a two-door maze, a corridor with side doors can connect offset openings. "
+                "Changing the openings or swapping the entrance and exit regenerates the maze inside the courtyard. "
                 "You must cross each two-door maze on the way to the stairs or the exit. "
                 "Click Swap entrance and exit to reverse the route through it. "
+                "Close the maze exit to make the courtyard a dead end and route the path to the stairs or floor exit around it. "
                 "The treasury moves with the exit. On any floor except the last, click Add stairs to add another "
                 "route to the next floor. Delete stairs from either floor as long as one staircase remains. "
                 "Click an arrow at either corner of the outline to rotate "
-                "the selected room, entrance or exit 90° and pin it in place. After a move, the editor favours fewer, longer "
-                "corridor sections using types 1–5. Drag a room along a straight corridor towards a junction "
-                "to snap its door to the opening and remove the connecting corridor. In the tree, click the shuffle "
+                "the selected room, entrance or exit 90° and pin it in place. Rooms can share a wall. "
+                "The editor moves a blocked window to a free wall or removes it if none is available. "
+                "It compares total distance between openings, then turns, footprint and section count. On floors with pinned rooms, "
+                "long corridors can have several side openings on one or both walls. "
+                "A short approach to a doorway can share one section with a turn through a side opening. "
+                "Use Add room to add a corridor or select a section on the plan. "
+                "Click the corner padlock to lock or release it. The editor may replace a released section. "
+                "Adding, moving, rotating or resizing a section locks it, as does toggling an opening. "
+                "Click a passage marker or checkbox to open or close it. Keep at least one opening. "
+                "Click the side wall of a selected straight corridor to add an opening. "
+                "To move a junction opening, click the same wall at least two blocks from a corner. "
+                "Use the size menu of an L-shaped corridor to set the width and each arm length from 4 to 12 blocks. "
+                "Both arms must be longer than the width. Dragging the corner handle keeps the width. "
+                "Optimize corridors searches only the floor shown in the preview. "
+                "For the whole plan, choose Optimize all floors from the adjacent menu. "
+                "The progress window shows the current floor and elapsed search time, up to {1} seconds per floor. "
+                "Rooms, stairs, their openings and locked sections stay in place. "
+                "The editor can route the path to a maze through joined courtyards to remove a loop. "
+                "Cancel discards the entire search. Ctrl+Z undoes the completed optimization in one step. "
+                "If the seed field is blank, the editor fills in the preview seed when it finds an improvement. "
+                "Save the plan to reproduce the route when building. "
+                "Drag a room along a straight corridor towards a junction "
+                "to snap its door to the opening and remove the connecting corridor. "
+                "If a move or rotation takes more than {0} seconds to calculate, the editor cancels the change "
+                "and shows a notification. This also applies to adding a room or courtyard, "
+                "snapping to a junction and changing the room size, seed or passages. "
+                "A spinner appears above the plan tree during calculations. Click anywhere in the editor to dismiss a notification. In the tree, click the shuffle "
                 "arrows for random placement or the crosshair to restore the last manual position. If you have "
                 "never set one, the crosshair pins the current position. "
                 "Selected rooms show green triangles pointing in, orange triangles "
@@ -13913,7 +15579,8 @@ def _window_header(root, ui):
                 "Inside view supports lighting and tooltips for mobs, traps, "
                 "chests and armor stands. Mobs are shown at normal difficulty. You can delete automatic courtyards and the "
                 "treasury. Removing the treasury keeps the exit and omits the beacon and its shaft. "
-                "Select the last floor and choose Add room → Treasury to bring it back.")),
+                "Select the last floor and choose Add room → Treasury to bring it back.").format(
+                    MOVE_TIMEOUT_SECONDS, OPTIMIZE_FLOOR_SECONDS)),
             (tr("Двор «Заросший»", "Overgrown courtyard"), tr(
                 "Если включён интерьер, добавьте в план склад перед первым заросшим двором и между такими дворами. "
                 "Подойдёт и склад на предыдущем этаже. Люк для возвращения ищите на складе за двором. "
@@ -14219,6 +15886,16 @@ def _confirm_action(Gtk, root, title, message, action, *, cancel=None):
         return dialog.run() == Gtk.ResponseType.ACCEPT
     finally:
         dialog.destroy()
+
+
+def empty_room_plan():
+    # The portal sections end at x = ±6. The bedroom opens onto the middle
+    # of the connecting corridor at (0, -2), with its window facing north.
+    return DesignedPlan(
+        [[("bedroom", None, 1)]],
+        [{"entrance": (-12, 0), "exit": (12, 0), "0": (0, -4)}],
+        auto_yards=[], treasury=False, facings=[{"0": "north"}],
+    )
 
 
 def initial_room_plan(count, levels):
@@ -14543,7 +16220,10 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
             stair_keys = plan.get("stair_keys")
             passages = plan.get("passages")
             room_seeds = plan.get("room_seeds")
+            yard_axes = plan.get("yard_axes")
             object_moves = plan.get("object_moves")
+            corridors = plan.get("corridors")
+            optimized_routes = plan.get("optimized_routes")
             auto_yards = plan.get("auto_yards")
             treasury = plan.get("treasury", True)
             states = plan.get("expansion")
@@ -14575,7 +16255,7 @@ def load_room_plans(path: Path) -> tuple[dict[str, SavedRoomPlan], str | None]:
         floors = [[_plan_row(row) for row in rows] for rows in plan]
         if positions is not None:
             floors = DesignedPlan(floors, positions, auto_yards, treasury, facings, stair_keys, passages,
-                                  saved_positions, room_seeds, object_moves)
+                                  saved_positions, room_seeds, object_moves, corridors, yard_axes, optimized_routes)
             if type(preview_floor) is int and 0 <= preview_floor < len(floors):
                 floors.preview_floor = preview_floor
             if isinstance(cameras, list) and len(cameras) == len(floors):
@@ -14733,6 +16413,7 @@ class _PlanRoom:
     passages: list[int] | None = None
     seed: int | None = None
     object_moves: dict = field(default_factory=dict)
+    yard_axis: str | None = None
 
     def entry(self):
         row = self.kind, self.size, 1
@@ -14777,6 +16458,21 @@ def _mob_fields(room, mob):
     traits = dict(TRAITS, auto=tr("Авто · ", "Auto · ") + TRAITS[_default_trait(room.kind, mob.kind)])
     fields["trait"] = (tr("Характер", "Trait"), traits, mob.trait)
     return fields
+
+
+def _yard_offsets(rooms, pinned):
+    """Offsets that align opposite courtyard doors with a pinned neighbour."""
+    doors = [(r["design_key"], d) for r in rooms if r["type"] in JOINABLE_YARDS
+             for d in r["doors"] if d["used"]]
+    offsets = defaultdict(list)
+    for key, door in doors:
+        x, z = door["cell"]
+        for target, mate in doors:
+            if (key != target and pinned(*target) is not None and door["cell"] != mate["cell"]
+                    and door["dir"] == OPPOSITE_DIRECTIONS[mate["dir"]]):
+                u, v = mate["cell"]
+                offsets[key].append((u-x, v-z))
+    return offsets
 
 
 def _junction_offsets(rooms):
@@ -14849,9 +16545,13 @@ class _EditorFloor(list):
     def __init__(self, rooms=()):
         super().__init__(rooms)
         self.object_moves = {}
+        self.corridors = {}
+        self.optimized_route = None
 
     def __eq__(self, other):
-        return super().__eq__(other) and self.object_moves == getattr(other, "object_moves", {})
+        return (super().__eq__(other) and self.object_moves == getattr(other, "object_moves", {})
+                and self.corridors == getattr(other, "corridors", {})
+                and self.optimized_route == getattr(other, "optimized_route", None))
 
     # Yaw and pitch, plus centre X/Z and zoom once the viewport has been sized.
     camera = None
@@ -14871,6 +16571,8 @@ def _editable_plan(plan):
         if isinstance(plan, DesignedPlan):
             rooms.camera = plan.cameras[level]
             rooms.object_moves = copy.deepcopy(plan.object_moves[level])
+            rooms.corridors = copy.deepcopy(plan.corridors[level])
+            rooms.optimized_route = plan.optimized_routes[level]
         for index, room in enumerate(rooms):
             room.object_moves = rooms.object_moves.pop(str(index), {})
             room.position = pins[level].pop(str(index), None)
@@ -14878,6 +16580,8 @@ def _editable_plan(plan):
             room.facing = facings[level].pop(str(index), None)
             room.passages = passages[level].pop(str(index), None)
             room.seed = yard_seeds[level].pop(str(index), None)
+            if isinstance(plan, DesignedPlan):
+                room.yard_axis = plan.yard_axes[level].get(str(index))
     return floors, pins, saved, facings, passages, yard_seeds, stair_keys, auto_yards, treasury
 
 
@@ -14980,7 +16684,10 @@ class _EditHistory:
 def _plan_notifications(Gtk, overlay):
     from gi.repository import GLib, Pango
 
-    banner = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=16, no_show_all=True)
+    banner = Gtk.EventBox(halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=16, no_show_all=True)
+    content = Gtk.Box()
+    banner.add(content)
+    content.show()
     style = banner.get_style_context()
     style.add_class(Gtk.STYLE_CLASS_BACKGROUND)
     style.add_class(Gtk.STYLE_CLASS_FRAME)
@@ -14989,13 +16696,12 @@ def _plan_notifications(Gtk, overlay):
     colors.load_from_data(b"image { color: #ed8500; } image.success { color: #20b358; }")
     icon_style = icon.get_style_context()
     icon_style.add_provider(colors, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    banner.add(icon)
+    content.add(icon)
     icon.show()
     label = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=70, margin=12)
-    banner.add(label)
+    content.add(label)
     label.show()
     overlay.add_overlay(banner)
-    overlay.set_overlay_pass_through(banner, True)
     timer = None
 
     def hide():
@@ -15022,18 +16728,137 @@ def _plan_notifications(Gtk, overlay):
                 icon.set_from_icon_name("dialog-warning-symbolic", Gtk.IconSize.LARGE_TOOLBAR)
             label.set_text(message)
             banner.show()
-            timer = GLib.timeout_add(4000, hide)
+            timer = GLib.timeout_add(min(12000, max(4000, len(message)*55)), hide)
         else:
             banner.hide()
 
+    # Capture before the target handler runs so its own message stays visible.
+    # Observe the press without claiming it from the clicked control.
+    presses = Gtk.GestureMultiPress.new(overlay.get_toplevel())
+    presses.set_button(0)
+    presses.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    presses.connect("pressed", lambda *_: notify(""))
+    overlay.notification_presses = presses
+
+    def dismiss(*_):
+        notify("")
+        return True
+
+    banner.connect("button-press-event", dismiss)
     banner.connect("destroy", cancel)
     return notify
+
+
+def _editor_geometry(result, value, settings, *, previous=None, changed=None):
+    color = settings["color"]
+    rng = random.Random(value)
+    default = rng.choice(BANNER_COLORS)
+    color = default if color == "random" else color
+    dungeon = settings["structure"] in DUNGEON_STRUCTURES
+    if previous is None:
+        source = _design_layout(result, value, color, dungeon)
+    else:
+        source = _design_layout(result, value, color, dungeon, previous=previous, changed=changed)
+    plans = source.for_preview()
+    _check_move_time()
+    _finish_maze_plan(plans, [], rng, color, value, result, _ignore_stage, dungeon=dungeon)
+    # A shared shaft has different local heights in the two floor previews.
+    for level, rooms in enumerate(plans):
+        for i, room in enumerate(rooms):
+            if room["type"] == STAIRCASE_FUNCTION_NAME and _design_stair_base(room, dungeon) != level:
+                rooms[i] = dict(room, y=-FLOOR_HEIGHT)
+            elif room["type"] in _CORRIDOR_NAMES and "design_key" not in room:
+                room.update(editor_key=(level, f"auto_corridor:{i}"), anchor=_corridor_center(room))
+            elif room["type"] == "living_room" and len(room["doors"]) == 1:
+                room["layout_seed"] = value, color
+    return plans
+
+
+def _editor_report(level, plans, value, settings):
+    from preview.maze_preview import prepare_preview, preview_data
+
+    rooms = plans[level]
+    dungeon = settings["structure"] in DUNGEON_STRUCTURES
+    markers = {}
+    route = {}
+    marker_keys = {}
+    for room in rooms:
+        room["dungeon"] = dungeon
+        if room["type"] == STAIRCASE_FUNCTION_NAME:
+            for height, point, _, role in _stair_openings(room):
+                if height != 0:
+                    continue
+                key = _stair_marker_key(room, role)
+                markers[key] = point
+                marker_keys[key] = room["design_key"]
+                # The pathfinder needs a whole block, not the centre of a double door.
+                if room.get("stair_number", 1) == 1:
+                    x, z = room["doors"][0]["cell"]
+                    route["exit" if role == "entrance" else "entrance"] = (x, 0.5, z)
+            continue
+        for door in room["doors"]:
+            role = door["role"]
+            if role:
+                x, z = door["cell"]
+                markers[role] = route[role] = (x, 0.5, z)
+                marker_keys[role] = (level, role)
+    targets = {}
+    commands = _maze_room_commands(rooms, random.Random(value), targets=targets, palace=settings["structure"] == "palace", lava=settings["structure"] == "dark_fortress")
+    commands += _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False,
+                                  targets=targets, dark_fortress=settings["structure"] == "dark_fortress")
+    wall, floor = STRUCTURE_MATERIALS.get(settings["structure"], (settings["wall"], settings["floor_block"]))
+    commands += _castle_moss_commands(rooms, value, wall)
+    materials = _material_map(wall, floor, settings["wood"], settings["stairs"], structure=settings["structure"])
+    lines = _function_text(commands, materials, dungeon=dungeon).splitlines()
+    regions = [(r["type"], *_vertical_bounds(r), r["footprint"]) for r in rooms]
+    overhead = set()
+    if not dungeon and any(r["type"] in MAZE_COURTYARD_TYPES for r in rooms):
+        overhead = {cell for floor in plans[level+1:] for r in floor for cell in r["footprint"]}
+    _check_move_time()
+    report = preview_data(lines, regions, [0] * len(rooms), route, wall, dungeon,
+                          overhead=overhead, stage=_check_move_time)
+    _check_move_time()
+    if route_data := _editor_trapdoor_route(plans, level, value, dungeon):
+        report.update(route_data)
+    report["markers"] = markers
+    report["passages"] = _preview_passages(rooms, level)
+    prepare_preview(report, stage=_check_move_time)
+    report["object_targets"] = targets
+    return report, marker_keys
+
+
+def _init_optimization(cancel):
+    _optimization_cancel.set(cancel)
+
+
+def _search_routes(plan, original, levels, level, value, settings, updates, seconds):
+    def progress(index):
+        updates.send((index, monotonic()))
+
+    color = settings["color"]
+    if color == "random":
+        color = random.Random(value).choice(BANNER_COLORS)
+    try:
+        result = _optimized_plan(plan, original, levels, value, color,
+                                 settings["structure"] in DUNGEON_STRUCTURES, progress, seconds)
+        changed = {i for i in levels if result.optimized_routes[i] != plan.optimized_routes[i]}
+        if not changed:
+            return
+        progress(None)
+        plans = _editor_geometry(result, value, settings, previous=original, changed=changed)
+        _check_move_time()
+        prepared = _editor_report(level, plans, value, settings)
+        return result.optimized_routes, plans, prepared
+    except ValueError as error:
+        # Placement errors take additional constructor arguments and cannot
+        # be reconstructed from the message alone in the editor process.
+        raise ValueError(str(error)) from None
 
 
 def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_settings=None):
     from gi.repository import Gdk, GLib, Pango
     from preview.floor_view import FloorView
-    from preview.maze_preview import PreviewPanel, prepare_preview, preview_data
+    from preview.maze_preview import PreviewPanel
 
     floors, pins, saved, facings, passages, yard_seeds, stair_keys, auto_yards, treasury = _editable_plan(plan)
     current = (getattr(plan, "preview_floor", 0),)
@@ -15051,6 +16876,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         directions = [dict(f) for f in facings]
         openings = [dict(p) for p in passages]
         seeds = [dict(p) for p in yard_seeds]
+        axes = [{} for _ in floors]
         moves = [dict(rooms.object_moves) for rooms in floors]
         for level, rooms in enumerate(floors):
             for index, room in enumerate(rooms):
@@ -15064,10 +16890,14 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                     directions[level][str(index)] = room.facing
                 if room.seed is not None:
                     seeds[level][str(index)] = room.seed
+                if room.yard_axis:
+                    axes[level][str(index)] = room.yard_axis
                 if room.passages is not None:
                     openings[level][str(index)] = room.passages.copy()
         return DesignedPlan([[r.entry() for r in rooms] for rooms in floors], positions, auto_yards,
-                            treasury, directions, [keys.copy() for keys in stair_keys], openings, inactive, seeds, moves)
+                            treasury, directions, [keys.copy() for keys in stair_keys], openings, inactive, seeds, moves,
+                            [copy.deepcopy(rooms.corridors) for rooms in floors], yard_axes=axes,
+                            optimized_routes=[rooms.optimized_route for rooms in floors])
 
     def number():
         value = seed.get_text().strip()
@@ -15077,23 +16907,38 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             raise ValueError(tr("Введите целое число или оставьте сид пустым.",
                                 "Enter a whole number or leave the seed blank.")) from None
 
+    def run_calculation(action, *args):
+        # Only plain plan data goes to the worker. GTK keeps drawing the spinner
+        # while the initiating handler waits for the result before committing.
+        if not dialog.get_mapped():
+            return action(*args)
+        from concurrent.futures import ThreadPoolExecutor
+        from contextvars import copy_context
+
+        window = dialog.get_window()
+        previous = window.get_cursor()
+        loop = GLib.MainLoop()
+        focus = dialog.get_focus()
+        busy.start()
+        window.set_cursor(Gdk.Cursor.new_from_name(window.get_display(), "wait"))
+        dialog.set_sensitive(False)
+        prevent_close = dialog.connect("delete-event", lambda *_: True)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                result = worker.submit(copy_context().run, action, *args)
+                result.add_done_callback(lambda _: GLib.idle_add(loop.quit, priority=GLib.PRIORITY_DEFAULT))
+                loop.run()
+                return result.result()
+        finally:
+            dialog.disconnect(prevent_close)
+            dialog.set_sensitive(True)
+            window.set_cursor(previous)
+            busy.stop()
+            if focus is not None:
+                focus.grab_focus()
+
     def geometry(result):
-        value = number()
-        color = selectors["color"].get_active_id()
-        rng = random.Random(value)
-        default = rng.choice(BANNER_COLORS)
-        color = default if color == "random" else color
-        dungeon = selectors["structure"].get_active_id() in DUNGEON_STRUCTURES
-        plans = _design_layout(result, value, color, dungeon)
-        _finish_maze_plan(plans, [], rng, color, value, result, _ignore_stage, dungeon=dungeon)
-        # A shared shaft has different local heights in the two floor previews.
-        for level, rooms in enumerate(plans):
-            for i, room in enumerate(rooms):
-                if room["type"] == STAIRCASE_FUNCTION_NAME and _design_stair_base(room, dungeon) != level:
-                    rooms[i] = dict(room, y=-FLOOR_HEIGHT)
-                elif room["type"] == "living_room" and len(room["doors"]) == 1:
-                    room["layout_seed"] = value, color
-        return plans
+        return run_calculation(_editor_geometry, result, number(), _appearance_values(selectors))
 
     def anchor_key(node):
         level, key = node[:2]
@@ -15185,29 +17030,176 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         if cells:
             view.flash_conflict(cells)
 
+    def calculate_move(plan, *, level=None):
+        # Prepare the preview before changing the displayed plan or recording undo.
+        token = _move_deadline.set(monotonic() + MOVE_TIMEOUT_SECONDS)
+        try:
+            return run_calculation(prepare_edit, plan, shown if level is None else level,
+                                   number(), _appearance_values(selectors))
+        finally:
+            _move_deadline.reset(token)
+
+    def prepare_edit(plan, level, value, settings):
+        plans = _editor_geometry(plan, value, settings)
+        _check_move_time()
+        prepared = _editor_report(level, plans, value, settings)
+        _check_move_time()
+        return plans, prepared
+
+    def cancel_slow_edit(level=None):
+        notify(tr("Пересчёт этажа {0} занял больше {1} с. Изменение отменено. План остался прежним. "
+                  "Попробуйте другой размер или освободите место у проходов.",
+                  "Recalculating floor {0} took more than {1} seconds. Change cancelled. The plan is unchanged. "
+                  "Try another size or clear space near the openings.").format(
+                      (shown if level is None else level)+1, MOVE_TIMEOUT_SECONDS))
+
+    def cancel_slow_move(key, point):
+        view.cancel_drag(key)
+        title = tr("Этаж {0}", "Floor {0}").format(shown+1)
+        if layout:
+            room = next((r for r in layout[shown] if r.get("design_key") == key), None)
+            if room:
+                title += " — " + _placement_name(room)
+        if point is not None:
+            title += " (X={0}, Z={1})".format(*point)
+        notify(tr("{0}. Редактор не успел пересчитать план за {1} с. "
+                  "Изменение отменено. Прежнее положение и поворот сохранены. "
+                  "Попробуйте меньший сдвиг или освободите место у дверей.",
+                  "{0}. The editor could not recalculate the plan within {1} seconds. "
+                  "Change cancelled. The previous position and orientation were kept. "
+                  "Try a shorter move or clear space near the doors.").format(title, MOVE_TIMEOUT_SECONDS))
+
+    def is_corridor(key):
+        return key and len(key) == 2 and key[1].startswith(("corridor:", "auto_corridor:"))
+
+    def corridor_spec(key):
+        level, name = key
+        if name in floors[level].corridors:
+            return copy.deepcopy({"side": "right", "sides": [], **floors[level].corridors[name]})
+        return _corridor_spec(next(r for r in layout[level] if r.get("editor_key") == key))
+
+    def edit_corridor(key, spec, *, adding=False):
+        nonlocal layout
+        level, name = key
+        old = floors[level].corridors
+        if name not in old:
+            number = 1
+            while f"corridor:{number}" in old:
+                number += 1
+            name = f"corridor:{number}"
+        updated = dict(old)
+        if spec is None:
+            updated.pop(name)
+        else:
+            updated[name] = spec
+        try:
+            plan = read()
+            plan.corridors[level] = updated
+            plans, prepared = calculate_move(plan)
+        except _MoveTimeout:
+            view.cancel_drag(key)
+            section = spec or old[name]
+            notify(tr("Этаж {0}. {1} (X={2}, Z={3}). Расчёт занял больше {4} с. "
+                      "Изменение отменено. План, проходы и состояние замка сохранены. "
+                      "Попробуйте освободить место у проходов или отпустить соседнюю секцию.",
+                      "Floor {0}. {1} (X={2}, Z={3}). Routing took more than {4} seconds. "
+                      "Change cancelled. The plan, openings and lock state are unchanged. "
+                      "Try clearing space near the openings or unlocking an adjacent section.").format(
+                          level+1, _CORRIDOR_NAMES[section["type"]], *section["position"], MOVE_TIMEOUT_SECONDS))
+            return False
+        except ValueError as error:
+            if spec is None and not layout:
+                # An invalid plan can require releasing more than one section.
+                floors[level].corridors = updated
+                rebuild((level,), calculate=False)
+                notify(tr("Коридор отпущен. {0}", "Corridor released. {0}").format(error))
+                return True
+            show_conflict(error, key)
+            notify(tr("Коридор не изменён. {0}", "Corridor unchanged. {0}").format(error))
+            return False
+        floors[level].corridors = updated
+        layout = plans
+        target = (level, name) if spec else (level,)
+        rebuild(target, calculate=False, fit=adding, prepared=prepared)
+        return True
+
+    def toggle_corridor(key):
+        if key[1].startswith("corridor:"):
+            edit_corridor(key, None)
+        else:
+            edit_corridor(key, dict(corridor_spec(key), automatic=True))
+
+    def change_corridor(key, **changes):
+        spec = corridor_spec(key)
+        spec.pop("automatic", None)
+        spec.update(changes)
+        return edit_corridor(key, spec)
+
+    def add_corridor(kind):
+        level = current[0]
+        if not layout:
+            notify(tr("Сначала исправьте ошибки плана.", "Fix the plan errors first."))
+            return
+        length = 3 if kind == CORRIDOR2_FUNCTION_NAME else 6 if kind in (
+            CORRIDOR4_FUNCTION_NAME, CORRIDOR5_FUNCTION_NAME) else 7
+        width = 5 if kind == CORRIDOR4_FUNCTION_NAME else 3
+        shape = _room_geometry(kind, "east", (0, 0), length, width, "right", turn_side="right")
+        for i, door in enumerate(shape["doors"]):
+            door["used"] = i < 2 or kind in (CORRIDOR3_FUNCTION_NAME, CORRIDOR4_FUNCTION_NAME)
+        spec = _corridor_spec(shape)
+        # Start outside the current floor. Leave room for a bend at either end.
+        x, z, u, v = _maze_bounds(layout[level])
+        spec["position"] = [(x+u)//2, v+12]
+        edit_corridor((level, "new"), spec, adding=True)
+
+    def resize_corridor(key, size, cells=None):
+        spec = corridor_spec(key)
+        if cells is not None:
+            spec["position"] = list(_corridor_center({"footprint": cells}))
+        spec["size"] = list(size)
+        if "positions" in spec:
+            spec["positions"] = [min(n, size[i//2]-1) for i, n in enumerate(spec["positions"])]
+        if spec["type"] == CORRIDOR3_FUNCTION_NAME:
+            for entry in spec["sides"]:
+                entry[1] = min(entry[1], size[1]-1)
+        spec.pop("automatic", None)
+        edit_corridor(key, spec)
+
     def move(key, point, *, face=None):
         nonlocal layout
+        if is_corridor(key):
+            change_corridor(key, position=list(point))
+            return
         old = position(*key)
         old_face = facing(*key)
+        previous = saved_position(*key)
         if point is None and old is not None:
             remember(*key, (old, old_face))
         set_position(*key, point)
         if face or (key[1] in ("entrance", "exit") and point is None):
             set_facing(*key, face)
         try:
-            layout = geometry(read())
+            layout, prepared = calculate_move(read())
+        except _MoveTimeout:
+            set_position(*key, old)
+            set_facing(*key, old_face)
+            remember(*key, previous)
+            cancel_slow_move(key, point)
+            return
         except ValueError as error:
             if point is not None:
                 set_position(*key, old)
                 set_facing(*key, old_face)
+                view.cancel_drag(key)
             else:
-                rebuild(current)
+                layout = []
+                rebuild(current, calculate=False)
             show_conflict(error, key)
             notify(str(error))
             return
         if point is not None:
             remember(*key, None)
-        rebuild(current, calculate=False, fit=False)
+        rebuild(current, calculate=False, fit=False, prepared=prepared)
 
     def choose_position(node, manual):
         key = anchor_key(node)
@@ -15222,6 +17214,10 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             move(key, view.anchors[key])
 
     def rotate(steps):
+        if is_corridor(view.active):
+            key = view.active
+            change_corridor(key, face=_rotate_direction(corridor_spec(key)["face"], steps))
+            return
         key = anchor_key(current)
         room_key = (key[0], "treasury") if key[1] == "exit" and treasury else key
         room = next(r for r in layout[shown] if r.get("design_key") == room_key)
@@ -15236,13 +17232,23 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
 
     def select_model(key):
         if key is None:
-            reveal((shown,))
+            if current == (shown,):
+                selected(selection)
+            else:
+                reveal((shown,))
             return
         if len(key) == 3:
             if key in paths:
                 reveal(key)
             return
         owner, item = key
+        if item.startswith("auto_corridor:"):
+            reveal((owner,))
+            remove.set_sensitive(False)
+            duplicate.set_sensitive(False)
+            show_corridor(key)
+            view.set_active(key, resizable=True)
+            return
         if item.startswith("stairs") and current[0] != owner:
             display = current[0], item.replace("stairs", "back", 1)
         else:
@@ -15259,8 +17265,10 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             plan = read()
             plan.positions[key[0]][key[1]] = point
             try:
-                plans = geometry(plan)
-                report, _ = make_report(shown, plans, number())
+                plans, (report, _) = calculate_move(plan)
+            except _MoveTimeout:
+                cancel_slow_move(key, point)
+                return False
             except ValueError:
                 return False
         view.set_other_floors(other_shells(plans, shown))
@@ -15312,8 +17320,12 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
     view = FloorView(area, select_model, move, _monster_tooltip, preview_join)
     panel_3d = PreviewPanel(right, view, single_floor=True, **(preview_settings or {}))
     panel_3d.overlay.set_size_request(320, 220)
+    busy = Gtk.Spinner(valign=Gtk.Align.CENTER)
+    busy.set_size_request(24, 24)
+    busy.get_accessible().set_name(tr("Пересчёт плана", "Recalculating plan"))
+    bar.pack_end(busy, False, False, 0)
 
-    def tool_button(title, icon, action=None):
+    def tool_button(title, icon, action=None, *, parent=bar):
         widget = button_icon(Gtk.MenuButton() if action is None else Gtk.Button(), icon)
         if widget.get_image() is None:
             widget.set_label(title)
@@ -15321,11 +17333,16 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         widget.get_accessible().set_name(title)
         if action is not None:
             widget.connect("clicked", lambda _: action())
-        bar.add(widget)
+        parent.add(widget)
         return widget
+
+    view.toggle_corridor = toggle_corridor
 
     def edit(action):
         nonlocal clipboard, auto_yards, treasury
+        if action == "remove" and is_corridor(current):
+            edit_corridor(current, None)
+            return
         level = current[0]
         portals = [(data, data[0].get("entrance"), data[-1].get("exit")) for data in (pins, facings, saved)]
         rooms = floors[level]
@@ -15367,6 +17384,8 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             if action == "copy":
                 duplicate = copy.deepcopy(rooms)
                 duplicate.camera = None
+                duplicate.corridors = {}
+                duplicate.optimized_route = None
                 for entry in duplicate:
                     entry.position = None
                     entry.saved_position = None
@@ -15457,8 +17476,156 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                     data[-1]["exit"] = exit_point
         rebuild(target, fit=action == "floor" or len(current) < 3)
 
-    def add_menu(title, icon, groups, add):
-        widget = tool_button(title, icon)
+    def optimize_corridors(all_floors=False):
+        from multiprocessing import get_context
+
+        if busy.props.active or pending or not layout:
+            return
+        try:
+            plan, value, settings = read(), number(), _appearance_values(selectors)
+        except ValueError as error:
+            notify(str(error))
+            return
+
+        # The main button always uses the visible floor, even after an all-floor run.
+        level = shown
+        levels = tuple(range(len(floors))) if all_floors else (level,)
+        seconds = OPTIMIZE_FLOOR_SECONDS
+        # A CPU-bound thread can starve Cairo while GTK repaints the plan.
+        # Spawn a clean interpreter without inheriting GTK or its display.
+        context = get_context("spawn")
+        try:
+            cancel = context.Event()
+            updates, sender = context.Pipe(duplex=False)
+            worker = ProcessPoolExecutor(max_workers=1, mp_context=context,
+                                         initializer=_init_optimization, initargs=(cancel,))
+            try:
+                job = worker.submit(_search_routes, plan, layout.source, levels, level, value, settings,
+                                    sender, seconds)
+            finally:
+                worker.shutdown(wait=False)
+        except (OSError, RuntimeError) as error:
+            notify(tr("Не удалось запустить оптимизацию. ", "Could not start optimization. ") + str(error))
+            return
+        status = level, None
+
+        def stop(*_):
+            cancel.set()
+            stop_button.set_sensitive(False)
+            return True
+
+        def update():
+            nonlocal status
+            while updates.poll():
+                status = updates.recv()
+            index, started = status
+            if cancel.is_set():
+                meter.set_text(tr("Остановка…", "Stopping…"))
+                meter.pulse()
+            elif started is None:
+                meter.set_text(tr("Подготовка плана…", "Preparing plan…"))
+                meter.pulse()
+            elif index is None:
+                meter.set_text(tr("Обновление плана…", "Updating plan…"))
+                meter.pulse()
+            else:
+                elapsed = min(monotonic()-started, seconds)
+                position = levels.index(index)
+                if all_floors:
+                    label.set_text(tr("Все этажи · этаж {0} из {1}", "All floors · floor {0} of {1}")
+                                   .format(index+1, len(levels)))
+                meter.set_text(tr("Время поиска {0} из {1} с", "Search time {0} of {1} s")
+                               .format(int(elapsed), seconds))
+                meter.set_fraction((position + elapsed/seconds)/len(levels))
+
+        progress_window = Gtk.Dialog(title=tr("Оптимизация коридоров", "Optimizing corridors"),
+                                     transient_for=dialog, modal=True, destroy_with_parent=True,
+                                     resizable=False)
+        stop_button = progress_window.add_button(tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL)
+        progress_window.connect("response", stop)
+        progress_window.connect("delete-event", stop)
+        content = progress_window.get_content_area()
+        content.set_border_width(16)
+        content.set_spacing(10)
+        scope = (tr("Все этажи", "All floors") if all_floors else tr("Этаж {0}", "Floor {0}").format(level+1))
+        label = Gtk.Label(label=scope, xalign=0)
+        meter = Gtk.ProgressBar(width_request=380, show_text=True)
+        content.add(label)
+        content.add(meter)
+        update()
+        notify("")
+        busy.start()
+        focus = dialog.get_focus()
+        dialog.set_sensitive(False)
+        prevent_close = dialog.connect("delete-event", stop)
+        if dialog.get_mapped():
+            progress_window.show_all()
+            progress_window.present()
+
+        def dispose():
+            updates.close()
+            sender.close()
+            dialog.disconnect(prevent_close)
+            progress_window.destroy()
+            dialog.set_sensitive(True)
+            busy.stop()
+            if focus is not None:
+                focus.grab_focus()
+
+        def on_destroy(_):
+            cancel.set()
+            GLib.source_remove(timer)
+            dispose()
+
+        def poll():
+            if not job.done():
+                update()
+                return GLib.SOURCE_CONTINUE
+            pane.disconnect(destroy_handler)
+            dispose()
+            try:
+                outcome = job.result()
+                if cancel.is_set():
+                    raise _OptimizationCancelled
+            except _OptimizationCancelled:
+                notify(tr("Оптимизация отменена. План остался прежним.",
+                          "Optimization cancelled. The plan is unchanged."))
+            except (ValueError, OSError, RuntimeError) as error:
+                notify(str(error))
+            else:
+                apply_optimization(outcome, levels, value)
+            return GLib.SOURCE_REMOVE
+
+        destroy_handler = pane.connect("destroy", on_destroy)
+        timer = GLib.timeout_add(80, poll)
+
+    def apply_optimization(outcome, levels, value):
+        nonlocal layout
+        if outcome is None:
+            notify(tr("Поиск завершён. Среди проверенных вариантов нет улучшений. План остался прежним.",
+                      "Search complete. No better routes found among the options checked. The plan is unchanged."), success=True)
+            return
+
+        def totals(plans):
+            return _corridor_score([r for i in levels for r in plans[i] if r["type"] in _CORRIDOR_NAMES])
+
+        before = totals(layout)
+        routes, layout, prepared = outcome
+        after = totals(layout)
+        for i in levels:
+            floors[i].optimized_route = routes[i]
+        if not seed.get_text().strip():
+            # Make this particular automatic layout reproducible on reopen and build.
+            with history.pause():
+                seed.set_text(str(value))
+        rebuild(current, calculate=False, fit=False, prepared=prepared)
+        change = f" ({(after[0]-before[0])/before[0]:+.0%})" if before[0] and before[0] != after[0] else ""
+        notify(tr("Коридоры оптимизированы. Длина {0} → {1} бл.{2} · Повороты {3} → {4} · Секции {5} → {6}",
+                  "Corridors optimized. Length {0} → {1} blocks{2} · Turns {3} → {4} · Sections {5} → {6}")
+               .format(before[0], after[0], change, before[1], after[1], before[3], after[3]), success=True)
+
+    def add_menu(title, icon, groups, add, *, parent=bar):
+        widget = tool_button(title, icon, parent=parent)
         popup = Gtk.Popover.new(widget)
         widget.set_popover(popup)
         choices = Gtk.Box(spacing=8, border_width=8)
@@ -15487,12 +17654,31 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         return widget, items
 
     def add_room(kind):
+        nonlocal layout, auto_yards
+        if kind in _CORRIDOR_NAMES:
+            add_corridor(kind)
+            return
         level = current[0]
         if kind == "treasury":
             restore_treasury()
             return
+        previous_yards = auto_yards
         floors[level].append(_PlanRoom(kind))
-        rebuild((level, str(len(floors[level])-1)))
+        if has_manual_yards():
+            auto_yards = []
+        display = len(floors)-1 if kind == MINOTAUR_YARD else level
+        try:
+            layout, prepared = calculate_move(read(), level=display)
+        except _MoveTimeout:
+            floors[level].pop()
+            auto_yards = previous_yards
+            cancel_slow_edit(display)
+            return
+        except ValueError as error:
+            # Incomplete plans remain editable, just as in a regular rebuild.
+            layout, prepared = [], None
+            notify(str(error))
+        rebuild((level, str(len(floors[level])-1)), calculate=False, prepared=prepared)
 
     def add_monster(kind):
         level, key = current[:2]
@@ -15512,6 +17698,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
     _, room_choices = add_menu(tr("Добавить комнату", "Add room"), room_icon, (
         (tr("Комнаты", "Rooms"), {k: v for k, v in kinds.items() if k not in MAZE_COURTYARD_TYPES}),
         (tr("Дворы", "Courtyards"), {k: v for k, v in kinds.items() if k in MAZE_COURTYARD_TYPES}),
+        (tr("Коридоры", "Corridors"), _CORRIDOR_NAMES),
     ), add_room)
     add_stairs = tool_button(tr("Добавить лестницу", "Add stairs"), stairs_icon, lambda: edit("stairs"))
     add_mob, _ = add_menu(tr("Добавить монстра", "Add mob"), "face-devilish", [(None, MONSTER_LABELS)], add_monster)
@@ -15522,10 +17709,29 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
     bar.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
 
     def size_label(size):
-        return f"{size[0]} × {size[1]}" if size else tr("Случайный", "Random")
+        return " × ".join(map(str, size)) if size else tr("Случайный", "Random")
+
+    def resize_axis(room, placed):
+        if room.kind not in (COURTYARD_FUNCTION_NAME, COURTYARD2_FUNCTION_NAME):
+            return None
+        if placed is None or placed["width"] == placed["length"]:
+            return room.yard_axis
+        return "width" if placed["width"] > placed["length"] else "length"
 
     def resize_shapes():
         level, key = view.active
+        if is_corridor(view.active):
+            spec = corridor_spec(view.active)
+            for size in _corridor_sizes(spec["type"]):
+                # The outline of a bend depends on both arms. Keep its width
+                # when dragging since all widths would have the same handles.
+                if spec["type"] == CORRIDOR5_FUNCTION_NAME and size[0] != spec["size"][0]:
+                    continue
+                shape = _room_geometry(spec["type"], spec["face"], (0, 0), size[1], size[0],
+                                       spec["side"], turn_side=spec["side"],
+                                       second_length=size[2] if len(size) == 3 else None)
+                yield size, shape["footprint"]
+            return
         placed = next(r for r in layout[shown] if r.get("design_key") == view.active)
         kind = placed["type"]
         actual = placed["width"], placed["length"]
@@ -15537,12 +17743,14 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         except ValueError as error:
             notify(str(error))
             return
+        room = floors[level][int(key)]
+        axis = resize_axis(room, placed)
         for size in ROOM_SIZES[kind]:
             if size == actual:
                 continue
             # Reproduce the seeded orientation and handedness of asymmetric courtyards.
             rng = random.Random(f"{value}:{level}:{key}:{kind}")
-            _, length, width, side = _design_dimensions(kind, size, rng, floors[level][int(key)].seed)
+            _, length, width, side = _design_dimensions(kind, size, rng, room.seed, axis)
             shape = _room_geometry(kind, placed["face"], (0, 0), length, width, side)
             yield size, shape["footprint"]
 
@@ -15551,28 +17759,42 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         room = floors[node[0]][int(node[1])]
         if room.size == size:
             return
-        previous = room.size, room.position
+        previous = room.size, room.position, room.yard_axis
+        placed = next((r for r in layout[shown] if r.get("design_key") == node), None) if layout else None
+        room.yard_axis = resize_axis(room, placed) if size else None
         room.size = size
         if cells is not None:
             x0, z0, x1, z1 = _maze_bounds([{"footprint": cells}])
             room.position = (x0+x1)//2, (z0+z1)//2
         try:
-            layout = geometry(read())
+            layout, prepared = calculate_move(read())
+        except _MoveTimeout:
+            room.size, room.position, room.yard_axis = previous
+            cancel_slow_edit()
+            return
         except ValueError as error:
-            room.size, room.position = previous
+            room.size, room.position, room.yard_axis = previous
             show_conflict(error, node)
             notify(tr("Размер не изменён. {0}", "Size unchanged. {0}").format(error))
             return
         if cells is not None:
             room.saved_position = None
-        rebuild(node, calculate=False, fit=fit)
+        rebuild(node, calculate=False, fit=fit, prepared=prepared)
 
     def open_choices(tree, path, column, button=None):
-        if not store[path][6]:
+        if path is not None and not store[path][6]:
             return False
-        node = store[path][1]
-        room = floors[node[0]][int(node[1])]
-        if len(node) >= 4:
+        node = store[path][1] if path is not None else view.active
+        room = None if is_corridor(node) else floors[node[0]][int(node[1])]
+        if is_corridor(node):
+            spec = corridor_spec(node)
+            options = {size: size_label(size) for size in _corridor_sizes(spec["type"])}
+            value = tuple(spec["size"])
+
+            def choose(_, size):
+                if size != value:
+                    resize_corridor(node, size)
+        elif len(node) >= 4:
             mob = room.monsters[node[2]]
             slot = node[-1]
             _, options, value = _mob_fields(room, mob)[slot]
@@ -15593,10 +17815,25 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         menu = Gtk.Menu()
         menu.attach_to_widget(button or tree)
         menu.connect("selection-done", lambda widget: widget.destroy())
+        bend = is_corridor(node) and spec["type"] == CORRIDOR5_FUNCTION_NAME
+        groups = {}
         for key, label in options.items():
+            parent = menu
+            if bend:
+                width, first = key[:2]
+                second = key[2] if len(key) == 3 else first
+                for group, title in ((width, tr("Ширина", "Width") + f" · {width}"),
+                                     ((width, first), tr("До поворота", "Before turn") + f" · {first}")):
+                    if group not in groups:
+                        item = Gtk.MenuItem(label=title)
+                        groups[group] = Gtk.Menu()
+                        item.set_submenu(groups[group])
+                        parent.append(item)
+                    parent = groups[group]
+                label = tr("После поворота", "After turn") + f" · {second}"
             item = Gtk.CheckMenuItem(label=label, draw_as_radio=True, active=key == value)
             item.connect("activate", choose, key)
-            menu.append(item)
+            parent.append(item)
         menu.show_all()
         if button is None:
             menu.popup_at_rect(tree.get_bin_window(), tree.get_cell_area(path, column),
@@ -15606,10 +17843,13 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         return True
 
     def resize_room(button):
-        open_choices(tree, paths[current[:2]], column, button)
+        open_choices(tree, paths.get(view.active) if is_corridor(view.active) else paths[current[:2]], column, button)
 
     def apply_resize(size, cells):
-        change_size(view.active, size, cells)
+        if is_corridor(view.active):
+            resize_corridor(view.active, size, cells)
+        else:
+            change_size(view.active, size, cells)
 
     def randomize_room(_):
         nonlocal layout
@@ -15618,7 +17858,10 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         value = random.getrandbits(64)
         result.room_seeds[level][key] = value
         try:
-            layout = geometry(result)
+            layout, prepared = calculate_move(result)
+        except _MoveTimeout:
+            cancel_slow_edit()
+            return
         except ValueError as error:
             show_conflict(error, anchor_key(current))
             notify(tr("Сид комнаты не изменён. {0}", "Room seed unchanged. {0}").format(error))
@@ -15627,7 +17870,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             floors[level][int(key)].seed = value
         else:
             yard_seeds[level][key] = value
-        rebuild(current, calculate=False, fit=False)
+        rebuild(current, calculate=False, fit=False, prepared=prepared)
 
     view.add_room_controls(panel_3d.overlay, rotate, resize_room, resize_shapes, apply_resize, randomize_room)
 
@@ -15675,6 +17918,97 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         treasury = True
         rebuild((len(floors)-1, "treasury"))
 
+    def show_corridor(key):
+        spec = corridor_spec(key)
+        kind = spec["type"]
+        room = _fixed_corridor(spec, *key)
+        view.passage_controls = {}
+        view.wall_openings = {}
+        for child in details.get_children():
+            child.destroy()
+        header = Gtk.Box(spacing=6)
+        header.add(Gtk.Label(label=_CORRIDOR_NAMES[kind], xalign=0))
+        locked = key[1].startswith("corridor:")
+        title = tr("Отпустить", "Unlock") if locked else tr("Закрепить", "Lock")
+        lock = Gtk.Button(label=title)
+        lock.connect("clicked", lambda _: toggle_corridor(key))
+        header.pack_end(lock, False, False, 0)
+        details.add(header)
+        directions = dict(zip(DIR_ORDER, (tr("Восток", "East"), tr("Юг", "South"),
+                                          tr("Запад", "West"), tr("Север", "North"))))
+        grid = Gtk.Grid(column_spacing=8, row_spacing=2)
+        details.add(grid)
+
+        def toggle(check, index):
+            enabled = set(spec["enabled"])
+            if check.get_active() == (index in enabled):
+                return
+            enabled.symmetric_difference_update({index})
+            if not change_corridor(key, enabled=sorted(enabled)):
+                check.set_active(index in spec["enabled"])
+
+        for i, door in enumerate(room["doors"]):
+            name = directions[door["dir"]]
+            if kind == CORRIDOR3_FUNCTION_NAME and i >= 2:
+                name += " · " + str(spec["sides"][i-2][1])
+            if door.get("extra_cells"):
+                name += tr(" · Дверь", " · Door")
+            check = Gtk.CheckButton(label=name, active=i in spec["enabled"])
+            check.connect("toggled", toggle, i)
+            grid.attach(check, i%2, i//2, 1, 1)
+            role = None if i in spec["enabled"] else "closed"
+            view.passage_controls[_door_point(door)] = (*DIR_VECTORS[door["dir"]], role), check
+        if kind in (CORRIDOR_FUNCTION_NAME, CORRIDOR3_FUNCTION_NAME):
+            def add_opening(side, pos):
+                change_corridor(key, type=CORRIDOR3_FUNCTION_NAME, sides=spec["sides"] + [[side, pos]],
+                                enabled=spec["enabled"] + [len(room["doors"])])
+
+            row = Gtk.Box(spacing=6)
+            choices = Gtk.ComboBoxText()
+            for side, direction in (("left", LEFT_DIRECTIONS), ("right", RIGHT_DIRECTIONS)):
+                face = direction[spec["face"]]
+                edge = _advance(room["doors"][0]["cell"], face, 2)
+                for pos in range(2, spec["size"][1]):
+                    if [side, pos] in spec["sides"]:
+                        continue
+                    cell = _advance(edge, spec["face"], pos)
+                    view.wall_openings[cell] = lambda s=side, p=pos: add_opening(s, p)
+                    choices.append(f"{side}:{pos}", f'{directions[face]} · {pos}')
+            choices.set_active(0)
+            choices.set_tooltip_text(tr("Сторона и расстояние от начала секции в блоках",
+                                        "Side and distance from the start of the section in blocks"))
+            row.add(choices)
+            button = Gtk.Button(label=tr("Добавить проход", "Add opening"))
+            row.add(button)
+
+            def add_selected(_):
+                side, pos = choices.get_active_id().split(":")
+                add_opening(side, int(pos))
+
+            button.connect("clicked", add_selected)
+            if view.wall_openings:
+                details.add(row)
+        elif kind == CORRIDOR2_FUNCTION_NAME and room["length"] > 3:
+            positions = list(room.get("door_positions", _junction_positions(room["length"], room["width"])))
+            for i, door in enumerate(room["doors"]):
+                along = RIGHT_DIRECTIONS[room["face"]] if i < 2 else room["face"]
+                for pos in range(2, spec["size"][i//2]):
+                    if pos != positions[i]:
+                        cell = _advance(door["cell"], along, pos-positions[i])
+                        shifted = positions.copy()
+                        shifted[i] = pos
+                        view.wall_openings[cell] = lambda p=shifted: change_corridor(key, positions=p)
+            details.add(Gtk.Label(label=tr("Щёлкните стену, чтобы сдвинуть проём.",
+                                           "Click a wall to move its opening."), xalign=0))
+        elif kind in (CORRIDOR4_FUNCTION_NAME, CORRIDOR5_FUNCTION_NAME):
+            title = (tr("Перенести дверь на другую стену", "Move door to opposite wall")
+                     if kind == CORRIDOR4_FUNCTION_NAME else tr("Изменить сторону поворота", "Reverse bend"))
+            button = Gtk.Button(label=title)
+            button.connect("clicked", lambda _: change_corridor(
+                key, side="right" if spec["side"] == "left" else "left"))
+            details.add(button)
+        details.show_all()
+
     def show_passages(room):
         level, key = current
         if not layout or (room is None and not key.startswith("yard:")):
@@ -15709,7 +18043,11 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             result = read()
             result.passages[level][key] = updated
             try:
-                new_layout = geometry(result)
+                new_layout, prepared = calculate_move(result)
+            except _MoveTimeout:
+                cancel_slow_edit()
+                show_details(room)
+                return
             except ValueError as error:
                 show_conflict(error, anchor_key(current))
                 notify(str(error))
@@ -15720,7 +18058,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             else:
                 room.passages = updated
             layout = new_layout
-            rebuild(current, calculate=False, fit=False)
+            rebuild(current, calculate=False, fit=False, prepared=prepared)
 
         def toggle(check, index):
             if check.get_active() == (index in enabled):
@@ -15737,7 +18075,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         grid.attach(Gtk.Label(label=tr("Проходы", "Passages"), xalign=0), 0, 0, 1, 1)
         for i in range(count):
             name = directions[doors[i]["dir"]] if i < len(doors) else tr("Вторая дверь", "Second door")
-            if through:
+            if through and i in enabled:
                 role = tr("Вход", "Entrance") if i == entry else tr("Выход", "Exit")
                 name = f"{role} · {name}"
             check = Gtk.CheckButton(label=name, active=i in enabled)
@@ -15755,8 +18093,8 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         if through:
             swap = button_icon(Gtk.Button(label=tr("Поменять вход и выход", "Swap entrance and exit")),
                                "object-flip-horizontal")
-            swap.connect("clicked", lambda _: change_passages([1-entry, entry]))
-            grid.attach(swap, 1, 1, 2, 1)
+            swap.connect("clicked", lambda _: change_passages([placed["maze_exit"], entry]))
+            grid.attach(swap, 1, 2, 2, 1)
         details.add(grid)
 
     def restore_button(title, action):
@@ -15766,9 +18104,13 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
 
     def show_details(room):
         view.passage_controls = {}
+        view.wall_openings = {}
         for child in details.get_children():
             child.destroy()
         paste.set_sensitive(False)
+        if is_corridor(current):
+            show_corridor(current)
+            return
         if len(current) == 2:
             show_passages(room)
         if room is None:
@@ -15807,55 +18149,6 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                         details.add(check)
         details.show_all()
 
-    def make_report(level, plans, value):
-        rooms = plans[level]
-        settings = _appearance_values(selectors)
-        dungeon = settings["structure"] in DUNGEON_STRUCTURES
-        markers = {}
-        route = {}
-        marker_keys = {}
-        for room in rooms:
-            room["dungeon"] = dungeon
-            if room["type"] == STAIRCASE_FUNCTION_NAME:
-                for height, point, _, role in _stair_openings(room):
-                    if height != 0:
-                        continue
-                    key = _stair_marker_key(room, role)
-                    markers[key] = point
-                    marker_keys[key] = room["design_key"]
-                    # The pathfinder needs a whole block, not the centre of a double door.
-                    if room.get("stair_number", 1) == 1:
-                        x, z = room["doors"][0]["cell"]
-                        route["exit" if role == "entrance" else "entrance"] = (x, 0.5, z)
-                continue
-            for door in room["doors"]:
-                role = door["role"]
-                if role:
-                    x, z = door["cell"]
-                    markers[role] = route[role] = (x, 0.5, z)
-                    marker_keys[role] = (level, role)
-        targets = {}
-        commands = _maze_room_commands(rooms, random.Random(value), targets=targets, palace=settings["structure"] == "palace", lava=settings["structure"] == "dark_fortress")
-        commands += _monster_commands(rooms, commands, value, "east", interior=True, include_roof=False,
-                                      targets=targets, dark_fortress=settings["structure"] == "dark_fortress")
-        wall, floor = STRUCTURE_MATERIALS.get(settings["structure"], (settings["wall"], settings["floor_block"]))
-        commands += _castle_moss_commands(rooms, value, wall)
-        materials = _material_map(wall, floor, settings["wood"], settings["stairs"], structure=settings["structure"])
-        lines = _function_text(commands, materials, dungeon=dungeon).splitlines()
-        regions = [(r["type"], *_vertical_bounds(r), r["footprint"]) for r in rooms]
-        overhead = set()
-        if not dungeon and any(r["type"] in MAZE_COURTYARD_TYPES for r in rooms):
-            overhead = {cell for floor in plans[level+1:] for r in floor for cell in r["footprint"]}
-        report = preview_data(lines, regions, [0] * len(rooms), route, wall, dungeon,
-                              overhead=overhead)
-        if route_data := _editor_trapdoor_route(plans, level, value, dungeon):
-            report.update(route_data)
-        report["markers"] = markers
-        report["passages"] = _preview_passages(rooms, level)
-        prepare_preview(report)
-        report["object_targets"] = targets
-        return report, marker_keys
-
     def remember_camera():
         if floor_report is not None:
             camera = view.yaw, view.pitch
@@ -15863,7 +18156,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                 camera += (view.pivot[0], view.pivot[2], view.zoom)
             shown_floor.camera = camera
 
-    def render(level, fit):
+    def render(level, fit, prepared=None):
         nonlocal shown, shown_floor, floor_report
         remember_camera()
         if not layout:
@@ -15879,10 +18172,10 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         except ValueError as error:
             notify(str(error))
             return
-        floor_report, marker_keys = make_report(level, layout, value)
+        floor_report, marker_keys = prepared or run_calculation(_editor_report, level, layout, value, _appearance_values(selectors))
         view.object_targets = floor_report["object_targets"]
         view.floor_number = level + 1
-        view.set_rooms(rooms, marker_keys, _junction_offsets(rooms))
+        view.set_rooms(rooms, marker_keys, _junction_offsets(rooms), _yard_offsets(rooms, position))
         view.set_other_floors(other_shells(layout, level))
         floor = floors[level]
         camera = floor.camera
@@ -15943,7 +18236,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
 
     view.move_object = move_object
 
-    def selected(selection, *, refresh=False, fit=True):
+    def selected(selection, *, refresh=False, fit=True, prepared=None):
         nonlocal current
         model, row = selection.get_selected()
         if row is None:
@@ -15966,14 +18259,17 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         add_stairs.set_sensitive(level < len(stair_keys))
         add_mob.set_sensitive(room is not None and room.kind != "bedroom")
         duplicate.set_sensitive(space if not key else room is not None)
-        removable = room is not None or (key is not None and (current[1] == "treasury" or key[1].startswith("yard:")))
+        removable = room is not None or (key is not None and (
+            current[1] == "treasury" or key[1].startswith(("yard:", "corridor:"))))
         if key and key[1].startswith("stairs"):
             removable = len(stair_keys[key[0]]) > 1
         remove.set_sensitive(len(floors) > 1 if not key else removable)
         show_details(room)
         display = len(floors)-1 if room and room.kind == MINOTAUR_YARD else level
+        optimize_floor.set_tooltip_text(tr("Оптимизировать коридоры · этаж {0}", "Optimize corridors · floor {0}")
+                                        .format(display+1))
         if refresh or shown != display:
-            render(display, fit)
+            render(display, fit, prepared)
         target = None
         if len(current) >= 3 and floor_report:
             index = current[2]
@@ -15999,7 +18295,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
     def has_manual_yards():
         return any(r.kind in MAZE_COURTYARD_TYPES for floor in floors for r in floor)
 
-    def rebuild(target, *, calculate=True, fit=True):
+    def rebuild(target, *, calculate=True, fit=True, prepared=None):
         nonlocal layout, auto_yards
         if calculate:
             if has_manual_yards():
@@ -16014,13 +18310,17 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
         elif layout:
             notify("")
 
+        optimize.set_sensitive(bool(layout))
         history.record(context=(current, fit))
 
         def append(node, name, value="", editable=False):
             parent = store.get_iter(paths[node[:-1]]) if len(node) > 1 else None
             tooltip = f"{name}  ·  {value}" if value else name
             manual = None
-            if len(node) == 2:
+            if is_corridor(node):
+                x, z = floors[node[0]].corridors[node[1]]["position"]
+                tooltip += tr("\nЗакреплено", "\nLocked") + f"  ·  X {x}  Z {z}"
+            elif len(node) == 2:
                 key = anchor_key(node)
                 pin = position(*key)
                 manual = pin is not None
@@ -16088,6 +18388,9 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                     for key in pins[level]:
                         if key.startswith("yard:"):
                             item(level, key, kinds.get(key[5:], tr("Двор", "Courtyard")))
+                for key, spec in entries.corridors.items():
+                    append((level, key), _CORRIDOR_NAMES[spec["type"]] + " №" + key.split(":")[1],
+                           size_label(spec["size"]), editable=True)
                 if level == 0:
                     item(level, "entrance", tr("Вход", "Entrance"))
                 if level+1 < len(floors):
@@ -16103,12 +18406,14 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
                 target = target[:-1]
             reveal(target)
             tree.expand_row(paths[target], False)
-        selected(selection, refresh=True, fit=fit)
+        selected(selection, refresh=True, fit=fit, prepared=prepared)
 
     pending = None
 
     def refresh():
         nonlocal pending
+        if busy.props.active:
+            return GLib.SOURCE_CONTINUE
         pending = None
         rebuild(current)
 
@@ -16133,6 +18438,7 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             notify("")
             return
         cancel_refresh()
+        optimize.set_sensitive(False)
         pending = GLib.timeout_add(200, refresh)
 
     def restore(state, context):
@@ -16178,6 +18484,16 @@ def _plan_columns(Gtk, dialog, plan, title, seed, selectors, notify, preview_set
             preview_settings.update(panel_3d.get_settings())
 
     history = _EditHistory(Gtk, dialog, bar, editor_state, restore)
+    bar.add(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+    optimize = Gtk.Box()
+    optimize.get_style_context().add_class(Gtk.STYLE_CLASS_LINKED)
+    bar.add(optimize)
+    optimize_floor = tool_button(tr("Оптимизировать коридоры", "Optimize corridors"), "system-run",
+                                 lambda: optimize_corridors(False), parent=optimize)
+    add_menu(tr("Варианты оптимизации", "Optimization options"), "pan-down", [
+        (None, {False: tr("Оптимизировать текущий этаж", "Optimize current floor"),
+                True: tr("Оптимизировать все этажи", "Optimize all floors")})
+    ], optimize_corridors, parent=optimize)
 
     title.connect("changed", changed)
     seed.connect("changed", changed)
@@ -16256,11 +18572,11 @@ def edit_room_plan(Gtk, root, plan, name, seed_text, appearance, save, preview_s
     dialog.set_focus(title)
     body.add(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
     overlay = Gtk.Overlay()
+    body.pack_start(overlay, True, True, 0)
     notify = _plan_notifications(Gtk, overlay)
     columns, read_plan, restore_plan = _plan_columns(Gtk, dialog, plan, title, plan_seed, selectors, notify,
                                                     preview_settings)
     overlay.add(columns)
-    body.pack_start(overlay, True, True, 0)
     _fit_window(dialog, 1180, 720)
     dialog.show_all()
     try:
@@ -16694,8 +19010,32 @@ def run_gui() -> None:
 
     def open_editor(button):
         original = selected if button is edit else None
-        plan = (room_plan if button is edit else
-                initial_room_plan(int(rooms.get_value()), int(floors.get_value())))
+        plan = room_plan
+        if button is create:
+            count, levels = int(rooms.get_value()), int(floors.get_value())
+            dialog = Gtk.MessageDialog(
+                transient_for=root, modal=True, destroy_with_parent=True,
+                message_type=Gtk.MessageType.QUESTION,
+                text=tr("Какой план создать?", "Which plan would you like to create?"),
+            )
+            dialog.format_secondary_text(tr(
+                "Пустой план — вход, выход и спальня посередине прямого коридора.\n"
+                "Текущие настройки — этажей {0}, комнат {1}.",
+                "An empty plan has a bedroom halfway along a straight corridor between the entrance and exit.\n"
+                "Current settings — floors {0}, rooms {1}.",
+            ).format(levels, count))
+            dialog.add_button(tr("Отмена", "Cancel"), Gtk.ResponseType.CANCEL)
+            dialog.add_button(tr("Пустой", "Empty"), Gtk.ResponseType.OK)
+            dialog.add_button(tr("По текущим настройкам", "Use current settings"), Gtk.ResponseType.ACCEPT)
+            dialog.set_default_response(Gtk.ResponseType.ACCEPT)
+            response = dialog.run()
+            dialog.destroy()
+            if response == Gtk.ResponseType.OK:
+                plan = empty_room_plan()
+            elif response == Gtk.ResponseType.ACCEPT:
+                plan = initial_room_plan(count, levels)
+            else:
+                return
         number = 1
         while tr("План {0}", "Plan {0}").format(number) in plans:
             number += 1

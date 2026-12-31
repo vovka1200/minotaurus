@@ -37,6 +37,7 @@ class FloorView(MazeView):
     conflict_timer = None
     background_press = None
     passage_controls = None
+    wall_openings = pending_opening = None
     object_drag = None
     object_offset = (0, 0)
     object_targets = None
@@ -54,6 +55,7 @@ class FloorView(MazeView):
         self.offset = (0, 0)
         self.joined = None
         self.junctions = {}
+        self.yard_offsets = {}
         self.footprints = {}
         self.active = None
         self.marker_keys = {}
@@ -123,6 +125,8 @@ class FloorView(MazeView):
             ("top", "view-fullscreen-symbolic", title_size, size_menu),
             ("bottom", "media-playlist-shuffle-symbolic",
              tr("Случайный сид комнаты", "Randomize room seed"), randomize),
+            ("lock", "channel-insecure-symbolic", tr("Закрепить коридор", "Lock corridor"),
+             lambda _: self.toggle_corridor(self.active)),
         ):
             button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
             button.set_no_show_all(True)
@@ -168,6 +172,16 @@ class FloorView(MazeView):
         self.corners = self.outer_corners(self.footprints[key]) if key in self.anchors else ()
         for button, action in self.room_buttons.items():
             visible = action in ("left", "right") or (action == "top" and resizable)
+            if action == "lock" and key and key[1].startswith(("corridor:", "auto_corridor:")):
+                from gi.repository import Gtk
+                locked = key[1].startswith("corridor:")
+                title = tr("Отпустить коридор", "Unlock corridor") if locked else tr(
+                    "Закрепить коридор", "Lock corridor")
+                icon = "channel-secure-symbolic" if locked else "channel-insecure-symbolic"
+                button.get_image().set_from_icon_name(icon, Gtk.IconSize.BUTTON)
+                button.set_tooltip_text(title)
+                button.get_accessible().set_name(title)
+                visible = True
             if action == "bottom" and key:
                 visible = key[1].isdigit() or key[1].startswith("yard:")
             button.set_visible(bool(self.corners) and visible)
@@ -268,6 +282,8 @@ class FloorView(MazeView):
         corners = self.control_corners(self.corners)
         size = button.get_preferred_size()[1]
         action = self.room_buttons[button]
+        if action == "lock":
+            action = "bottom"
         a, b = corners[action]
         u, v = project(a+dx, b+dz)
         if action in ("top", "bottom"):
@@ -334,7 +350,7 @@ class FloorView(MazeView):
         self.conflict_timer = GLib.timeout_add(1000, finish)
         self.redraw()
 
-    def set_rooms(self, rooms, marker_keys=None, junctions=None):
+    def set_rooms(self, rooms, marker_keys=None, junctions=None, yard_offsets=None):
         self.selected_mob = None
         self.clear_conflict()
         self.other_floors = ()
@@ -343,12 +359,13 @@ class FloorView(MazeView):
         self.offset = (0, 0)
         self.joined = None
         self.junctions = junctions or {}
+        self.yard_offsets = yard_offsets or {}
         self.marker_keys = marker_keys or {}
         self.marker_hits.clear()
         self.footprints = defaultdict(set)
         self.anchors = {}
         for room in rooms:
-            key = room.get("design_key")
+            key = room.get("design_key", room.get("editor_key"))
             if key is not None:
                 self.footprints[key].update(room["footprint"])
                 if "anchor" in room:
@@ -409,6 +426,7 @@ class FloorView(MazeView):
 
     def press(self, area, event):
         self.background_press = None
+        self.pending_opening = None
         if event.button == 1 and self.blocks:
             self.object_drag = None
             self.object_offset = (0, 0)
@@ -434,13 +452,18 @@ class FloorView(MazeView):
             if point is None:
                 return super().press(area, event)
             x, z = point
+            if not double and key is None and self.wall_openings:
+                self.pending_opening = self.wall_openings.get((round(x), round(z)))
+                if self.pending_opening:
+                    key = self.active
             if key is None:
                 key = next((k for k, cells in self.footprints.items() if (round(x), round(z)) in cells), None)
             if key is not None:
                 if double:
                     self.center_room(key)
                     return
-                self.select(key)
+                if not self.pending_opening:
+                    self.select(key)
                 if key[1] == "treasury":
                     key = key[0], "exit"
                 if key in self.anchors:
@@ -450,6 +473,14 @@ class FloorView(MazeView):
             if not double:
                 self.background_press = event.x, event.y
         super().press(area, event)
+
+    def cancel_drag(self, key):
+        self.dragging = None
+        self.offset = (0, 0)
+        if self.joined:
+            self.joined = None
+            self.preview_join(key, None)
+        self.redraw()
 
     def snap(self, key, dx, dz):
         for u, v in self.junctions.get(key, ()):
@@ -462,12 +493,19 @@ class FloorView(MazeView):
                 if self.joined != (u, v):
                     x, z = self.anchors[key]
                     if not self.preview_join(key, (x+u, z+v)):
+                        if self.dragging is None:
+                            return 0, 0
                         continue
                     self.joined = u, v
                 return self.joined
         if self.joined:
             self.preview_join(key, None)
             self.joined = None
+        # The two walls share one block. Align the outlines while dragging,
+        # then validate the remaining corridor connections once on release.
+        for u, v in self.yard_offsets.get(key, ()):
+            if abs(dx-u) <= 1 and abs(dz-v) <= 1:
+                return u, v
         return dx, dz
 
     def object_cells(self, target, *, others=False):
@@ -533,6 +571,9 @@ class FloorView(MazeView):
             if dx or dz:
                 x, z = self.anchors[key]
                 self.move(key, (x+dx, z+dz))
+            elif self.pending_opening:
+                self.pending_opening()
+            self.pending_opening = None
             self.redraw()
         else:
             super().release(area, event)

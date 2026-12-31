@@ -974,6 +974,31 @@ class GuiSettingsTests(unittest.TestCase):
                 flag = "--" + key.replace("_", "-")
                 self.assertEqual(command[command.index(flag) + 1], str(getattr(new, key)))
 
+    def test_create_plan_choices(self):
+        GLib, Gtk = self.gui_modules()
+        windows = []
+
+        def run():
+            root, = windows
+            try:
+                create = next(w for w in self.widgets(root) if isinstance(w, Gtk.Button)
+                              and w.get_tooltip_text() == maze.tr("Создать план", "Create plan"))
+                for response in (Gtk.ResponseType.CANCEL, Gtk.ResponseType.DELETE_EVENT,
+                                 Gtk.ResponseType.OK, Gtk.ResponseType.ACCEPT):
+                    choice.return_value = response
+                    create.clicked()
+            finally:
+                root.destroy()
+
+        with TemporaryDirectory() as folder, \
+                patch.object(GLib, "get_user_config_dir", return_value=folder), \
+                patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
+                patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"), \
+                patch.object(Gtk.MessageDialog, "run") as choice, patch.object(maze, "edit_room_plan") as editor:
+            maze._save_config(Path(folder) / "minotaurus/settings.json", {"manual": True, "floors": 2, "rooms": 12})
+            maze.run_gui()
+            self.assertEqual([call.args[2] for call in editor.call_args_list], [[[("bedroom", None, 1)]], maze.initial_room_plan(12, 2)])
+
     def test_save_and_cancel_keep_plan_editor_open(self):
         GLib, Gtk = self.gui_modules()
         windows, states = [], []
@@ -988,6 +1013,8 @@ class GuiSettingsTests(unittest.TestCase):
             states.append((title.get_text(), seed.get_text(), structure.get_active_id(), len(tree.get_model())))
             step = len(states)
             if step == 1:
+                model = tree.get_model()
+                self.assertEqual(model.iter_n_children(model.get_iter_first()), 3)  # Bedroom, entrance and exit.
                 title.set_text("Draft")
                 add.clicked()
                 return Gtk.ResponseType.CANCEL
@@ -1013,8 +1040,9 @@ class GuiSettingsTests(unittest.TestCase):
         def run():
             root, = windows
             try:
-                next(w for w in self.widgets(root) if isinstance(w, Gtk.Button)
-                     and w.get_tooltip_text() == maze.tr("Создать план", "Create plan")).clicked()
+                create = next(w for w in self.widgets(root) if isinstance(w, Gtk.Button)
+                              and w.get_tooltip_text() == maze.tr("Создать план", "Create plan"))
+                create.clicked()
             finally:
                 root.destroy()
 
@@ -1022,7 +1050,8 @@ class GuiSettingsTests(unittest.TestCase):
                 patch.object(GLib, "get_user_config_dir", return_value=folder), \
                 patch.object(Gtk.Window, "show_all", lambda window: windows.append(window)), \
                 patch.object(Gtk, "main", run), patch.object(Gtk, "main_quit"), \
-                patch.object(Gtk.Dialog, "run", respond), patch.object(maze, "initial_room_plan", return_value=[[]]):
+                patch.object(Gtk.Dialog, "run", respond), \
+                patch.object(Gtk.MessageDialog, "run", return_value=Gtk.ResponseType.OK):
             config = Path(folder) / "minotaurus"
             maze._save_config(config / "settings.json", {"manual": True})
             path = config / "room-plan.json"
@@ -1035,6 +1064,8 @@ class GuiSettingsTests(unittest.TestCase):
             plans, selected = maze.load_room_plans(path)
             self.assertEqual((set(plans), selected), ({"Other", "Renamed"}, "Renamed"))
             self.assertEqual(plans[selected].seed, 81)
+            self.assertEqual(plans[selected].floors.auto_yards, [])
+            self.assertFalse(plans[selected].floors.treasury)
 
     def test_large_room_slider_values(self):
         with TemporaryDirectory() as folder:

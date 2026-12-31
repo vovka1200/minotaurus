@@ -135,8 +135,61 @@ class FloorEditorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             maze.DesignedPlan([[("bedroom", None, 1)]], [{}], passages=[{"0": [1]}])
 
+    def test_all_courtyards_offer_four_directions(self):
+        for kind in maze.MAZE_COURTYARD_TYPES:
+            with self.subTest(kind=kind):
+                entry = maze._PlanRoom(kind)
+                yard, = maze._design_group(entry, random.Random(7), "blue", None, False, False)
+                self.assertEqual(len(yard["doors"]), 4)
+                self.assertEqual({d["dir"] for d in yard["doors"]}, set(maze.DIR_ORDER))
+                for door in yard["doors"]:
+                    self.assertIn(door["cell"], yard["footprint"] - yard["interior"])
+                    self.assertIn(maze._advance(door["cell"], door["dir"], -1), yard["interior"])
+                    self.assertNotIn(maze._advance(door["cell"], door["dir"], 1), yard["footprint"])
+
+    def test_maze_walls_follow_passages_and_direction(self):
+        def walls(kind, enabled):
+            plan = maze.DesignedPlan([[(kind, None, 1)]], [{}], [], passages=[{"0": enabled}])
+            (floor,), _ = maze._design_rooms(plan, 42, "blue", False)
+            room = next(r for r in floor if r["type"] == kind)
+            blocks = block_map(maze.courtyard_ground_commands(
+                "east", (0, 0), room["length"], room["width"], room["door_side"],
+                random.Random(room["room_seed"]), kind, openings=maze._yard_openings(room), interior=False))
+            # Compare internal wall positions, ignoring doors, paving and leaf colours.
+            return {(x, z) for (x, y, z), block in blocks.items()
+                    if y == 0 and ("leaves" in block or "brick" in block)}
+
+        for kind in maze.ROUTE_MAZES:
+            with self.subTest(kind=kind):
+                original = walls(kind, [0, 1])
+                self.assertTrue(original)
+                for enabled in ([1, 0], [2, 3], [0, 1, 2], [0, 1, 2, 3], [3]):
+                    self.assertNotEqual(walls(kind, enabled), original, enabled)
+                self.assertEqual(walls(kind, [0, 1]), original)
+
+    def test_extra_overgrown_passages_stay_reachable(self):
+        kind = maze.MAZE_YARD5_FUNCTION_NAME
+        for length in (23, 28):
+            width = 28
+            left, right = maze.library_r_extents(width)
+            doors = [(1, 0)] + [maze.courtyard_exit(length, width, wall) for wall in maze.COURTYARD_EXITS]
+            cells = {(f, r) for f in range(1, length+3) for r in range(left-1, right+2)}
+            for count in (3, 4):
+                with self.subTest(length=length, count=count):
+                    lines = maze.courtyard_structure_commands(
+                        "east", (0, 0), length, width, "far", kind, openings=doors[:count])
+                    lines += maze.courtyard_ground_commands(
+                        "east", (0, 0), length, width, "far", random.Random(42), kind, openings=doors[:count])
+                    blocks = block_map(lines)
+                    for f, r in doors[1:count]:
+                        markers = {"entrance": (1, 0.5, 0), "exit": (f, 0.5, r)}
+                        self.assertTrue(solution_path(blocks, [(kind, -2, 5, cells)], markers, {}))
+
     def test_passage_settings_saved_and_built(self):
         for kind, enabled in (("courtyard_type2", [2, 3]), ("courtyard_type3", [0]),
+                              (maze.COURTYARD_FUNCTION_NAME, [2, 3]), (maze.COURTYARD4_FUNCTION_NAME, [2, 3]),
+                              (maze.SHOOTING_RANGE, [1, 2, 3]), (maze.MINOTAUR_YARD, [2, 3]),
+                              (maze.MAZE_YARD4_FUNCTION_NAME, [0, 1, 2, 3]),
                               (maze.TRAINING_HALL, [2, 3]), (maze.TRAINING_HALL, [0, 1, 2, 3]),
                               ("living_room", [1]), (maze.MINOTAUR_YARD, [1])):
             plan = maze.DesignedPlan([[(kind, None, 1)]], [{}], [], passages=[{"0": enabled}])
@@ -196,6 +249,22 @@ class FloorEditorTests(unittest.TestCase):
         self.assertEqual(len(seen), len(rooms))
         return graph
 
+    def corridor_distance(self, parts, start, finish):
+        cells = set().union(*(r["interior"] for r in parts))
+        cells.update(cell for r in parts for d in r["doors"] if d["used"] for cell in maze._door_cells(d))
+        self.assertIn(start, cells)
+        queue = [(start, 0)]
+        cells.remove(start)
+        for (x, z), steps in queue:
+            if (x, z) == finish:
+                return steps
+            for dx, dz in maze.DIR_VECTORS.values():
+                point = x+dx, z+dz
+                if point in cells:
+                    cells.remove(point)
+                    queue.append((point, steps+1))
+        self.fail(f"Disconnected corridor from {start} to {finish}")
+
     def test_bedroom_flush_with_side_of_junction(self):
         pins = {"entrance": [-21, -13], "exit": [15, -13], "0": [-13, -9]}
         plan = maze.DesignedPlan([[("bedroom", None, 1)]], [pins], [], treasury=False)
@@ -225,6 +294,372 @@ class FloorEditorTests(unittest.TestCase):
             with self.subTest(point=point), self.assertRaises(ValueError):
                 maze._design_rooms(plan, 3, "blue", False)
 
+    def example1(self):
+        rows = [[("bedroom", None, 1), ("barracks", None, 1), ("kitchen", None, 1)], []]
+        pins = [{"entrance": [-12, 0], "stairs": [34, 16], "0": [0, -4],
+                 "1": [0, 11], "2": [17, 17]}, {"exit": [24, -21]}]
+        return maze.DesignedPlan(rows, pins, [], treasury=False,
+                                 facings=[{"0": "north", "1": "south", "2": "south"}, {}])
+
+    def test_moved_stairs_avoid_detour_on_example1(self):
+        plan = self.example1()
+        # The bedroom and barracks share a long corridor with opposite openings.
+        for x, steps in ((34, 26), (32, 24)):
+            with self.subTest(x=x):
+                plan.positions[0]["stairs"] = [x, 16]
+                floor = maze._design_layout(plan, 42, "red", False)[0]
+                self.assert_connected(floor)
+                parts = [r for r in floor if "design_key" not in r]
+                # Branch towards the stairs from the kitchen approach instead
+                # of walking back to the entrance corridor to save one section.
+                self.assertEqual(self.corridor_distance(parts, (17, 14), (x-3, 14)), steps)
+                self.assertLess(sum(r["length"] for r in parts), 58 if x == 34 else 56)
+                self.assertTrue(any({d["cell"] for d in r["doors"][2:]} == {(0, -2), (0, 2)}
+                                    for r in parts if r["type"] == "corridor_type3"))
+
+    def test_example1_living_room_step_keeps_short_stair_approach(self):
+        rows = [[("bedroom", None, 1), ("barracks", None, 1), ("kitchen", None, 1),
+                 ("pantry", None, 1), ("warehouse", None, 1)],
+                [("library", (11, 11), 1), ("living_room", None, 1)]]
+        pins = [{"entrance": [-8, 0], "stairs": [26, 16], "0": [0, -4],
+                 "1": [0, 11], "2": [8, 17], "4": [8, -7]},
+                {"exit": [31, -14], "0": [2, 14], "1": [2, -12]}]
+        plan = maze.DesignedPlan(rows, pins, [], treasury=False,
+                                 facings=[{"0": "north", "1": "south", "2": "south", "4": "north"},
+                                          {"1": "north"}])
+
+        def stair_approach(z):
+            pins[1]["1"] = [2, z]
+            rooms = maze._design_layout(plan, 42, "red", False)[1]
+            self.assert_connected(rooms)
+            parts = [r for r in rooms if "design_key" not in r]
+            self.assertLessEqual(sum(r["length"] for r in parts), 72)
+            self.assertTrue(all(r["length"] >= maze.CORRIDOR_MIN_LENGTH for r in parts))
+            return self.corridor_distance(parts, (2, 8), (23, 14))
+
+        # Both placements used to take 43 steps from the library to the stairs.
+        self.assertLessEqual(stair_approach(-12), 39)
+        self.assertLessEqual(stair_approach(-11), 43)
+
+    def example1_with_courtyards(self):
+        rows = [[("bedroom", None, 1), ("barracks", None, 1), ("kitchen", None, 1),
+                 ("pantry", None, 1), ("warehouse", None, 1)],
+                [("library", (11, 11), 1), ("living_room", None, 1), ("laboratory", None, 1),
+                 ("warehouse", None, 1), ("courtyard_type4", None, 1), ("courtyard_type1", (5, 11), 1)], []]
+        pins = [{"stairs": [26, 17], "entrance": [-8, 0], "0": [0, -4], "1": [0, 11],
+                 "2": [8, 17], "4": [8, -7]},
+                {"stairs": [26, -9], "0": [2, 14], "1": [4, -9], "2": [12, -21],
+                 "3": [26, 0], "4": [31, 7], "5": [42, -7]}, {"exit": [27, -33]}]
+        locked = {"type": "corridor_type3", "size": [3, 8], "face": "south", "position": [20, 7],
+                  "sides": [["left", 7]], "side": "left", "enabled": [0, 1, 2], "automatic": True}
+        plan = maze.DesignedPlan(rows, pins, [], False,
+                                 facings=[{"0": "north", "1": "south", "2": "south", "4": "north"},
+                                          {"1": "north", "3": "east", "5": "east"}, {}],
+                                 passages=[{}, {"5": [3, 2]}, {}], yard_axes=[{}, {"5": "width"}, {}],
+                                 corridors=[{}, {"corridor:1": locked}, {}])
+        plan.preview_floor = 1
+        return plan
+
+    def test_example1_arched_courtyard_joins_l_shaped_yard(self):
+        plan = self.example1_with_courtyards()
+        _, view, read, _ = self.editor(plan)
+        key = 1, "5"
+        view.select(key)
+        view.dragging = key, 42, -7
+        view.offset = view.snap(key, -7, 4)
+        self.assertEqual(view.offset, (-8, 4))
+        view.release(view.area, SimpleNamespace(button=1))
+        self.assertEqual(view.anchors[key], (34, -3))
+        joined = read()
+        floor = maze._design_layout(joined, 42, "red", False)[1]
+        graph = self.assert_connected(floor)
+        a, b = [i for i, room in enumerate(floor) if room["type"] in maze.JOINABLE_YARDS]
+        self.assertIn(a, graph[b])
+        # Turn west at the stair junction instead of looping north to Z=-20.
+        turn, = [r for r in floor if r["type"].startswith("corridor_")
+                 and any(d["cell"] == (34, -9) for d in r["doors"])]
+        self.assertEqual({d["cell"] for d in turn["doors"] if d["used"]}, {(34, -9), (32, -16)})
+        corridors = [r for r in floor if r["type"].startswith("corridor_")]
+        passage = set().union(*(r["interior"] for r in corridors))
+        passage.update(d["cell"] for r in corridors for d in r["doors"] if d["used"])
+        self.assertTrue(all((x, -16) in passage for x in range(20, 35)))
+        blocks = block_map(maze._maze_room_commands([floor[a], floor[b]], random.Random(42)))
+        self.assertIn((34, -1, 3), blocks)
+        for y in (0, 1):
+            self.assertNotIn((34, y, 3), blocks)
+
+        for position, passages in [([35, -3], {"5": [3, 2]}),  # misaligned
+                                   ([34, -2], {"5": [3, 2]}),  # intersecting interiors
+                                   ([34, -3], {"5": [2]}),  # closed opposite wall
+                                   ([34, -3], {"4": [1], "5": [3]})]:  # isolated pair
+            with self.subTest(position=position, passages=passages):
+                joined.positions[1]["5"] = position
+                joined.passages[1] = passages
+                with self.assertRaises(maze._PlacementError):
+                    maze._design_rooms(joined, 42, "red", False)
+
+    def test_example1_fountain_faces_arched_courtyard_across_short_gap(self):
+        plan = self.example1_with_courtyards()
+        plan[1].append((maze.COURTYARD5_FUNCTION_NAME, (15, 15), 1))
+        plan.positions[1]["5"] = [34, -3]
+        plan.passages[1]["6"] = [0, 2]
+        for centre, wall, length in ((-22, -14, 4), (-25, -17, 7)):
+            with self.subTest(centre=centre):
+                plan.positions[1]["6"] = [34, centre]
+                floor = maze._design_layout(plan, 42, "red", False)[1]
+                graph = self.assert_connected(floor)
+                by_key = {r["design_key"]: i for i, r in enumerate(floor) if "design_key" in r}
+                arches, fountain = by_key[1, "5"], by_key[1, "6"]
+                self.assertIn(by_key[1, "4"], graph[arches])
+                link, = graph[arches] & graph[fountain]
+                self.assertEqual(floor[link]["type"], maze.CORRIDOR_FUNCTION_NAME)
+                self.assertEqual(floor[link]["length"], length)
+                self.assertEqual({d["cell"] for d in floor[link]["doors"]}, {(34, -9), (34, wall)})
+                self.assertTrue(floor[by_key[1, "corridor:1"]]["fixed"])
+                rooms = [floor[i] for i in (link, arches, fountain)]
+                blocks = block_map(maze._maze_room_commands(rooms, random.Random(42)))
+                for z in range(wall, -8):
+                    self.assertIn((34, -1, z), blocks)
+                    for y in (0, 1):
+                        self.assertNotIn((34, y, z), blocks)
+
+    def test_short_yard_link_needs_clear_span_and_an_external_door(self):
+        yard = {"type": maze.COURTYARD_FUNCTION_NAME}
+        a, b = dict(cell=(0, 0), dir="east"), dict(cell=(5, 0), dir="west")
+        other = dict(cell=(15, 0), dir="east")
+        for ports, blocked in [
+                ([(yard, [a]), (yard, [b])], set()),
+                ([(yard, [a]), (yard, [b, other])], {(3, 0)}),
+                ([(yard, [a]), ({"type": maze.MAZE_YARD_FUNCTION_NAME}, [b, other])], set())]:
+            with self.subTest(ports=ports, blocked=blocked):
+                self.assertFalse(maze._link_nearby_yards(ports, blocked, []))
+                self.assertIn(a, ports[0][1])
+                self.assertIn(b, ports[1][1])
+
+    def test_example1_warehouse_joins_long_corridors_on_middle_floor(self):
+        rows = [[("bedroom", None, 1), ("barracks", None, 1), ("kitchen", None, 1),
+                 ("pantry", None, 1), ("warehouse", None, 1)],
+                [("library", (11, 11), 1), ("living_room", None, 1),
+                 ("laboratory", None, 1), ("warehouse", None, 1)], []]
+        pins = [{"entrance": [-8, 0], "stairs": [26, 16], "0": [0, -4],
+                 "1": [0, 11], "2": [8, 17], "4": [8, -7]},
+                {"stairs": [26, -9], "0": [2, 14], "1": [4, -9], "2": [12, -22], "3": [25, 0]},
+                {"exit": [27, -33]}]
+        plan = maze.DesignedPlan(rows, pins, [], treasury=False,
+                                 facings=[{"0": "north", "1": "south", "2": "south", "4": "north"},
+                                          {"1": "north", "3": "east"}, {}])
+        for x, expected in ((26, (11, 73)), (27, (11, 74)), (30, (11, 77))):
+            with self.subTest(x=x):
+                pins[1]["3"] = [x, 0]
+                rooms = maze._design_layout(plan, 42, "red", False)[1]
+                self.assert_connected(rooms)
+                parts = [r for r in rooms if "design_key" not in r]
+                self.assertEqual((len(parts), sum(r["length"] for r in parts)), expected)
+                junctions = [r for r in parts if r["type"] == "corridor_type3" and len(r["doors"]) == 4]
+                self.assertEqual(len(junctions), 2)
+                self.assertTrue(any((x-4, 1) in [d["cell"] for d in r["doors"]] for r in junctions))
+                if x == 26:
+                    locked = {f"corridor:{i}": maze._corridor_spec(r) for i, r in enumerate(junctions, 1)}
+        plan.corridors[1] = locked
+        rooms = maze._design_layout(plan, 42, "red", False)[1]
+        self.assert_connected(rooms)
+        self.assertEqual({r["design_key"][1]: maze._corridor_spec(r) for r in rooms if r.get("fixed")}, locked)
+        self.assertLessEqual(sum(r["type"].startswith("corridor") for r in rooms), 10)
+
+    def test_multiple_side_openings_rotate_and_match_preview(self):
+        parts = maze._straight_with_branches((0, 0), "east", 16,
+                                             [((4, 0), "north"), ((4, 0), "south"), ((11, 0), "north")])
+        for face in maze.DIR_ORDER:
+            with self.subTest(face=face):
+                rooms = maze._transform_placements(parts, "east", face, (8, -2))
+                room, = rooms
+                passages = maze._preview_passages(rooms)["corridor_type3"]
+                self.assertEqual(len(passages), 5)
+                blocks = block_map(maze._maze_room_commands(rooms, random.Random(42)))
+                openings = {d["cell"] for d in room["doors"]}
+                self.assertEqual({(x, z) for _, (x, y, z), _, _ in passages}, openings)
+                for x, z in room["footprint"] - room["interior"]:
+                    for y in (0, 1):
+                        self.assertEqual((x, y, z) not in blocks, (x, z) in openings)
+
+    def test_barracks_move_windows_and_restore_clearance(self):
+        plan = self.example1()
+        for x, side, wall in ((16, -1, 5), (15, 1, -4), (10, 1, -4), (16, -1, 5)):
+            with self.subTest(x=x):
+                plan.positions[0]["2"] = (x, 5)
+                floor = maze._design_layout(plan, 42, "red", False)[0]
+                self.assert_connected(floor)
+                barracks = next(r for r in floor if r["type"] == "barracks")
+                self.assertEqual(barracks["barracks"]["window_side"], side)
+                occupied = set().union(*(r["footprint"] for r in floor if r is not barracks))
+                self.assertTrue(barracks["protected"].isdisjoint(occupied))
+                blocks = block_map(maze._maze_room_commands(floor, random.Random(42)))
+                for z in range(4, 19, 2):
+                    self.assertEqual(blocks[wall, 1, z], "iron_bars")
+                    self.assertIn((wall-7*side, z), barracks["protected"])
+
+    def test_barracks_keep_each_window_with_a_free_side(self):
+        plan = self.example1()
+        for z, missing in ((12, set()), (5, {4, 6})):
+            plan.positions[0].update({"0": (-8, z), "2": (10, 5)})
+            floor = maze._design_rooms(plan, 42, "red", False)[0][0]
+            room = next(r for r in floor if r["type"] == "barracks")
+            blocks = block_map(maze.barracks_structure_commands(room["face"], room["origin"], room["barracks"]))
+            windows = {(x, z) for (x, y, z), block in blocks.items() if y == 1 and block == "iron_bars"}
+            self.assertEqual(windows, room["protected"] & room["footprint"])
+            self.assertEqual({z for _, z in windows}, set(range(4, 19, 2)) - missing)
+            for other in floor:
+                if other is not room:
+                    self.assertTrue(room["protected"].isdisjoint(other["footprint"]))
+
+    def test_example1_kitchen_shares_wall_step_by_step_and_directly(self):
+        plan = self.example1()
+        plan.positions[0].update({"entrance": (-8, 0), "2": (10, 17)})
+        _, view, read, _ = self.editor(plan)
+        for x in (9, 8, 10, 8):
+            view.move((0, "2"), (x, 17))
+            self.assertEqual(read().positions[0]["2"], (x, 17))
+        floor = maze._design_layout(read(), 42, "red", False)[0]
+        self.assert_connected(floor)
+        barracks, kitchen = [next(r for r in floor if r["type"] == kind) for kind in ("barracks", "kitchen")]
+        shared = kitchen["footprint"] & barracks["footprint"]
+        self.assertEqual(shared, {(5, z) for z in range(14, 21)})
+        self.assertEqual(kitchen["kitchen"]["windows"], ["far"])
+        blocks = block_map(maze._maze_room_commands(floor, random.Random(42)))
+        self.assertEqual(blocks[8, 1, 20], "iron_bars")
+        self.assertTrue(all(blocks[x, 1, z] != "iron_bars" for x, z in shared))
+        view.move((0, "2"), (7, 17))
+        self.assertEqual(read().positions[0]["2"], (8, 17))
+
+    def test_edited_windows_relocate_with_furniture_and_close_when_enclosed(self):
+        for kind, seed in (("bedroom", 0), ("library", 5), ("kitchen", 0), ("living_room", 2)):
+            with self.subTest(kind=kind):
+                plan = maze.DesignedPlan([[(kind, None, 1)]], [{"0": (0, 0)}], [], False,
+                                         facings=[{"0": "east"}])
+                floor = maze._design_rooms(plan, seed, "red", False)[0][0]
+                room = next(r for r in floor if r["type"] == kind)
+                original = room["protected"].copy()
+                self.assertTrue(original)
+                maze._fit_floor_windows(plan, 0, floor, seed, "red", [{"footprint": original}])
+                self.assertTrue(room["protected"])
+                self.assertTrue(room["protected"].isdisjoint(original))
+                wall = room["protected"] & room["footprint"]
+                if kind == "library":
+                    layout = room[kind]
+                    self.assertNotIn((room["length"] + 1, 0), layout["shelf_cells"])
+                if kind == "kitchen":
+                    self.assertIn((6, 0), room[kind]["crafting_tables"])
+                if kind == "living_room":
+                    layout = room[kind]
+                    self.assertTrue(set(layout["windows"]).isdisjoint(p["wall"] for p in layout["paintings"]))
+                    self.assertEqual(set(layout["windows"]), {b["wall"] for b in layout["banners"]})
+                for face in maze.DIR_ORDER:
+                    rotated, = maze._transform_placements([room], "east", face, (0, 0))
+                    blocks = block_map(maze._room_build_commands(rotated, random.Random(seed), interior=False))
+                    bars = {(x, z) for (x, y, z), block in blocks.items() if block == "iron_bars"}
+                    self.assertEqual(bars, rotated["protected"] & rotated["footprint"])
+                    self.assertEqual(len(bars), len(wall))
+                obstacles = maze._around(room["footprint"], 1) - room["footprint"]
+                maze._fit_floor_windows(plan, 0, floor, seed, "red", [{"footprint": obstacles}])
+                self.assertFalse(room["protected"])
+                lines = maze._room_build_commands(room, random.Random(seed), interior=False)
+                self.assertFalse(any("iron_bars" in line for line in lines))
+
+    def test_relocated_kitchen_window_preserves_pantry_door(self):
+        plan = maze.DesignedPlan([[("kitchen", None, 1), ("pantry", None, 1)]],
+                                 [{"0": (0, 0)}], [], False)
+        floor = maze._design_rooms(plan, 0, "red", False)[0][0]
+        kitchen, pantry = [next(r for r in floor if r["type"] == kind) for kind in ("kitchen", "pantry")]
+        original = kitchen["protected"].copy()
+        maze._fit_floor_windows(plan, 0, floor, 0, "red", [{"footprint": original}])
+        self.assertTrue(kitchen["protected"].isdisjoint(pantry["footprint"] | original))
+        self.assertEqual(kitchen["doors"][1]["cell"], pantry["doors"][0]["cell"])
+        self.assertTrue(kitchen["kitchen"]["crafting_tables"])
+
+    def test_compact_floor_moves_and_notifications(self):
+        _, view, read, _ = self.editor(self.example1())
+        for key, point in (("1", (-4, 11)), ("0", (-4, -4)), ("2", (11, 5)), ("stairs", (10, 15))):
+            view.move((0, key), point)
+            self.assertEqual(read().positions[0][key], point)
+        floor, upper = maze._design_layout(read(), 42, "red", False)
+        self.assert_connected(floor)
+        self.assert_connected(upper)
+        self.assertEqual(maze._maze_bounds(floor), (-12, -6, 14, 20))
+        view.move((0, "2"), (4, 5))
+        view.move((0, "2"), (3, 5))
+        self.assertEqual(read().positions[0]["2"], (4, 5))
+        message = self.notify.call_args.args[0]
+        for token in ("X=0", "Z=3", maze.ROOM_LABELS["barracks"].capitalize(),
+                      maze.ROOM_LABELS["kitchen"].capitalize(), maze.tr("пересекаются", "overlap")):
+            self.assertIn(token, message)
+
+    def test_report_door_offset_and_upper_floor_reservation(self):
+        plan = self.example1()
+        plan.positions[0].update({"1": (-4, 11), "0": (8, -4), "2": (8, 5), "stairs": (2, -5)})
+        lower, upper = maze._design_layout(plan, 42, "red", False)
+        self.assert_connected(upper)
+        hall, = [r for r in upper if r["type"] == "corridor_type4"]
+        self.assertEqual(hall["length"], 4)
+        plan.positions[1]["exit"] = (-4, -12)  # Block the remaining end of the short hall.
+        with self.assertRaises(maze._NoPassage) as caught:
+            maze._design_layout(plan, 42, "red", False)
+        self.assertEqual(caught.exception.level, 1)
+        self.assertIn(maze.tr("Вход", "Entrance"), str(caught.exception))
+        self.assertIn("X=-1", str(caught.exception))
+        plan.positions[1]["exit"] = [24, -21]
+        plan.positions[0].update({"stairs": (2, -6), "2": (7, 5)})
+        lower, upper = maze._design_layout(plan, 42, "red", False)
+        self.assert_connected(lower)
+        self.assertTrue(any({(8, -2), (7, 2)} <= {d["cell"] for d in r["doors"] if d["used"]}
+                            for r in lower if r["type"] == "corridor_type3"))
+        plan.positions[0]["2"] = (7, 6)
+        with self.assertRaises(maze._NoPassage) as caught:
+            maze._design_layout(plan, 42, "red", False)
+        for token in ("(8, 0)", "(7, 1)", "4"):
+            self.assertIn(token, str(caught.exception))
+
+    def test_two_stairs_compare_reverse_order_for_each_hall_pair(self):
+        pins = {"stairs": [20, -13], "stairs:2": [1, -2]}
+        plan = maze.DesignedPlan([[], []], [pins, {}], [], False, stair_keys=[list(pins)])
+        floors, bounds = maze._design_rooms(plan, 3, "red", False)
+        parts, doors = maze._best_design_corridors(floors[0], bounds[0], 0)
+        for door in doors:
+            door["used"] = True
+        self.assert_connected(parts + floors[0])
+        self.assertLessEqual(maze._corridor_score(parts)[0], 80)
+        self.assertLess(sum(r["length"] for r in parts), 75)
+
+    def test_three_stairs_with_two_blocked_hall_ends(self):
+        pins = {"stairs": [-25, 0], "stairs:2": [0, 0], "stairs:3": [25, 0]}
+        plan = maze.DesignedPlan([[], []], [pins, {}], [], False, stair_keys=[list(pins)])
+        floors, bounds = maze._design_rooms(plan, 3, "red", False)
+        # Both eastern approaches are reserved by objects on the other floor.
+        for x in (9, 34):
+            bounds[0].append((x, -6, x, -6, True, (1, "exit")))
+        parts, doors = maze._best_design_corridors(floors[0], bounds[0], 0)
+        for door in doors:
+            door["used"] = True
+        self.assert_connected(parts + floors[0])
+        halls = [r for r in parts if r["type"] == "corridor_type4"]
+        self.assertEqual(len(halls), 3)
+        for hall in halls[1:]:
+            self.assertTrue(hall["doors"][1]["used"])
+
+    def test_passage_can_reach_turn_from_another_direction(self):
+        goal = (-16, 5)
+        blocked = {(x, z) for x in range(-18, 0) for z in range(-4, 5)}
+        path = maze._passage_path((0, 0), {goal}, blocked, goal, (-18, -4, 11, 7), "east",
+                                  maze._around([goal], 3))
+        self.assertEqual(path[0], goal)
+        # Starting east would force the path back across its first span.
+        self.assertEqual(path[-3:], [(4, -4), (0, -4), (0, 0)])
+
+    def test_edited_corridors_do_not_draw_random_numbers(self):
+        rooms, bounds = maze._design_rooms(self.plan(), 3, "blue", False, 0)
+        for level, floor in enumerate(rooms):
+            parts, _ = maze._best_design_corridors(floor, bounds[level], level)
+            self.assertNotIn("corridor_type5", [r["type"] for r in parts])
+
     def test_facing_doors_use_fewest_balanced_sections(self):
         for distance in (4, 6, 10, 16, 17, 20, 32, 33, 50):
             with self.subTest(distance=distance):
@@ -239,6 +674,81 @@ class FloorEditorTests(unittest.TestCase):
                 self.assertEqual(sections[-1]["doors"][1]["cell"], (distance, 0))
                 for a, b in zip(sections, sections[1:]):
                     self.assertEqual(a["doors"][1]["cell"], b["doors"][0]["cell"])
+
+    def test_unobstructed_bends_and_offset_doors_take_shortest_path(self):
+        for corner, xs, zs in ((True, range(3, 16), range(3, 16)), (False, range(4, 17), range(8))):
+            for x in xs:
+                for z in zs:
+                    with self.subTest(corner=corner, x=x, z=z):
+                        rooms = [maze._room_geometry("laboratory", "west", (1, 0), 5, 5),
+                                 maze._room_geometry("laboratory", "south" if corner else "east",
+                                                     (x, z-1) if corner else (x-1, z), 5, 5)]
+                        parts, doors = maze._best_design_corridors(rooms, [], 0)
+                        for door in doors:
+                            door["used"] = True
+                        self.assert_connected(rooms + parts)
+                        self.assertEqual(self.corridor_distance(parts, (0, 0), (x, z)), x+z)
+                        if not corner and (x, z) == (10, 2):
+                            self.assertEqual(len(parts), 2)
+                            self.assertEqual(parts[0]["type"], maze.CORRIDOR3_FUNCTION_NAME)
+                            self.assertFalse(any(d["used"] for d in parts[0]["doors"][:2]))
+                        # Verify a monotone path in the generated blocks, including both thresholds.
+                        blocks = block_map(maze._maze_room_commands(parts + rooms, random.Random(42), interior=False))
+                        reached = {(-1, 0)}
+                        for u in range(x+1):
+                            for v in range(z+1):
+                                if ((u-1, v) in reached or (u, v-1) in reached) and (u, -1, v) in blocks:
+                                    if (u, 0, v) not in blocks and (u, 1, v) not in blocks:
+                                        reached.add((u, v))
+                        self.assertIn((x, z), reached)
+
+    def test_junction_and_bend_specs_rotate_and_validate(self):
+        for kind, size, extra in [
+                ("corridor_type2", [7, 7], {"positions": [3, 5, 2, 6]}),
+                ("corridor_type2", [10, 4], {"positions": [9, 2, 2, 3]}),
+                ("corridor_type5", [3, 4, 12], {"side": "left"}),
+                ("corridor_type5", [5, 12, 6], {"side": "right"}),
+                ("corridor_type5", [4, 8], {})]:
+            for face in maze.DIR_ORDER:
+                with self.subTest(size=size, face=face):
+                    spec = dict(type=kind, face=face, size=size, position=[-9, 3],
+                                enabled=list(range(4 if kind == "corridor_type2" else 2)), **extra)
+                    room = maze._fixed_corridor(spec, 0, "corridor:1")
+                    for door in room["doors"]:
+                        door["used"] = True
+                    saved = maze._corridor_spec(room)
+                    self.assertEqual({k: saved[k] for k in spec}, spec)
+                    rotated, = maze._transform_placements([room], face, maze.LEFT_DIRECTIONS[face], (7, -4))
+                    blocks = block_map(maze._maze_room_commands([rotated], random.Random(42), interior=False))
+                    self.assertEqual({(x, z) for x, y, z in blocks if y == -1}, rotated["footprint"])
+                    openings = {d["cell"] for d in rotated["doors"]}
+                    for x, z in rotated["footprint"] - rotated["interior"]:
+                        for y in (0, 1):
+                            self.assertEqual((x, y, z) not in blocks, (x, z) in openings)
+        for kind, size, extra in [("corridor_type5", [4, 4, 7], {}), ("corridor_type5", [3, 8, 13], {}),
+                                  ("corridor_type2", [7, 4], {"positions": [2, 3, 4, 2]}),
+                                  ("corridor_type2", [5, 5], {"positions": [2, 2, 3]})]:
+            with self.assertRaises(ValueError):
+                maze._fixed_corridor(dict(type=kind, size=size, face="east", position=[0, 0],
+                                          enabled=[0, 1], **extra), 0, "corridor:1")
+
+    def test_compact_junction_connects_four_offset_doors_without_crossing_obstacles(self):
+        ports = [dict(cell=cell, dir=face) for cell, face in
+                 [((0, 3), "east"), ((8, 5), "west"), ((2, 0), "south"), ((6, 8), "north")]]
+        part, = maze._passage_sections(ports, set(), (-10, -10, 18, 18))
+        self.assertEqual(part["type"], maze.CORRIDOR2_FUNCTION_NAME)
+        self.assertEqual({d["cell"] for d in part["doors"] if d["used"]}, {p["cell"] for p in ports})
+        self.assertIsNone(maze._compact_passage(ports, {(4, 4)}))
+        for cell, face, obstacle in [((8, 7), "north", (8, 4)), ((10, 2), "west", (6, 1))]:
+            pair = [dict(cell=(0, 0), dir="east"), dict(cell=cell, dir=face)]
+            self.assertIsNone(maze._compact_passage(pair, maze._around([obstacle], 1)))
+
+    def test_flush_connection_does_not_cross_obstacle(self):
+        ports = [dict(cell=(0, 0), dir="east"), dict(cell=(8, 0), dir="west")]
+        blocked = maze._around([(4, 0)], 1)
+        sections = maze._passage_sections(ports, blocked, (-16, -16, 24, 16))
+        self.assertTrue(all((4, 0) not in r["interior"] for r in sections))
+        self.assertTrue(any(r["type"] == "corridor_type2" for r in sections))
 
     def test_straight_route_respects_obstacles(self):
         ports = [dict(cell=(0, 0), dir="east"), dict(cell=(20, 0), dir="west")]
@@ -258,10 +768,35 @@ class FloorEditorTests(unittest.TestCase):
         self.assertEqual({d["cell"] for d in junction["doors"] if d["used"]},
                          {(-6, 0), (6, 0), (0, 2)})
 
+    def test_short_door_approach_turns_without_a_detour(self):
+        for direction in maze.DIR_ORDER:
+            for distance in (5, 6, 7):
+                with self.subTest(direction=direction, distance=distance):
+                    corner = (0, 0)
+                    end = maze._advance(corner, direction, distance)
+                    side = maze.LEFT_DIRECTIONS[direction]
+                    links = {corner: {side: None, direction: end},
+                             end: {maze.OPPOSITE_DIRECTIONS[direction]: corner, direction: None}}
+                    turn, = maze._passage_templates(links)
+                    self.assertEqual(turn["type"], maze.CORRIDOR3_FUNCTION_NAME)
+                    self.assertEqual(turn["length"], distance + 3)
+                    self.assertEqual({d["cell"] for d in turn["doors"] if d["used"]},
+                                     {maze._advance(corner, side, 2), maze._advance(end, direction, 2)})
+                    fixed = maze._fixed_corridor(maze._corridor_spec(turn), 0, "corridor:1")
+                    self.assertEqual(fixed["footprint"], turn["footprint"])
+
+    def test_short_link_between_fixed_corners_needs_a_detour(self):
+        for distance in (5, 6, 7):
+            a, b = (0, 0), (distance, 0)
+            links = {a: {"north": None, "east": b}, b: {"west": a, "south": None}}
+            with self.subTest(distance=distance), self.assertRaises(maze._NoPassage):
+                maze._passage_templates(links)
+
     def test_connected_corridors_and_attached_pantry(self):
         kinds = set()
         for seed in range(8):
-            floors = maze._design_layout(self.plan(), seed, "blue", False)
+            plan = self.plan() if seed else maze.DesignedPlan(self.rows, [{}, {}])
+            floors = maze._design_layout(plan, seed, "blue", False)
             for rooms in floors:
                 graph = self.assert_connected(rooms)
                 for index, room in enumerate(rooms):
@@ -294,7 +829,7 @@ class FloorEditorTests(unittest.TestCase):
                     blocks = block_map(maze._maze_room_commands(rooms, random.Random(42)))
                     self.assertTrue(solution_path(blocks, regions, markers))
 
-        bend = maze._room_geometry("corridor_type5", "east", (0, 0), 8, 3, turn_side="right")
+        bend = maze._room_geometry("corridor_type5", "east", (0, 0), 8, 3, turn_side="right", second_length=12)
         bend.update(y=0, dungeon=True)
         bodies = {}
         maze._demaze_commands(42, "east", None, built=(0, {face: [bend] for face in maze.DIR_ORDER}), bodies=bodies)
@@ -503,7 +1038,7 @@ class FloorEditorTests(unittest.TestCase):
             self.assertTrue(solution_path(blocks, regions, markers))
             yard = next(r for r in rooms if r["type"] == maze.MAZE_YARD5_FUNCTION_NAME)
             # Blocking either doorway must cut the route to the second floor.
-            for door in yard["doors"]:
+            for door in (d for d in yard["doors"] if d["used"]):
                 x, z = door["cell"]
                 self.assertFalse(solution_path(blocks | {(x, 0, z): "stone", (x, 1, z): "stone"}, regions, markers))
 
@@ -523,6 +1058,9 @@ class FloorEditorTests(unittest.TestCase):
         rows = [[], [(kind, None, 1) for kind in maze.HEDGE_MAZES], []]
         plan = maze.DesignedPlan(rows, [{}, {}, {}], [], stair_keys=[["stairs", "stairs:2"]]*2)
         floor = maze._design_layout(plan, 3, "blue", True)[1]
+        self.assert_mazes_separate_stairs(floor)
+
+    def assert_mazes_separate_stairs(self, floor):
         graph = self.assert_connected(floor)
         stairs = [(i, r["design_key"][0]) for i, r in enumerate(floor) if r["type"] == maze.STAIRCASE_FUNCTION_NAME]
         for yard, room in enumerate(floor):
@@ -535,6 +1073,96 @@ class FloorEditorTests(unittest.TestCase):
                 seen.update(graph[node])
             self.assertFalse(any(i in seen for i, owner in stairs if owner == 1))
 
+    def example1_with_fountain(self):
+        plan = self.example1_with_courtyards()
+        plan[1].append((maze.COURTYARD5_FUNCTION_NAME, (15, 15), 1))
+        plan.positions[1].update({"5": [34, -3], "6": [34, -26]})
+        plan.passages[1]["6"] = [0, 2]
+        return plan
+
+    def test_add_maze3_to_example1_second_floor(self):
+        plan = self.example1_with_fountain()
+        tree, view, read, button = self.editor(plan)
+        tree.set_cursor((1,))
+        choices = self.menu_choices(button(maze.tr("Добавить комнату", "Add room")))
+        choices[maze.ROOM_LABELS[maze.MAZE_YARD3_FUNCTION_NAME].capitalize()].clicked()
+        self.assertEqual(view.active, (1, "7"), self.notify.call_args)
+        self.assertFalse(view.solution_warning)
+        updated = read()
+        self.assertEqual(updated[1][-1][0], maze.MAZE_YARD3_FUNCTION_NAME)
+        self.assertEqual(updated.corridors, plan.corridors)
+        # With the fountain closer to the arches, the exit must be routed first.
+        for z in (-26, -22):
+            with self.subTest(z=z):
+                updated.positions[1]["6"] = [34, z]
+                floor = maze._design_layout(updated, 42, "red", False)[1]
+                self.assertTrue(any(r.get("fixed") and r["anchor"] == (20, 7) for r in floor))
+                self.assert_mazes_separate_stairs(floor)
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertEqual(read()[1], plan[1])
+
+    def test_close_maze3_exit_on_example1_second_floor(self):
+        plan = self.example1_with_fountain()
+        plan[1].append((maze.MAZE_YARD3_FUNCTION_NAME, (34, 34), 1))
+        plan.positions[1]["7"] = [94, -39]
+        plan.passages[1]["7"] = [0, 1]
+        _, view, read, button = self.editor(plan)
+        key = (1, "7")
+        view.select(key)
+        checks = [check for _, check in view.passage_controls.values()]
+        self.assertEqual([i for i, c in enumerate(checks) if maze.tr("Выход", "Exit") in c.get_label()], [1])
+        self.click_passage(view, 1)
+        updated = read()
+        self.assertEqual(updated.passages[1]["7"], [0], self.notify.call_args)
+        self.assertEqual(updated.positions, plan.positions)
+        self.assertEqual(updated.corridors, plan.corridors)
+        self.assertEqual([normal[-1] for normal in view.selected_passages().values()], ["entrance"])
+        self.assertTrue(view.solution)
+        self.assertFalse(view.solution_warning)
+        floor = maze._design_layout(updated, 42, "red", False)[1]
+        graph = self.assert_connected(floor)
+        yard = next(i for i, r in enumerate(floor) if r.get("design_key") == key)
+        self.assertEqual(len(graph[yard]), 1)
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertEqual(read().passages[1]["7"], [0, 1])
+
+    def test_open_maze3_exit_towards_example1_fountain(self):
+        plan = self.example1_with_fountain()
+        plan[1].append((maze.MAZE_YARD3_FUNCTION_NAME, (34, 34), 1))
+        plan.positions[1]["7"] = [63, -21]
+        plan.passages[1].update({"6": [0, 2, 3, 1], "7": [0]})
+        _, view, read, _ = self.editor(plan)
+        view.select((1, "7"))
+        self.click_passage(view, 1)
+        updated = read()
+        self.assertEqual(updated.passages[1]["7"], [0, 1], self.notify.call_args)
+        self.assertEqual(updated.passages[1]["6"], plan.passages[1]["6"])
+        self.assertEqual(updated.positions, plan.positions)
+        self.assertEqual(updated.corridors, plan.corridors)
+        self.assertFalse(view.solution_warning)
+        floor = maze._design_layout(updated, 42, "red", False)[1]
+        self.assert_mazes_separate_stairs(floor)
+        link, = [r for r in floor if {d["cell"] for d in r["doors"] if d["used"]}
+                 == {(42, -26), (46, -20)}]
+        self.assertEqual(link["type"], maze.CORRIDOR3_FUNCTION_NAME)
+        self.assertEqual(link["length"], 9)
+        path = [(x, z) for x, y, z in view.solution]
+        self.assertLess(path.index((46, -20)), path.index((42, -26)))
+
+    def test_timeout_adding_maze_keeps_plan_preview_and_history(self):
+        tree, view, read, button = self.editor(maze.DesignedPlan([[], []], [{}, {}], None, False))
+        tree.set_cursor((1,))
+        before = read()
+        active, footprints = view.active, view.footprints.copy()
+        choices = self.menu_choices(button(maze.tr("Добавить комнату", "Add room")))
+        with patch.object(maze, "MOVE_TIMEOUT_SECONDS", 0):
+            choices[maze.ROOM_LABELS[maze.MAZE_YARD3_FUNCTION_NAME].capitalize()].clicked()
+        self.assertIn(maze.tr("отменено", "cancelled"), self.notify.call_args.args[0])
+        self.assertEqual(read(), before)
+        self.assertEqual(read().auto_yards, before.auto_yards)
+        self.assertEqual((view.active, view.footprints), (active, footprints))
+        self.assertFalse(button(maze.tr("Отменить действие", "Undo")).get_sensitive())
+
     def test_reversed_arena_moves_button_and_lock(self):
         for pinned in (False, True):
             plan = self.overgrown_plan()
@@ -544,7 +1172,7 @@ class FloorEditorTests(unittest.TestCase):
             rooms, _ = maze._plan_maze_for_build(3, "east", None, room_plan=plan, dungeon=True)
             arena = next(r for r in rooms if r["type"] == maze.MINOTAUR_YARD)
             blocks = block_map(maze._maze_room_commands(rooms, random.Random(3)))
-            outlet, entry = arena["doors"]
+            outlet, entry = (d for d in arena["doors"] if d["used"])
             x, z = maze._advance(entry["cell"], entry["dir"], 1)
             self.assertEqual(blocks[x, arena["y"]+2, z], "stone_button")
             x, z = outlet["cell"]
@@ -581,6 +1209,29 @@ class FloorEditorTests(unittest.TestCase):
                     yards = [r["type"] for r in rooms if r["type"] in maze.MAZE_COURTYARD_TYPES]
                     self.assertEqual(yards, [key.removeprefix("yard:") for key in keys])
                     self.assertEqual(sum(r["type"] == "treasury" for r in rooms), 1)
+
+    def test_empty_plan_bedroom_opens_at_corridor_midpoint(self):
+        plan = maze.empty_room_plan()
+        for dungeon in (False, True):
+            preview, = maze._design_layout(plan, 42, "red", dungeon)
+            build, _ = maze._plan_maze_for_build(42, "south", None, room_plan=plan, dungeon=dungeon)
+            for rooms in (preview, build):
+                with self.subTest(dungeon=dungeon, preview=rooms is preview):
+                    self.assertCountEqual([room["type"] for room in rooms],
+                                          ["bedroom", "corridor_type1", "corridor_type1", "corridor_type3"])
+                    portals = {d["role"]: d["cell"] for r in rooms for d in r["doors"] if d["role"]}
+                    bedroom = next(r for r in rooms if r["type"] == "bedroom")
+                    door, = bedroom["doors"]
+                    corridor = next(r for r in rooms if r["type"] == "corridor_type3")
+                    self.assertEqual(door["cell"], corridor["doors"][2]["cell"])
+                    middle = tuple((a+b)//2 for a, b in zip(portals["entrance"], portals["exit"]))
+                    self.assertEqual(maze._advance(door["cell"], door["dir"], 2), middle)
+            blocks = block_map(maze._maze_room_commands(build, random.Random(42)))
+            bedroom = next(r for r in build if r["type"] == "bedroom")
+            x, z = bedroom["doors"][0]["cell"]
+            self.assertEqual(blocks[x, 1, z], "oak_door")
+            x, z = maze._advance((x, z), bedroom["face"], 4)
+            self.assertEqual(blocks[x, 1, z], "stone_bricks" if dungeon else "iron_bars")
 
     def test_exit_without_treasury(self):
         for rows in ([[]], [[("warehouse", None, 1)], []],
@@ -645,7 +1296,8 @@ class FloorEditorTests(unittest.TestCase):
                 views.append(FloorView(*args))
                 return views[-1]
             factory.side_effect = capture
-            pane, read, reset = maze._plan_columns(Gtk, dialog, plan, title, seed, selectors, Mock(), preview_settings)
+            self.notify = Mock()
+            pane, read, reset = maze._plan_columns(Gtk, dialog, plan, title, seed, selectors, self.notify, preview_settings)
         self.fields = SimpleNamespace(dialog=dialog, title=title, seed=seed, selectors=selectors, reset=reset)
         self.addCleanup(controls.destroy)
         self.addCleanup(pane.destroy)
@@ -813,6 +1465,86 @@ class FloorEditorTests(unittest.TestCase):
         self.assertEqual(read().stair_keys, [])
         self.assertFalse(add.get_sensitive())
 
+    def test_slow_move_interrupts_path_search_and_preserves_undo(self):
+        _, view, read, button = self.editor(self.example1())
+        key = 0, "stairs"
+        view.select(key)
+        before = read()
+        path = maze._passage_path
+
+        def slow_search(*args, **kwargs):
+            clock.return_value += maze.MOVE_TIMEOUT_SECONDS
+            path(*args, **kwargs)
+            self.fail("Path search continued past the move deadline")
+
+        self.notify.reset_mock()
+        with patch.object(maze, "monotonic", return_value=10) as clock, \
+                patch.object(maze, "_passage_path", side_effect=slow_search) as search:
+            view.move(key, (32, 16), face="west")
+        search.assert_called_once()
+        self.notify.assert_called_once()
+        message = self.notify.call_args.args[0]
+        for token in (maze.tr("Этаж 1", "Floor 1"), maze.tr("Лестница", "Stairs"),
+                      "X=32", "Z=16", str(maze.MOVE_TIMEOUT_SECONDS), maze.tr("отменено", "cancelled")):
+            self.assertIn(token, message)
+        self.assertEqual(read().positions, before.positions)
+        self.assertEqual(read().facings, before.facings)
+        self.assertEqual(view.anchors[key], (34, 16))
+        undo = button(maze.tr("Отменить действие", "Undo"))
+        self.assertFalse(undo.get_sensitive())
+        view.move(key, (32, 16))
+        self.assertEqual(view.anchors[key], (32, 16))
+        undo.clicked()
+        self.assertEqual(read().positions, before.positions)
+
+    def test_slow_snap_cancels_drag_without_retry_on_release(self):
+        pins = {"entrance": [-21, -13], "exit": [15, -13], "0": [-13, -1]}
+        plan = maze.DesignedPlan([[("bedroom", None, 1)]], [pins], [], treasury=False)
+        _, view, read, _ = self.editor(plan, "3")
+        key = 0, "0"
+        original = view.passages
+        view.select(key)
+        view.dragging = key, -13, -1
+        view.offset = (0, -4)
+        self.notify.reset_mock()
+        with patch.object(maze, "MOVE_TIMEOUT_SECONDS", 0):
+            view.offset = view.snap(key, 0, -7)
+        self.assertIsNone(view.dragging)
+        self.assertEqual(view.offset, (0, 0))
+        view.release(view.area, SimpleNamespace(button=1))
+        self.notify.assert_called_once()
+        self.assertIs(view.passages, original)
+        self.assertEqual(tuple(read().positions[0]["0"]), (-13, -1))
+
+        # A successful snap is temporary until the release has also been checked.
+        view.dragging = key, -13, -1
+        view.offset = view.snap(key, 0, -7)
+        self.assertIsNot(view.passages, original)
+        with patch.object(maze, "MOVE_TIMEOUT_SECONDS", 0):
+            view.release(view.area, SimpleNamespace(button=1))
+        self.assertIsNone(view.joined)
+        self.assertIs(view.passages, original)
+        self.assertEqual(tuple(read().positions[0]["0"]), (-13, -1))
+
+    def test_timeout_during_preview_restores_manual_placement(self):
+        plan = maze.DesignedPlan([[("library", (7, 9), 1)]], [{"0": (32, -25)}], [], False)
+        _, view, read, _ = self.editor(plan)
+        before = read()
+        passages = maze._preview_passages
+
+        def slow_preview(*args):
+            clock.return_value += maze.MOVE_TIMEOUT_SECONDS
+            return passages(*args)
+
+        with patch.object(maze, "monotonic", return_value=10) as clock, \
+                patch.object(maze, "_preview_passages", side_effect=slow_preview) as preview:
+            view.move((0, "0"), None)
+        preview.assert_called_once()
+        self.assertIn(maze.tr("отменено", "cancelled"), self.notify.call_args.args[0])
+        self.assertEqual(read().positions, before.positions)
+        self.assertEqual(read().saved_positions, before.saved_positions)
+        self.assertEqual(view.anchors[0, "0"], (32, -25))
+
     def test_drag_bedroom_snaps_to_junction_before_release(self):
         pins = {"entrance": [-21, -13], "exit": [15, -13], "0": [-13, -1]}
         plan = maze.DesignedPlan([[("bedroom", None, 1)]], [pins], [], treasury=False)
@@ -884,6 +1616,17 @@ class FloorEditorTests(unittest.TestCase):
         self.assertTrue(view.press(area, event))
         view.release(area, event)
         self.assertIsNone(view.dragging)
+
+    def test_swap_new_maze_passages(self):
+        rows = [(maze.MAZE_YARD_FUNCTION_NAME, None, 1)]
+        _, view, read, button = self.editor(maze.DesignedPlan([rows], [{}], []))
+        view.select((0, "0"))
+        for index in (2, 3, 0, 1):
+            self.click_passage(view, index)
+        self.assertEqual(read().passages, [{"0": [2, 3]}])
+        button(maze.tr("Поменять вход и выход", "Swap entrance and exit")).clicked()
+        self.assertEqual(read().passages, [{"0": [3, 2]}])
+        self.assertEqual([v[-1] for v in view.selected_passages().values()], ["exit", "entrance"])
 
     def test_training_room_four_passages(self):
         rows = [(maze.TRAINING_HALL, None, 1)]
@@ -1130,6 +1873,353 @@ class FloorEditorTests(unittest.TestCase):
         self.assertFalse(read().treasury)
         self.assertTrue(choice.get_sensitive())
 
+    def wait_for_optimization(self):
+        from gi.repository import GLib
+
+        dialog = self.fields.dialog
+        self.assertFalse(dialog.get_sensitive())
+        deadline = GLib.get_monotonic_time() + 10_000_000
+        while not dialog.get_sensitive():
+            self.assertLess(GLib.get_monotonic_time(), deadline)
+            GLib.MainContext.default().iteration(True)
+
+    def test_optimize_visible_floor_save_build_and_undo(self):
+        plan = maze.DesignedPlan([[], []], [{}, {}], [], False)
+        tree, view, read, button = self.editor(plan)
+        tree.set_cursor((1,))
+        before = maze._design_layout(plan, 42, "red", False)
+        optimize = button(maze.tr("Оптимизировать коридоры", "Optimize corridors"))
+        optimize.clicked()
+        self.wait_for_optimization()
+        updated = read()
+        self.assertIsNone(updated.optimized_routes[0])
+        self.assertTrue(updated.optimized_routes[1], self.notify.call_args)
+        self.assertEqual(updated.positions, plan.positions)
+        self.assertEqual(updated.corridors, plan.corridors)
+        self.assertEqual(view.floor_number, 2)
+        after = maze._design_layout(updated, 42, "red", False)
+        self.assertEqual(before[0], after[0])
+        self.assert_connected(after[1])
+        self.assertLess(maze._corridor_score(after.routed[1])[0], maze._corridor_score(before.routed[1])[0])
+        self.assertIn("→", self.notify.call_args.args[0])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plans.json"
+            maze.save_room_plans(path, {"A": maze.SavedRoomPlan(updated, 42)}, "A")
+            saved, name = maze.load_room_plans(path)
+            worker = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(saved[name].floors))))
+        self.assertEqual(maze._design_layout(worker, 42, "red", False), after)
+        built, _ = maze._plan_maze_for_build(42, "east", None, room_plan=worker)
+        self.assertEqual(len([r for r in built if r["type"] in maze._CORRIDOR_NAMES]),
+                         sum(r["type"] in maze._CORRIDOR_NAMES for floor in after for r in floor))
+        # A new seed changes the generated stairs and invalidates the old route.
+        self.assertEqual(maze._design_layout(worker, 3, "red", False),
+                         maze._design_layout(plan, 3, "red", False))
+        optimize.clicked()
+        self.wait_for_optimization()
+        self.assertIn(maze.tr("План остался прежним", "plan is unchanged"), self.notify.call_args.args[0])
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertEqual(read().optimized_routes, [None, None])
+        button(maze.tr("Повторить действие", "Redo")).clicked()
+        self.assertEqual(read().optimized_routes, updated.optimized_routes)
+
+    def test_optimize_all_floors_is_one_edit(self):
+        plan = maze.DesignedPlan([[], []], [{}, {}], [], False)
+        with patch.object(maze.random, "getrandbits", return_value=42):
+            tree, _, read, button = self.editor(plan, "")
+        menu = self.menu_choices(button(maze.tr("Варианты оптимизации", "Optimization options")))
+        menu[maze.tr("Оптимизировать все этажи", "Optimize all floors")].clicked()
+        self.wait_for_optimization()
+        self.assertTrue(all(read().optimized_routes), self.notify.call_args)
+        self.assertEqual(self.fields.seed.get_text(), "42")
+        undo = button(maze.tr("Отменить действие", "Undo"))
+        undo.clicked()
+        self.assertEqual(read().optimized_routes, [None, None])
+        self.assertEqual(self.fields.seed.get_text(), "")
+        self.assertFalse(undo.get_sensitive())
+
+        # The menu command must not change the scope of the main button.
+        tree.set_cursor((1,))
+        optimize = button(maze.tr("Оптимизировать коридоры", "Optimize corridors"))
+        self.assertIn(maze.tr("этаж 2", "floor 2"), optimize.get_tooltip_text())
+        optimize.clicked()
+        self.wait_for_optimization()
+        self.assertEqual(list(map(bool, read().optimized_routes)), [False, True])
+
+    def test_optimization_start_failure_leaves_editor_usable(self):
+        _, _, read, button = self.editor(maze.DesignedPlan([[]], [{}], [], False))
+        with patch.object(maze, "ProcessPoolExecutor", side_effect=OSError("unavailable")):
+            button(maze.tr("Оптимизировать коридоры", "Optimize corridors")).clicked()
+        self.assertIn("unavailable", self.notify.call_args.args[0])
+        self.assertTrue(self.fields.dialog.get_sensitive())
+        self.assertEqual(read().optimized_routes, [None])
+
+    def test_optimized_courtyards_keep_maze_and_locked_corridor(self):
+        from itertools import islice
+
+        plan = self.example1_with_fountain()
+        plan[1].append((maze.MAZE_YARD3_FUNCTION_NAME, (34, 34), 1))
+        plan.positions[1]["7"] = [63, -21]
+        plan.passages[1].update({"6": [0, 2, 3, 1], "7": [0, 1]})
+        before = maze._design_layout(plan, 42, "red", False)
+        trials = maze._route_trials
+        with patch.object(maze, "_route_trials", lambda *args: islice(trials(*args), 40)):
+            optimized = maze._optimized_plan(plan, before, [1], 42, "red", False, lambda _: None)
+        self.assertTrue(optimized.optimized_routes[1])
+        restored = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(optimized))))
+        after = maze._design_layout(restored, 42, "red", False)
+        self.assert_mazes_separate_stairs(after[1])
+        self.assertLess(maze._corridor_score(after.routed[1])[0], maze._corridor_score(before.routed[1])[0])
+
+        def anchors(floor):
+            return {r["design_key"]: (r["footprint"], [d["cell"] for d in r["doors"] if d["used"]])
+                    for r in floor if "design_key" in r}
+
+        self.assertEqual(anchors(before[1]), anchors(after[1]))
+        self.assertEqual(before[0], after[0])
+        self.assertEqual(before[2], after[2])
+
+    def test_optimize_second_floor_again_routes_through_joined_yards(self):
+        plan = self.example1_with_fountain()
+        plan[1].append((maze.MAZE_YARD3_FUNCTION_NAME, (34, 34), 1))
+        plan.positions[1]["7"] = [63, -27]
+        plan.passages[1].update({"6": [0, 2, 3, 1], "7": [0, 1]})
+        # Best result of the older search. It still loops south of the first staircase.
+        rooms, bounds = maze._design_rooms(plan, 42, "red", False)
+        plan.optimized_routes[1] = dict(
+            signature=maze._route_signature(rooms[1], bounds[1], plan.corridors[1], False),
+            locks=["corridor:1"], halls=[0, 2, 0], clearance=3, start=2,
+            reverse=True, from_exit=False, short=True, split=True, refit=True)
+        before = maze._design_layout(plan, 42, "red", False)
+        tree, view, read, button = self.editor(plan)
+        tree.set_cursor((1,))
+        with patch.object(maze, "OPTIMIZE_FLOOR_SECONDS", 3):
+            button(maze.tr("Оптимизировать коридоры", "Optimize corridors")).clicked()
+            self.wait_for_optimization()
+        updated = read()
+        self.assertTrue(updated.optimized_routes[1].get("via_yards"), self.notify.call_args)
+        self.assertEqual(updated.corridors, plan.corridors)
+        self.assertEqual(updated.positions, plan.positions)
+        self.assertEqual(updated.passages, plan.passages)
+        restored = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(updated))))
+        after = maze._design_layout(restored, 42, "red", False)
+        self.assert_mazes_separate_stairs(after[1])
+        old_cycles, old_length, *_ = maze._route_score(before.routed[1])
+        cycles, length, *_ = maze._route_score(after.routed[1])
+        self.assertLess(cycles, old_cycles)
+        self.assertLessEqual(length, old_length - 60)
+        path = [(x, z) for x, y, z in view.solution]
+        self.assertLess(path.index((27, 10)), path.index((34, -9)))
+        self.assertLess(path.index((34, -9)), path.index((64, -9)))
+        self.assertLess(path.index((64, -9)), path.index((42, -26)))
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertEqual(read().optimized_routes, plan.optimized_routes)
+
+    def test_lock_after_optimization_keeps_neighbours(self):
+        plan = maze.DesignedPlan([[], []], [{}, {}], [], False)
+        original = maze._design_layout(plan, 42, "red", False)
+        optimized = maze._optimized_plan(plan, original, [0], 42, "red", False, lambda _: None)
+        before = maze._design_layout(optimized, 42, "red", False)
+        for i, part in enumerate(before.routed[0][:2], 1):
+            optimized.corridors[0][f"corridor:{i}"] = dict(maze._corridor_spec(part), automatic=True)
+        after = maze._design_layout(optimized, 42, "red", False)
+        self.assertEqual(sum(bool(r.get("fixed")) for r in after[0]), 2)
+        self.assertEqual([r["footprint"] for r in before[0]], [r["footprint"] for r in after[0]])
+
+    def test_cancel_optimization_on_second_floor_discards_first(self):
+        plan = maze.DesignedPlan([[], [("library", None, 3)]], [{}, {}], [], False)
+        tree, view, read, button = self.editor(plan)
+        from gi.repository import GLib, Gtk
+        dialog = self.fields.dialog
+        dialog.add(tree.get_toplevel())
+        dialog.show_all()
+        before = view.footprints.copy()
+
+        menu = self.menu_choices(button(maze.tr("Варианты оптимизации", "Optimization options")))
+        menu[maze.tr("Оптимизировать все этажи", "Optimize all floors")].clicked()
+        self.assertFalse(dialog.get_sensitive())
+        window = next(w for w in Gtk.Window.list_toplevels()
+                      if w.get_title() == maze.tr("Оптимизация коридоров", "Optimizing corridors"))
+        self.assertTrue(window.get_visible())
+        children = window.get_content_area().get_children()
+        label = next(w for w in children if isinstance(w, Gtk.Label))
+        meter = next(w for w in children if isinstance(w, Gtk.ProgressBar))
+
+        # The event loop must keep painting the meter while the search runs.
+        deadline = GLib.get_monotonic_time() + 10_000_000
+        while meter.get_fraction() <= 0.5:
+            self.assertLess(GLib.get_monotonic_time(), deadline)
+            self.assertFalse(dialog.get_sensitive())
+            GLib.MainContext.default().iteration(True)
+        self.assertIn(maze.tr("этаж 2 из 2", "floor 2 of 2"), label.get_text())
+        self.assertIn(maze.tr("Время поиска", "Search time"), meter.get_text())
+        self.assertTrue(window.get_sensitive())
+        window.response(Gtk.ResponseType.CANCEL)
+        self.wait_for_optimization()
+        self.assertIn(maze.tr("Оптимизация отменена", "Optimization cancelled"), self.notify.call_args.args[0])
+        self.assertTrue(dialog.get_sensitive())
+        self.assertEqual(read().optimized_routes, [None, None])
+        self.assertEqual(view.footprints, before)
+        self.assertFalse(button(maze.tr("Отменить действие", "Undo")).get_sensitive())
+
+    def test_optimization_reuses_other_floors_without_duplicating_supplies(self):
+        plan = maze.DesignedPlan([[("library", None, 1)], []], [{}, {}], [], False)
+        settings = {"color": "red", "structure": "castle"}
+        before = maze._editor_geometry(plan, 42, settings)
+        with patch.object(maze, "_restore_route", wraps=maze._restore_route) as restore:
+            after = maze._editor_geometry(plan, 42, settings, previous=before.source, changed=[1])
+        self.assertEqual([call.args[1] for call in restore.call_args_list], [1])
+        self.assertEqual(after, maze._editor_geometry(plan, 42, settings))
+        self.assertEqual(after, before)
+
+    def test_optimization_timeout_keeps_best_and_resets_for_each_floor(self):
+        plan = maze.DesignedPlan([[], []], [{}, {}], [], False)
+        layout = maze._design_layout(plan, 42, "red", False)
+        original = maze._route_trials
+        visited = []
+
+        def timed_trials(setup, refit):
+            yield from original(setup, refit)
+            clock.return_value += maze.OPTIMIZE_FLOOR_SECONDS
+            maze._check_move_time()
+            self.fail("Missing per-floor limit")
+
+        with patch.object(maze, "_route_trials", timed_trials), patch.object(maze, "monotonic", return_value=0) as clock:
+            updated = maze._optimized_plan(plan, layout, [0, 1], 42, "red", False, visited.append)
+        self.assertEqual(visited, [0, 1])
+        self.assertTrue(all(updated.optimized_routes))
+        self.assertEqual(plan.optimized_routes, [None, None])
+        self.assertIsNone(maze._move_deadline.get())
+
+    def test_corridor_lock_round_trip_and_release(self):
+        _, view, read, button = self.editor(maze.empty_room_plan())
+        auto = next(k for k in view.anchors if k[1].startswith("auto_corridor:"))
+        view.select(auto)
+        cells = view.footprints[auto]
+        lock = button(maze.tr("Закрепить коридор", "Lock corridor"))
+        self.assertTrue(lock.get_visible())
+        lock.clicked()
+        self.assertEqual(view.active, (0, "corridor:1"))
+        self.assertEqual(view.footprints[view.active], cells)
+        plan = read()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plans.json"
+            maze.save_room_plans(path, {"A": maze.SavedRoomPlan(plan)}, "A")
+            saved, name = maze.load_room_plans(path)
+            worker = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(saved[name].floors))))
+        self.assertEqual(worker.corridors, plan.corridors)
+        rooms = maze._design_layout(worker, 42, "red", False)[0]
+        self.assert_connected(rooms)
+        self.assertEqual(next(r["footprint"] for r in rooms if r.get("fixed")), cells)
+        lock.clicked()
+        self.assertEqual(read().corridors, [{}])
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertEqual(read().corridors, plan.corridors)
+        button(maze.tr("Повторить действие", "Redo")).clicked()
+        self.assertEqual(read().corridors, [{}])
+
+    def test_corridor_edits_lock_automatic_section(self):
+        _, view, read, button = self.editor(maze.DesignedPlan([[]], [{}], [], False))
+        for action in ("rotate", "resize", "move", "close", "open"):
+            with self.subTest(action=action):
+                view.select((0, "auto_corridor:1"))
+                if action == "rotate":
+                    next(b for b, a in view.room_buttons.items() if a == "right").clicked()
+                elif action == "resize":
+                    view.apply_resize(*next(t for t in view.resize_targets().values() if t[0] == (3, 9)))
+                elif action == "move":
+                    view.move(view.active, (0, 10))
+                elif action == "close":
+                    self.click_passage(view, 1)
+                else:
+                    view.top_view()
+                    view.scale = lambda *_: 30
+                    area = view.area
+                    project = view.plane_projection(area.get_allocated_width(), area.get_allocated_height(), 30)
+                    x, y = project(*next(iter(view.wall_openings)))
+                    event = SimpleNamespace(button=1, type=None, x=x, y=y)
+                    view.press(area, event)
+                    view.release(area, event)
+                plan = read()
+                self.assertEqual(view.active, (0, "corridor:1"), self.notify.call_args)
+                spec = plan.corridors[0]["corridor:1"]
+                self.assertEqual(len(spec["enabled"]), {"close": 1, "open": 3}.get(action, 2))
+                self.assert_connected(maze._design_layout(plan, 42, "red", False)[0])
+                button(maze.tr("Отпустить коридор", "Unlock corridor")).clicked()
+
+    def test_corridor_invalid_edit_keeps_openings_and_lock_state(self):
+        _, view, read, button = self.editor(maze.DesignedPlan([[]], [{}], [], False))
+        view.select((0, "auto_corridor:1"))
+        with patch.object(maze, "MOVE_TIMEOUT_SECONDS", 0):
+            self.click_passage(view, 1)
+        self.assertIn(maze.tr("состояние замка", "lock state"), self.notify.call_args.args[0])
+        self.assertTrue(all(check.get_active() for _, check in view.passage_controls.values()))
+        self.assertFalse(button(maze.tr("Отменить действие", "Undo")).get_sensitive())
+        self.assertFalse(read().corridors[0])
+        view.move(view.active, view.anchors[0, "auto_corridor:0"])
+        self.assertFalse(read().corridors[0])
+        self.click_passage(view, 1)
+        before = read().corridors
+        self.click_passage(view, 0)
+        self.assertEqual(read().corridors, before)
+        self.assertTrue(next(iter(view.passage_controls.values()))[1].get_active())
+        self.assertIn(maze.tr("хотя бы один проход", "at least one corridor opening"), self.notify.call_args.args[0])
+
+    def test_opening_closed_junction_passage_locks_it_and_undo_releases_it(self):
+        plan = maze.DesignedPlan([[("bedroom", None, 1)]], [{}], [], False)
+        _, view, read, button = self.editor(plan)
+        rooms = maze._design_layout(plan, 42, "red", False)[0]
+        junction = next(r for r in rooms if r["type"] == "corridor_type2")
+        key = next(k for k, cells in view.footprints.items() if cells == junction["footprint"])
+        view.select(key)
+        index = next(i for i, door in enumerate(junction["doors"]) if not door["used"])
+        self.click_passage(view, index)
+        self.assertEqual(view.active, (0, "corridor:1"), self.notify.call_args)
+        changed = read()
+        self.assertIn(index, changed.corridors[0]["corridor:1"]["enabled"])
+        self.assert_connected(maze._design_layout(changed, 42, "red", False)[0])
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertEqual(read().corridors, [{}])
+        self.assertEqual(view.footprints[key], junction["footprint"])
+
+    def test_add_corridors_from_room_menu(self):
+        _, view, read, button = self.editor(maze.empty_room_plan())
+        choices = self.menu_choices(button(maze.tr("Добавить комнату", "Add room")))
+        for kind, label in maze._CORRIDOR_NAMES.items():
+            with self.subTest(kind=kind):
+                choices[label].clicked()
+                self.assertEqual(view.active, (0, "corridor:1"), self.notify.call_args)
+                self.assertEqual(read().corridors[0]["corridor:1"]["type"], kind)
+                button(maze.tr("Отпустить коридор", "Unlock corridor")).clicked()
+
+    def test_edit_bend_arms_and_slide_junction_opening(self):
+        _, view, read, button = self.editor(maze.empty_room_plan())
+        from gi.repository import Gtk
+        choices = self.menu_choices(button(maze.tr("Добавить комнату", "Add room")))
+        choices[maze._CORRIDOR_NAMES[maze.CORRIDOR5_FUNCTION_NAME]].clicked()
+        resize = button(maze.tr("Изменить размер комнаты", "Resize room"))
+        with patch.object(Gtk.Menu, "popup_at_widget"):
+            resize.clicked()
+        menu, = Gtk.Menu.get_for_attach_widget(resize)
+        widths = menu.get_children()
+        arms = widths[0].get_submenu().get_children()
+        arms[0].get_submenu().get_children()[-1].activate()
+        menu.emit("selection-done")
+        self.assertEqual(read().corridors[0]["corridor:1"]["size"], [3, 4, 12], self.notify.call_args)
+        view.apply_resize(*next(t for t in view.resize_targets().values() if t[0] == (3, 9, 5)))
+        self.assertEqual(read().corridors[0]["corridor:1"]["size"], [3, 9, 5])
+        button(maze.tr("Отпустить коридор", "Unlock corridor")).clicked()
+        choices[maze._CORRIDOR_NAMES[maze.CORRIDOR2_FUNCTION_NAME]].clicked()
+        view.apply_resize(*next(t for t in view.resize_targets().values() if t[0] == (7, 7)))
+        point, move = next(iter(view.wall_openings.items()))
+        move()
+        spec = read().corridors[0]["corridor:1"]
+        self.assertIn("positions", spec, self.notify.call_args)
+        junction = maze._fixed_corridor(spec, 0, "corridor:1")
+        self.assertEqual(junction["doors"][0]["cell"], point)
+        self.assert_connected(maze._design_layout(read(), 42, "red", False)[0])
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertNotIn("positions", read().corridors[0]["corridor:1"])
+
     def test_choose_room_and_mob_types_only_when_adding(self):
         tree, view, read, button = self.editor(maze.DesignedPlan([[]], [{}], [], False))
         from gi.repository import Gtk
@@ -1137,7 +2227,7 @@ class FloorEditorTests(unittest.TestCase):
         mobs = button(maze.tr("Добавить монстра", "Add mob"))
         self.assertFalse(mobs.get_sensitive())
         self.assertEqual(set(self.menu_choices(rooms)), {v.capitalize() for v in maze.ROOM_LABELS.values()}
-                         | {maze.tr("Сокровищница", "Treasury")})
+                         | {maze.tr("Сокровищница", "Treasury")} | set(maze._CORRIDOR_NAMES.values()))
         self.assertEqual(set(self.menu_choices(mobs)), set(maze.MONSTER_LABELS.values()))
         self.assertFalse(read()[0])
 
@@ -1339,6 +2429,66 @@ class FloorEditorTests(unittest.TestCase):
         view.select((0, "entrance"))
         self.assertFalse(shuffle.get_visible())
 
+    def test_timeout_restores_courtyard_size_and_passages(self):
+        plan = maze.DesignedPlan([[(maze.COURTYARD_FUNCTION_NAME, (5, 9), 1)]], [{}], [], False)
+        _, view, read, button = self.editor(plan)
+        from gi.repository import Gtk
+        view.select((0, "0"))
+        before = view.footprints.copy()
+        resize = button(maze.tr("Изменить размер комнаты", "Resize room"))
+        with patch.object(maze, "_design_layout", side_effect=maze._MoveTimeout), \
+                patch.object(Gtk.Menu, "popup_at_widget"):
+            resize.clicked()
+            menu, = Gtk.Menu.get_for_attach_widget(resize)
+            next(item for item in menu if item.get_label() == maze.tr("Случайный", "Random")).activate()
+            menu.emit("selection-done")
+            self.assertIn(maze.tr("отменено", "cancelled"), self.notify.call_args.args[0])
+            self.click_passage(view, 2)
+        self.assertEqual(read()[0], plan[0])
+        self.assertEqual(read().passages, [{}])
+        self.assertEqual(view.footprints, before)
+        self.assertFalse(button(maze.tr("Отменить действие", "Undo")).get_sensitive())
+
+    def test_busy_editor_cancels_slow_courtyard_shuffle(self):
+        from threading import Event
+
+        plan = maze.DesignedPlan([[(maze.COURTYARD_FUNCTION_NAME, None, 1)]], [{}], [], False)
+        tree, view, read, button = self.editor(plan)
+        from gi.repository import GLib, Gtk
+        dialog = self.fields.dialog
+        dialog.add(tree.get_toplevel())
+        dialog.show_all()
+        view.select((0, "0"))
+        toolbar = button(maze.tr("Отменить действие", "Undo")).get_parent()
+        busy = next(w for w in toolbar.get_children() if isinstance(w, Gtk.Spinner))
+        self.assertFalse(busy.props.active)
+        before = view.footprints.copy()
+        observed = []
+        ready = Event()
+
+        def check_busy():
+            observed.append((busy.get_mapped(), busy.props.active))
+            ready.set()
+            return GLib.SOURCE_REMOVE
+
+        def slow(*args):
+            GLib.idle_add(check_busy, priority=GLib.PRIORITY_DEFAULT)
+            ready.wait(2)
+            clock.return_value += maze.MOVE_TIMEOUT_SECONDS
+            maze._check_move_time()
+            self.fail("No deadline for courtyard reroll")
+
+        with patch.object(maze, "monotonic", return_value=10) as clock, \
+                patch.object(maze, "_design_layout", side_effect=slow):
+            button(maze.tr("Случайный сид комнаты", "Randomize room seed")).clicked()
+        self.assertEqual(observed, [(True, True)])
+        self.assertFalse(busy.props.active)
+        self.assertTrue(dialog.get_sensitive())
+        self.assertIn(maze.tr("отменено", "cancelled"), self.notify.call_args.args[0])
+        self.assertEqual(read().room_seeds, [{}])
+        self.assertEqual(view.footprints, before)
+        self.assertFalse(button(maze.tr("Отменить действие", "Undo")).get_sensitive())
+
     def test_shuffle_room_random_size_and_failed_reroll(self):
         plan = maze.DesignedPlan([[("library", None, 1)]], [{}], [], False)
         _, view, read, button = self.editor(plan)
@@ -1404,6 +2554,47 @@ class FloorEditorTests(unittest.TestCase):
             click.assert_not_called()
         self.assertIsNone(view.resize_preview)
         return cells
+
+    def test_resize_arched_courtyard_keeps_long_side_on_second_floor(self):
+        kind = maze.COURTYARD_FUNCTION_NAME
+        plan = maze.DesignedPlan([[], [(kind, None, 1)]], [{}, {"0": [42, -22]}], [], False,
+                                 facings=[{}, {"0": "east"}], passages=[{}, {"0": [3, 2]}])
+        plan.preview_floor = 1
+        _, view, read, button = self.editor(plan, "6")
+        from gi.repository import Gtk
+        key = 1, "0"
+        view.select(key)
+        view.top_view()
+        self.assertEqual(len(view.footprints[key]), 7*17)
+        original = view.footprints[key]
+        smaller = self.drag_size(view, 0, 2, (5, 13))
+        self.assertLess(smaller, original)
+        self.assertEqual(view.footprints[key], smaller)
+        self.assertEqual(view.anchors[key], (42, -21))
+        button(maze.tr("Отменить действие", "Undo")).clicked()
+        self.assertEqual(view.footprints[key], original)
+        self.assertEqual(read().yard_axes, [{}, {}])
+
+        resize = button(maze.tr("Изменить размер комнаты", "Resize room"))
+        with patch.object(Gtk.Menu, "popup_at_widget"):
+            resize.clicked()
+        menu, = Gtk.Menu.get_for_attach_widget(resize)
+        next(item for item in menu if item.get_label() == "5 × 7").activate()
+        menu.emit("selection-done")
+        reduced = view.footprints[key]
+        self.assertLess(reduced, original)
+        self.assertEqual(len(reduced), 7*9)
+        self.assertEqual(view.anchors[key], (42, -22))
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plans.json"
+            maze.save_room_plans(path, {"A": maze.SavedRoomPlan(read(), seed=6)}, "A")
+            saved = maze.load_room_plans(path)[0]["A"].floors
+        worker = maze.DesignedPlan(**json.loads(json.dumps(maze._plan_payload(saved))))
+        self.assertEqual(worker.passages, plan.passages)
+        self.assertEqual(worker.facings, plan.facings)
+        floors, _ = maze._design_rooms(worker, 6, "red", False)
+        yard = next(r for r in floors[1] if r["type"] == kind)
+        self.assertEqual(yard["footprint"], reduced)
 
     def test_drag_resize_handle_snaps_to_library_sizes_after_rotation(self):
         plan = maze.DesignedPlan([[("library", (7, 7), 1)]], [{}], [], False, facings=[{"0": "east"}])
@@ -1495,6 +2686,42 @@ class FloorEditorTests(unittest.TestCase):
             self.assertIsNotNone(info.load_icon())
         self.assertEqual(len(icons), len(titles))
 
+    def test_any_click_dismisses_notification_before_target_action(self):
+        self.editor(self.plan())
+        from gi.repository import Gdk, Gtk
+
+        dialog = self.fields.dialog
+        box = Gtk.Box()
+        dialog.add(box)
+        target = Gtk.EventBox()
+        target.add(Gtk.Label(label="Toolbar"))
+        box.add(target)
+        overlay = Gtk.Overlay()
+        box.add(overlay)
+        overlay.add(Gtk.Label(label="Preview"))
+        notify = maze._plan_notifications(Gtk, overlay)
+        banner = next(w for w in overlay if isinstance(w, Gtk.EventBox))
+        dialog.show_all()
+        clicks = []
+
+        def action(_, event):
+            clicks.append((event.button, banner.get_visible()))
+            notify("New message")
+            return True
+
+        target.connect("button-press-event", action)
+        for button in (1, 2, 3):
+            notify("Old message")
+            for kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.BUTTON_RELEASE):
+                event = Gdk.Event.new(kind)
+                event.window = target.get_window()
+                event.set_device(dialog.get_display().get_default_seat().get_pointer())
+                event.x = event.y = 2
+                event.button = button
+                Gtk.main_do_event(event)
+            self.assertTrue(banner.get_visible())
+        self.assertEqual(clicks, [(1, False), (2, False), (3, False)])
+
     def test_plan_notifications_replace_and_expire(self):
         self.editor(self.plan())
         from gi.repository import GLib, Gtk
@@ -1504,15 +2731,15 @@ class FloorEditorTests(unittest.TestCase):
         overlay.add(Gtk.Label())
         notify = maze._plan_notifications(Gtk, overlay)
         overlay.show_all()
-        banner = next(child for child in overlay.get_children() if isinstance(child, Gtk.Box))
+        banner = next(child for child in overlay.get_children() if isinstance(child, Gtk.EventBox))
         self.assertFalse(banner.get_visible())
-        self.assertTrue(overlay.get_overlay_pass_through(banner))
+        self.assertFalse(overlay.get_overlay_pass_through(banner))
         style = banner.get_style_context()
         self.assertTrue(style.has_class(Gtk.STYLE_CLASS_BACKGROUND))
         self.assertFalse(style.has_class(Gtk.STYLE_CLASS_OSD))
-        with patch.object(GLib, "timeout_add", side_effect=[10, 11, 12]) as schedule, \
+        with patch.object(GLib, "timeout_add", side_effect=[10, 11, 12, 13]) as schedule, \
                 patch.object(GLib, "source_remove") as remove:
-            icon, label = banner.get_children()
+            icon, label = banner.get_child().get_children()
             notify("First", success=True)
             self.assertTrue(icon.get_visible())
             self.assertEqual(icon.get_icon_name()[0], "emblem-ok-symbolic")
@@ -1526,8 +2753,15 @@ class FloorEditorTests(unittest.TestCase):
             schedule.call_args.args[1]()
             self.assertFalse(banner.get_visible())
             notify("Third")
-            overlay.destroy()
+            from gi.repository import Gdk
+            click = Gdk.Event.new(Gdk.EventType.BUTTON_PRESS)
+            click.button = 1
+            self.assertTrue(banner.emit("button-press-event", click))
+            self.assertFalse(banner.get_visible())
             remove.assert_called_with(12)
+            notify("Fourth")
+            overlay.destroy()
+            remove.assert_called_with(13)
 
     def test_plan_toolbar_uses_theme_icons_without_remmina(self):
         _, _, _, button = self.editor(self.plan())
